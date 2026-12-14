@@ -692,10 +692,12 @@ ${o.webhooks ? "      - 8787:8787\n" : ""}`;
 }
 /** What init and omniqa add visual say of the compose file. */
 export const COMPOSE_LINE = "omniqa serve in Docker, on this machine or another: docker compose -f .omniqa/serve/compose.yaml up -d";
+/** What GITLAB_TOKEN is: the token of a project where the plan has one, which gitlab.com's Free plan does not. */
+const GITLAB_TOKEN_IS = "a project access token with the api and write_repository scopes; on gitlab.com's Free plan, which has none, a personal access token";
 /** Where the CI secrets go, by host: the listing's second line under the CI file, and a Next step. */
 const secretsWhere = (ci: Ci, names: string[]): { under: string; names: string; note: string } | undefined =>
   ci === "github" ? { under: "Settings → Secrets and variables → Actions", names: names.join(", "), note: "GITHUB_TOKEN comes from Actions" }
-  : ci === "gitlab" ? { under: "Settings → CI/CD → Variables", names: [...names, "GITLAB_TOKEN"].join(", "), note: "a project access token with the api and write_repository scopes" }
+  : ci === "gitlab" ? { under: "Settings → CI/CD → Variables", names: [...names, "GITLAB_TOKEN"].join(", "), note: GITLAB_TOKEN_IS }
   : undefined;
 /**
  * The listing lines of a file init wrote: a CI file says what it does, then what it asks of the user (toDo: which secrets to add where and which
@@ -947,7 +949,7 @@ ${cd}    - ${ciCommand(t, kind)}
       - ${dir}.omniqa/runs
 `;
     /** A tier's child pipeline: a job per test type, each on its own. */
-    const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}): the child pipeline the omniqa ${t.tier} job of gitlab-ci.yml starts. The jobs start together, and none waits for another or stops when another fails. The e2e job alone pushes, since only an e2e run changes a recording: heals and the refreshed coverage are ${t.tier === "prod" ? "opened as a merge request" : "committed on the branch under test, or opened as a merge request when the branch is protected"}. The job token cannot push, so GITLAB_TOKEN is a project access token with the api and write_repository scopes. A failed job keeps its screenshots, report and transcripts as its artifacts, and the last line its run prints is the address of its report's page in one file (${t.kinds.map((kind) => `omniqa-${t.tier}-${kind}-report.html`).join(", ")}), which GitLab shows in the browser where its Pages serve job artifacts and offers as a download elsewhere. Every variable has the name and the value it has in .env (Settings, CI/CD, Variables): ${[...secretNames, "GITLAB_TOKEN"].join(", ")}. ${INSTALL_COMMENT}`)}
+    const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}): the child pipeline the omniqa ${t.tier} job of gitlab-ci.yml starts. The jobs start together, and none waits for another or stops when another fails. The e2e job alone pushes, since only an e2e run changes a recording: heals and the refreshed coverage are ${t.tier === "prod" ? "opened as a merge request" : "committed on the branch under test, or opened as a merge request when the branch is protected"}. The job token cannot push, so GITLAB_TOKEN is ${GITLAB_TOKEN_IS}. A failed job keeps its screenshots, report and transcripts as its artifacts, and the last line its run prints is the address of its report's page in one file (${t.kinds.map((kind) => `omniqa-${t.tier}-${kind}-report.html`).join(", ")}), which GitLab shows in the browser where its Pages serve job artifacts and offers as a download elsewhere. Every variable has the name and the value it has in .env (Settings, CI/CD, Variables): ${[...secretNames, "GITLAB_TOKEN"].join(", ")}. ${INSTALL_COMMENT}`)}
 ${t.kinds.map((kind) => testJob(t, kind)).join("\n")}`;
     return {
       [GITLAB_CI]: `${comment(`OmniQA: the tests on every push and merge request that touches a test file (tests/**/*.ts), and by hand with New pipeline (Build → Pipelines); anything else, a README, the recordings, the config or the knowledge, runs nothing on its own. Included from .gitlab-ci.yml at the repository root. A tier's job below runs nothing itself: it starts the tier's child pipeline (${tiers.map((t) => tierCi(t.tier)).join(", ")}), whose jobs are the test types, and it is green or red as they are (strategy: depend, the word every GitLab takes; mirror came with 18.2). Its card beside the pipeline's graph opens to them.`)}

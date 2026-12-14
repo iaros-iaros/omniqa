@@ -579,7 +579,9 @@ until a url in `product.yaml` is a deployed one. A job's line ends with `--pass-
 pattern that was named matches no test exits 1 (a typo is no green run), and in a job a tier or a type that has no test yet is fine. A project in a `qa/` folder gets the job running in that folder, watching that
 folder's test files. Add each name of `.env.example` with the value from your `.env` under Settings → Secrets and
 variables → Actions on GitHub, or Settings → CI/CD → Variables on GitLab, there with `GITLAB_TOKEN` too: a project access token
-with the `api` and `write_repository` scopes, since the job token cannot push; init's output lists the names under To do,
+with the `api` and `write_repository` scopes, since the job token cannot push (gitlab.com's Free plan has no project access
+tokens: there it is a personal access token with the same scopes, made under your avatar → Edit profile → Access → Personal
+access tokens → Generate token → Legacy token, which reaches every project of the account, so give it an expiry date); init's output lists the names under To do,
 below the files it wrote, and as a step of Next (in the first of the three setup steps below once it also wrote the deploy job). In CI,
 `omniqa test`, `omniqa write` and
 `omniqa sync` persist their changes by default: heals, the refreshed `tests/coverage.md` and README block, and new tests are
@@ -636,7 +638,9 @@ has a `changelog`, with the QA repository's path read off its remote:
    (`changelog.tokenEnv` and `notify.webhookEnv` only rename them). On GitHub `GITHUB_TOKEN` comes from Actions, and Settings →
    Actions → General → Workflow permissions must allow GitHub Actions to create and approve pull requests, since heals on production
    come back as pull requests; on GitLab the variable `GITLAB_TOKEN` is a project access token of the QA project with the Maintainer
-   role and the `api` and `write_repository` scopes, since the job's own token cannot push the heals or open merge requests.
+   role and the `api` and `write_repository` scopes, since the job's own token cannot push the heals or open merge requests
+   (on gitlab.com's Free plan, which has no project access tokens, a personal access token with those scopes, from an account
+   that is a Maintainer of the QA project).
 2. **`OMNIQA_TRIGGER_TOKEN` and one `curl`**, the only things the product side holds. The token lets the product's deploy start the
    QA repository's deploy job: for a QA repository on GitHub, a fine-grained personal access token made on github.com (Settings →
    Developer settings → Personal access tokens → Fine-grained tokens) with Repository access limited to the QA repository and

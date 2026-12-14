@@ -639,6 +639,7 @@ test("init --ci gitlab writes the job under .omniqa/ci and a .gitlab-ci.yml that
   const child = await readFile(join(dir, ".omniqa", "ci", "dev.yml"), "utf8");
   assert.ok(child.replace(/\n# /g, " ").startsWith("# OmniQA: the dev tier's tests, a job for each test type (e2e): the child pipeline the omniqa dev job of gitlab-ci.yml starts. "), child);
   const head = child.slice(0, child.indexOf("\ne2e:\n")).replace(/\n# /g, " ");
+  assert.ok(head.includes(" The job token cannot push, so GITLAB_TOKEN is a project access token with the api and write_repository scopes; on gitlab.com's Free plan, which has none, a personal access token. "), head);
   assert.ok(head.includes(" A failed job keeps its screenshots, report and transcripts as its artifacts, and the last line its run prints is the address of its report's page in one file (omniqa-dev-e2e-report.html), which GitLab shows in the browser where its Pages serve job artifacts and offers as a download elsewhere. "), head);
   assert.deepEqual(Object.keys(parseYaml(child) as object), ["e2e"]);
   // The job token cannot push: the persisted heals go through GITLAB_TOKEN, which git reads from the job's environment when it pushes. The url, and with it .git/config and every message that names the remote, holds no token.
@@ -649,8 +650,8 @@ test("init --ci gitlab writes the job under .omniqa/ci and a .gitlab-ci.yml that
   assert.doesNotMatch((job + child).replaceAll(INSTALL_LINE, ""), /Copy to|github/i, "nothing of GitHub's CI; OmniQA's download alone comes from github.com");
   assert.equal(await readFile(join(dir, ".gitlab-ci.yml"), "utf8"), "# OmniQA's job is in .omniqa/ci/gitlab-ci.yml; the repository's other jobs go here.\ninclude:\n  - local: .omniqa/ci/gitlab-ci.yml\n");
   assert.ok(!existsSync(join(dir, ".github")));
-  assert.match(flat(r.stdout), / \.omniqa\/ci\/gitlab-ci\.yml the tests on every push and merge request.*? \.gitlab-ci\.yml includes it .* 1 add under Settings → CI\/CD → Variables: ANTHROPIC_API_KEY, GITLAB_TOKEN \(a project access token with the api and write_repository scopes\) /);
-  assert.match(r.stdout, /\n  2\. cp \.env\.example \.env and set ANTHROPIC_API_KEY\n  3\. the same names and GITLAB_TOKEN under Settings → CI\/CD → Variables   # CI \(a project access token with the api and write_repository scopes\)\n  4\. omniqa test\n/, "the Next steps say where the CI secrets go");
+  assert.match(flat(r.stdout), / \.omniqa\/ci\/gitlab-ci\.yml the tests on every push and merge request.*? \.gitlab-ci\.yml includes it .* 1 add under Settings → CI\/CD → Variables: ANTHROPIC_API_KEY, GITLAB_TOKEN \(a project access token with the api and write_repository scopes; on gitlab\.com's Free plan, which has none, a personal access token\) /);
+  assert.match(r.stdout, /\n  2\. cp \.env\.example \.env and set ANTHROPIC_API_KEY\n  3\. the same names and GITLAB_TOKEN under Settings → CI\/CD → Variables   # CI \(a project access token with the api and write_repository scopes; on gitlab\.com's Free plan, which has none, a personal access token\)\n  4\. omniqa test\n/, "the Next steps say where the CI secrets go");
   const theirs = await mkdtemp(join(tmpdir(), "omniqa-init-"));
   await linkOmniqa(theirs);
   await writeFile(join(theirs, ".gitlab-ci.yml"), "stages: [build]\n");
