@@ -6,7 +6,7 @@ import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { ACCOUNTS_FILE, addAccounts, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, RUNS_DIR, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
 import { deploySetup, type DeployFrom, type DeploySetup } from "../deploy-setup.ts";
-import { CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_PUSH, hasWriteJob, INSTALL_COMMENT, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
+import { CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_PUSH, gitlabTags, hasWriteJob, INSTALL_COMMENT, RUNNER_TAG, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
 import { accountsOwed, addedLine, unwalkedLine } from "../accounts.ts";
 import { linkOmniqa, PACKAGE_DIR } from "../link.ts";
 import { lineReader, type LineReader } from "../prompt.ts";
@@ -65,6 +65,8 @@ export interface Answers {
   testId: string;
   /** The CI file: a GitHub Actions workflow, a GitLab CI job with an including .gitlab-ci.yml, or none. */
   ci: Ci;
+  /** The tags of the GitLab runners that take this project's jobs, written on every job a runner takes. Absent: none, and in answers of before the question. */
+  runnerTags?: string[];
   /** Publish the scheme page on the host's Pages: a second workflow on GitHub, a pages job on GitLab; never with ci none. */
   pages: boolean;
   /** The product repository omniqa sync follows (the changelog block and the deploy job), when a repos: entry is a GitHub or GitLab url. */
@@ -89,6 +91,16 @@ export function webDevices(devices: string[] | undefined): WebDevice[] {
 export type Ci = "github" | "gitlab" | "none";
 const CI_CHOICES: Ci[] = ["github", "gitlab", "none"];
 const CI_HINT = "--ci must be github, gitlab or none";
+/** Asked of a project on GitLab alone: a GitHub job names its runner itself. */
+const RUNNER_TAGS_QUESTION: Question = { title: "Runner tags", help: "none, or the tags of the runners that take this project's jobs, separated by commas. Where no runner takes a job without a tag, a job that names none never starts: Settings → CI/CD → Runners lists them." };
+const RUNNER_TAGS_HINT = "none, or the runners' tags separated by commas";
+const RUNNER_TAG_IS = "a tag is letters, digits, - _ and .";
+/** The tags an answer names: none for the word, and nothing where one of them is no tag. */
+export function runnerTagsOf(answer: string): string[] | undefined {
+  if (answer.trim().toLowerCase() === "none") return [];
+  const tags = answer.split(",").map((tag) => tag.trim()).filter((tag) => tag !== "");
+  return tags.length > 0 && tags.every((tag) => RUNNER_TAG.test(tag)) ? tags : undefined;
+}
 const PAGES_QUESTION: Record<Exclude<Ci, "none">, Question> = {
   github: { title: "Publish the scheme page on GitHub Pages?", help: "Public unless the organization is on GitHub Enterprise; a private repository needs a paid plan." },
   gitlab: { title: "Publish the scheme page on GitLab Pages?", help: "Project members only, or everyone: Settings → General → Visibility." },
@@ -349,6 +361,8 @@ const USAGE = `omniqa init [folder] [options]
                        (default: the host of this folder's git remote, else of the first repository url, else github); at the repository root,
                        the job running in the project's folder
                        a repository url on GitHub or GitLab also writes the changelog block and the deploy job (.github/workflows/omniqa-deploy.yml, or an omniqa deploy job in .omniqa/ci/gitlab-ci.yml) the product's deploy pipeline starts
+  --runner-tags <tags> With --ci gitlab: the tags of the runners that take this project's jobs, separated by commas, written on every
+                       job a runner takes (default: none; where no runner takes a job without a tag, a job that names none never starts)
   --deploy-from <f>    Where the product is deployed from, for the three setup steps printed after the files: github (GitHub Actions),
                        gitlab (GitLab CI) or other (a script, a server, by hand); default: the product repository's host; needs a --repo
                        url on GitHub or GitLab
@@ -362,7 +376,7 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /** The flags that answer the interview: read where it is asked or taken as answered (--yes), never by an init that resumes at a later stage. */
-const ANSWER_FLAGS = ["name", "url", "prod-url", "provider", "model", "base-url", "key-env", "test-id", "ci", "pages", "repo", "deploy-from"];
+const ANSWER_FLAGS = ["name", "url", "prod-url", "provider", "model", "base-url", "key-env", "test-id", "ci", "runner-tags", "pages", "repo", "deploy-from"];
 
 /** The answers state.json keeps, when they are ones the interview can offer again: what it reads of them is there and of its kind. */
 export function storedAnswers(v: unknown): Answers | undefined {
@@ -375,14 +389,21 @@ export function storedAnswers(v: unknown): Answers | undefined {
     strings(a.repos) && strings(a.docs) && strings(a.notes) && record(a.apps) &&
     Array.isArray(a.accounts) && a.accounts.every((acc) => record(acc) && typeof acc.name === "string" && typeof acc.role === "string" && record(acc.fields)) &&
     record(a.models) && Object.values(a.models).every((m) => record(m) && typeof m.model === "string");
+  if (!ok) return undefined;
+  // The tags are written into the CI files as they are: ones a hand put in the file that are none are left out.
+  const { runnerTags, ...rest } = a as Answers;
+  const tags = strings(runnerTags) && (runnerTags as string[]).length > 0 && (runnerTags as string[]).every((tag) => RUNNER_TAG.test(tag)) ? { runnerTags: runnerTags as string[] } : {};
   // An answer of before the tier was cut to prod says production.
-  return ok ? { ...(a as Answers), environments: (a as Answers).environments.map((e) => ({ ...e, tier: tierOf(e.tier) ?? "dev" })) } : undefined;
+  return { ...rest, ...tags, environments: rest.environments.map((e) => ({ ...e, tier: tierOf(e.tier) ?? "dev" })) };
 }
 
 /** Today's `--yes` defaults, from the flags. */
 export function defaultsFrom(cwd: string, flags: Record<string, string | undefined>, remote?: string, repos: string[] = []): Answers {
   const ci = (flags.ci as Ci | undefined) ?? ciDefault(repos, remote);
   if (!CI_CHOICES.includes(ci)) throw new Error(`${CI_HINT}, got ${JSON.stringify(ci)}`);
+  const runnerTags = flags["runner-tags"] === undefined ? [] : runnerTagsOf(flags["runner-tags"]);
+  if (runnerTags === undefined) throw new Error(`--runner-tags takes ${RUNNER_TAGS_HINT} (${RUNNER_TAG_IS}), got ${JSON.stringify(flags["runner-tags"])}`);
+  if (runnerTags.length > 0 && ci !== "gitlab") throw new Error(`--runner-tags goes with --ci gitlab${ci === "github" ? ": a GitHub job names its runner itself (runs-on)" : ""}`);
   const changelog = changelogOf(repos);
   const deployFrom = flags["deploy-from"] as DeployFrom | undefined;
   if (deployFrom !== undefined && !DEPLOY_FROM.includes(deployFrom)) throw new Error(`${DEPLOY_FROM_HINT}, got ${JSON.stringify(deployFrom)}`);
@@ -401,6 +422,7 @@ export function defaultsFrom(cwd: string, flags: Record<string, string | undefin
   const models: Answers["models"] = choice.models !== undefined && (!flags.model || flags.model === choice.models.default.model) ? { ...choice.models } : { default: { model: flags.model ?? "" } };
   const a: Answers = { name: flags.name ?? basename(cwd), environments, repos, docs: [], api: false, devices: ["desktop"], apps: {}, accounts: [], provider, keyEnv, models, testId: flags["test-id"] ?? "data-testid", ci, pages: false, notes: [] };
   if (baseUrl !== undefined) a.baseUrl = baseUrl;
+  if (runnerTags.length > 0) a.runnerTags = runnerTags;
   if (changelog !== undefined) {
     a.changelog = changelog;
     a.deployFrom = deployFrom ?? changelog.host;
@@ -506,6 +528,7 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const docs = await list({ title: "Documentation", help: "Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext)." }, d.docs);
   next("CI");
   const ci = await choice({ title: "CI of this project's repository", help: CI_CHOICES.join(", ") }, CI_CHOICES, (o.ciFlag as Ci | undefined) ?? ciDefault(repos, o.remote));
+  const runnerTags = ci === "gitlab" ? await askUntil(RUNNER_TAGS_QUESTION, d.runnerTags?.join(", ") ?? "none", runnerTagsOf, `please answer ${RUNNER_TAGS_HINT}: ${RUNNER_TAG_IS}`) : [];
   const pages = ci === "none" ? false : await yes(PAGES_QUESTION[ci], d.pages);
   next("What to test");
   // e2e is always on: the one question says whether API tests come with it.
@@ -582,6 +605,7 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const notes = await list({ title: "Anything else the agents should know?", help: "A note on each line, Enter when done, e.g. production signs in through Google only. Written to .omniqa/instructions.md, which every model prompt carries." }, d.notes);
   const a: Answers = { name, environments, repos, docs, api, devices, apps, accounts, provider, keyEnv, models, testId, ci, pages, notes };
   if (visual !== undefined) a.visual = visual;
+  if (runnerTags.length > 0) a.runnerTags = runnerTags;
   if (changelog !== undefined) a.changelog = changelog;
   if (deployFrom !== undefined) a.deployFrom = deployFrom;
   if (baseUrl !== undefined) a.baseUrl = baseUrl;
@@ -912,6 +936,8 @@ jobs:
   }
   if (a.ci === "gitlab") {
     const cd = place.dir === "" ? "" : `    - cd ${place.dir}\n`;
+    /** The runners that take a job, where the project named their tags: on every job but a tier's, which starts a pipeline and runs on none. */
+    const tags = gitlabTags(a.runnerTags);
     /** When the tests run: by hand, for a merge request or a push that touches a test file, once for a branch with an open merge request; never in a pipeline the deploy job runs in. */
     const rules = `${a.changelog === undefined ? "" : `    - if: $CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"\n      when: never\n    - if: $OMNIQA_ENV || $OMNIQA_SHA\n      when: never\n`}    - if: $CI_PIPELINE_SOURCE == "web"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -936,7 +962,7 @@ ${rules}  variables:
     /** A test job of a tier's child pipeline. Only an e2e run changes a recording, so only its job is set up to push. */
     const testJob = (t: CiTier, kind: "e2e" | "api"): string => `${kind}:
   image: ${GITLAB_IMAGE}
-  rules:
+${tags}  rules:
 ${CHILD}  before_script:
 ${kind === "e2e" ? `${GITLAB_PUSH}\n` : ""}${GITLAB_INSTALL}
   script:
@@ -966,7 +992,7 @@ ${tiers.map(trigger).join("\n")}${a.changelog === undefined ? "" : `
 # the address of each page of its report in one file (${deployKinds.map((kind) => `omniqa-sync-${kind}-report.html`).join(", ")}).
 omniqa deploy:
   image: ${GITLAB_IMAGE}
-  resource_group: omniqa-deploy
+${tags}  resource_group: omniqa-deploy
   rules:
     - if: $CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"
     - if: $CI_PIPELINE_SOURCE == "web" && ($OMNIQA_ENV || $OMNIQA_SHA)
@@ -982,13 +1008,13 @@ ${place.dir === "" ? "" : `    - cd ${place.dir}\n`}    - omniqa sync --suite --
       - ${place.dir === "" ? "" : `${place.dir}/`}test-results
       - ${place.dir === "" ? "" : `${place.dir}/`}.omniqa/runs
 
-${writeJobGitlab(place)}`}${a.pages ? `
+${writeJobGitlab(place, a.runnerTags)}`}${a.pages ? `
 # The product scheme page (${place.dir === "" ? "" : `${place.dir}/`}.omniqa/knowledge/scheme.html, written with the README) on GitLab Pages after every push to the
 # default branch that changes it; who sees it is set under Settings → General → Visibility, project features, permissions
 # (Pages: project members, or everyone). Delete this job to stop publishing.
 pages:
   image: alpine
-  rules:
+${tags}  rules:
 ${a.changelog === undefined ? "" : `    - if: $CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"\n      when: never\n    - if: $OMNIQA_ENV || $OMNIQA_SHA\n      when: never\n`}    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes:
         - ${place.dir === "" ? "" : `${place.dir}/`}.omniqa/knowledge/scheme.html
@@ -1238,7 +1264,7 @@ async function addJobs(cwd: string): Promise<number> {
   const file = join(cwd, GITLAB_CI);
   const current = await readFile(file, "utf8").catch(() => undefined);
   if (current === undefined) throw new Error(`${GITLAB_CI} is missing: the job goes beside the omniqa deploy job`);
-  await writeFile(file, `${current.replace(/\n*$/, "\n")}\n${writeJobGitlab(place)}`);
+  await writeFile(file, `${current.replace(/\n*$/, "\n")}\n${writeJobGitlab(place, storedAnswers((await readState(cwd)).onboarding?.answers)?.runnerTags)}`);
   stdout.write(`added the manual job omniqa write selected to ${GITLAB_CI} (the tests you tick on a merge request OmniQA opened are written into it)\ncommit and push it\n`);
   return 0;
 }
@@ -1264,6 +1290,7 @@ export async function init(args: string[], cwd: string): Promise<number> {
         "key-env": { type: "string" },
         "test-id": { type: "string" },
         ci: { type: "string" },
+        "runner-tags": { type: "string" },
         pages: { type: "boolean" },
         repo: { type: "string", multiple: true },
         "deploy-from": { type: "string" },

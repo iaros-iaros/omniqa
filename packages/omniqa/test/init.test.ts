@@ -671,6 +671,69 @@ test("init --ci gitlab writes the job under .omniqa/ci and a .gitlab-ci.yml that
   assert.match(bad.stderr, /^--ci must be github, gitlab or none, got "circle"\n/);
 });
 
+test("--runner-tags names the runners of a GitLab project: every job a runner takes carries the tags and a job that only starts a pipeline carries none; no job names one without it; another CI and a tag that is none are refused", async () => {
+  const repos = ["https://gitlab.com/acme/web"];
+  const a = { ...defaultsFrom("/tmp/shop", { url: "https://staging.test", ci: "gitlab", "runner-tags": "team_runner, docker" }, undefined, repos), api: true, pages: true };
+  assert.deepEqual(a.runnerTags, ["team_runner", "docker"]);
+  type Jobs = Record<string, { tags?: string[] }>;
+  const files = render(a);
+  const jobs = { ...(parseYaml(files[".omniqa/ci/gitlab-ci.yml"]!) as Jobs), ...(parseYaml(files[".omniqa/ci/dev.yml"]!) as Jobs) };
+  const both = ["team_runner", "docker"];
+  assert.deepEqual(Object.fromEntries(Object.entries(jobs).map(([name, job]) => [name, job.tags])), { "omniqa dev": undefined, "omniqa deploy": both, "omniqa write selected": both, pages: both, e2e: both, api: both }, "the tier's job starts a pipeline: no runner takes it");
+  assert.match(files[".omniqa/ci/dev.yml"]!, /\ne2e:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n    - docker\n  rules:\n/);
+  const plain = { ...defaultsFrom("/tmp/shop", { url: "https://staging.test", ci: "gitlab" }, undefined, repos), api: true, pages: true };
+  assert.equal("runnerTags" in plain, false);
+  assert.doesNotMatch(Object.values(render(plain)).join("\n"), /^\s*tags:/m, "a project that named no tag gets the files it got before");
+  assert.deepEqual(defaultsFrom("/tmp/shop", { ci: "gitlab", "runner-tags": "none" }).runnerTags, undefined, "none is no tag");
+
+  const url = "https://staging.demo.test";
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
+  await linkOmniqa(dir);
+  const r = await runCli(["init", "--yes", "--url", url, "--ci", "gitlab", "--runner-tags", "team_runner"], dir);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(await readFile(join(dir, ".omniqa", "ci", "dev.yml"), "utf8"), /\ne2e:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n  rules:\n/);
+  assert.deepEqual((JSON.parse(await readFile(join(dir, ".omniqa", "state.json"), "utf8")) as { onboarding: { answers: { runnerTags?: string[] } } }).onboarding.answers.runnerTags, ["team_runner"], "kept with the answers: omniqa add writes the files again from them");
+  const github = await runCli(["init", "--yes", "--url", url, "--ci", "github", "--runner-tags", "team_runner", "--force"], dir);
+  assert.equal(github.code, 1);
+  assert.match(github.stderr, /^--runner-tags goes with --ci gitlab: a GitHub job names its runner itself \(runs-on\)\n/);
+  const bad = await runCli(["init", "--yes", "--url", url, "--ci", "gitlab", "--runner-tags", "my default,docker", "--force"], dir);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /^--runner-tags takes none, or the runners' tags separated by commas \(a tag is letters, digits, - _ and \.\), got "my default,docker"\n/);
+});
+
+test("on GitLab the interview asks the runners' tags after the CI: none unless one is typed, an answer that is no tag is asked again, the answer is kept and offered by --force, and none takes the tags off", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
+  await linkOmniqa(dir);
+  const keys = { ANTHROPIC_API_KEY: "" };
+  const TAGS_Q = "Runner tags none, or the tags of the runners that take this project's jobs, separated by commas. Where no runner takes a job without a tag, a job that names none never starts: Settings → CI/CD → Runners lists them.";
+  const answers = async (): Promise<{ runnerTags?: string[]; ci: string }> => (JSON.parse(await readFile(join(dir, ".omniqa", "state.json"), "utf8")) as { onboarding: { answers: { runnerTags?: string[]; ci: string } } }).onboarding.answers;
+  // name, environment, url, tier, mutations, no second environment; the repository and the list's end; where it deploys from; no document; the CI; the tags
+  const first = await runCliWith(["init"], dir, ["", "", "http://127.0.0.1:9000", "", "", "", "https://gitlab.com/acme/web", "", "", "", "", "my default", "team_runner, docker"], keys);
+  assert.equal(first.code, 1, first.stdout + first.stderr);
+  assert.match(first.stdout, /stage plan needs ANTHROPIC_API_KEY/);
+  assert.ok(flat(first.stdout).includes(`› [gitlab] ${TAGS_Q} › [none] ! please answer none, or the runners' tags separated by commas: a tag is letters, digits, - _ and . › [none] Publish the scheme page on GitLab Pages?`), flat(first.stdout));
+  assert.deepEqual([(await answers()).ci, (await answers()).runnerTags], ["gitlab", ["team_runner", "docker"]]);
+  assert.match(await readFile(join(dir, ".omniqa", "ci", "dev.yml"), "utf8"), /\ne2e:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n    - docker\n  rules:\n/);
+  const again = await runCliWith(["init", "--force"], dir, ["", "", "", "", "", "", "", "", "", "", "none"], keys);
+  assert.equal(again.code, 1, again.stdout + again.stderr);
+  assert.ok(flat(again.stdout).includes(`${TAGS_Q} › [team_runner, docker] Publish the scheme page on GitLab Pages?`), flat(again.stdout));
+  assert.equal((await answers()).runnerTags, undefined);
+  assert.doesNotMatch(await readFile(join(dir, ".omniqa", "ci", "dev.yml"), "utf8"), /tags:/);
+  // A project on GitHub is not asked.
+  const gh = await mkdtemp(join(tmpdir(), "omniqa-init-"));
+  await linkOmniqa(gh);
+  const github = await runCliWith(["init"], gh, ["", "", "http://127.0.0.1:9000"], keys);
+  assert.equal(github.code, 1, github.stdout + github.stderr);
+  assert.doesNotMatch(github.stdout, /Runner tags/);
+});
+
+test("the answers a project keeps hold its runners' tags, and ones written into the file by hand that are no tag are left out", () => {
+  const a = defaultsFrom("/tmp/shop", { url: "https://staging.test", ci: "gitlab", "runner-tags": "team_runner" });
+  assert.deepEqual(storedAnswers(JSON.parse(JSON.stringify(a)))?.runnerTags, ["team_runner"]);
+  const edited = storedAnswers({ ...a, runnerTags: ["docker", "x\n  script: [env]"] });
+  assert.ok(edited !== undefined && !("runnerTags" in edited), "a line of YAML is no tag: nothing of it reaches a CI file");
+});
+
 test("the CI files run a job per test type under a job per tier that only starts them: a called workflow on GitHub, a child pipeline on GitLab", () => {
   const base = { ...defaultsFrom("/tmp/shop", { url: "https://staging.test", "prod-url": "https://shop.test" }), api: true };
   const gh = render(base);
@@ -914,9 +977,10 @@ test("omniqa init --jobs adds the job a project set up before it existed is miss
   // GitLab: the manual job is appended to the project's CI file
   const gl = await mkdtemp(join(tmpdir(), "omniqa-init-"));
   await linkOmniqa(gl);
-  assert.equal((await runCli(["init", "--yes", "--ci", "gitlab", "--repo", "https://gitlab.com/acme/web", "--url", "http://127.0.0.1:9000"], gl, env)).code, 0);
+  assert.equal((await runCli(["init", "--yes", "--ci", "gitlab", "--repo", "https://gitlab.com/acme/web", "--url", "http://127.0.0.1:9000", "--runner-tags", "team_runner"], gl, env)).code, 0);
   const ci = join(gl, ".omniqa", "ci", "gitlab-ci.yml");
   const whole = await readFile(ci, "utf8");
+  assert.match(whole, /\nomniqa write selected:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n  rules:\n/, "the job goes to the runners the project named");
   const older = whole.slice(0, whole.indexOf("\n# The tests you choose on a merge request."));
   assert.ok(older.length < whole.length && !older.includes("omniqa write selected"));
   await writeFile(ci, older);

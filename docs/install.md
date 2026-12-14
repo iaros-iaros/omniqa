@@ -566,7 +566,10 @@ a tier's job only starts the tier's own file: `.github/workflows/omniqa-dev.yml`
 `.omniqa/ci/dev.yml` and `prod.yml` (child pipelines). A tier's file has a job per test type: `e2e`, and `api` with API tests.
 GitHub lists them as `dev / e2e`, `dev / api`, `prod / e2e` and `prod / api`;
 GitLab shows a card per tier beside the pipeline's graph, which opens to the tier's jobs. The jobs start together, and none
-waits for another or stops when another fails. A project whose CI runs one tier has that tier's job and file alone. Each
+waits for another or stops when another fails. A project whose CI runs one tier has that tier's job and file alone. On GitLab
+the interview also asks the tags of the project's runners (`--runner-tags team_runner,docker` with `--yes`; none by default) and
+writes them as `tags:` on every job a runner takes: where no runner takes a job without a tag (Settings → CI/CD → Runners
+lists each runner's), a job that names none waits and never starts. Each
 job installs the newest OmniQA with the line of section 2 (`releases/download/v<version>` in place of `releases/latest/download` there holds CI on one) and runs its tier's tests of its type
 (`omniqa test dev e2e`) on every push (GitHub; a pull request is checked by its branch's push, once) or merge request (GitLab) that touches a test file (`tests/**/*.ts`); anything
 else, a README, the recordings, the config or the knowledge, runs nothing on its own (so the commits and pull requests a run

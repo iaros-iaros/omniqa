@@ -22,6 +22,11 @@ export const GITHUB_INSTALL = `      - run: ${INSTALL_LINE}\n      - run: omniqa
 /** The image of a GitLab job, Ubuntu 26.04 with curl and git (the system of OmniQA's own image and of GitHub's runners), and the same install in its before_script, whose lines share a shell. */
 export const GITLAB_IMAGE = "buildpack-deps:resolute-scm";
 export const GITLAB_INSTALL = `    - ${INSTALL_LINE}\n    - export PATH="$HOME/.omniqa/bin:$PATH"\n    - omniqa install --with-deps`;
+/** A runner's tag as init takes one: a word a line of a CI file holds as it is. */
+// ponytail: letters, digits, - _ and . only; a tag with another character, or one read from a variable, is written into the CI files by hand.
+export const RUNNER_TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+/** The `tags:` of a GitLab job a runner takes, where the project named its runners' tags: a GitLab whose runners take no job without one never starts a job that names none. */
+export const gitlabTags = (tags: string[] | undefined): string => (tags === undefined || tags.length === 0 ? "" : `  tags:\n${tags.map((tag) => `    - ${tag}\n`).join("")}`);
 
 /** The GitHub workflows of the deploy flow, relative to the repository's top. */
 export const DEPLOY_WORKFLOW = ".github/workflows/omniqa-deploy.yml";
@@ -107,7 +112,7 @@ ${secretNames.map((n) => `          ${n}: \${{ secrets.${n} }}\n`).join("")}    
 }
 
 /** The GitLab job that writes the chosen tests: manual, in the pipeline of a merge request from an omniqa/ branch; GitLab starts no pipeline on an edited description, so its play button is the submit. */
-export function writeJobGitlab(place: Place): string {
+export function writeJobGitlab(place: Place, tags?: string[]): string {
   const dir = place.dir === "" ? "" : `${place.dir}/`;
   return `# The tests you choose on a merge request. After a product deploy that adds functionality no test covers, the merge request
 # OmniQA opens starts with the proposed tests as a list of boxes. Untick what you do not want, then play this job in the
@@ -115,7 +120,7 @@ export function writeJobGitlab(place: Place): string {
 # skipped in tests/plan.md, so they are not proposed again; the list is then replaced by what became of each.
 ${WRITE_JOB}:
   image: ${GITLAB_IMAGE}
-  rules:
+${gitlabTags(tags)}  rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^omniqa\\//
       when: manual
       allow_failure: true
