@@ -111,6 +111,12 @@ export interface CoverageOptions {
   knowledgeDir: string;
   /** Default: the plan's product, else the directory name. */
   product?: string;
+  /**
+   * The coverage file as it is on disk (`renderCoverageMarkdown` wrote it): a result it shows for a test that is newer than
+   * the state's, or that the state has none for, stays. The state of a checkout is not every run's: in CI each group of
+   * tests has a job, each knows its own tests' results, and they write the one file one after another.
+   */
+  shown?: string;
 }
 
 /** `test("title", { tag: [...] }, …)`, `test.fixme('…')`, `test.skip(\`…\`)`; `test.describe(` is not a test. */
@@ -390,7 +396,34 @@ export async function collectCoverage(o: CoverageOptions): Promise<Coverage> {
     endpoints: endpoints.filter((e) => !citedEndpoints.has(endpointKey(e))).map((e) => ({ endpoint: endpointKey(e), pages: [...e.pages], reason: "no api case requests it" })),
   };
 
+  // 5. The results the coverage file shows, where they are newer than the state's. Only a test on disk has one.
+  const shown = o.shown === undefined ? undefined : shownResults(o.shown);
+  for (const s of shown === undefined ? [] : ordered.flatMap((x) => x.suites)) {
+    for (const t of s.tests) {
+      const was = t.file === undefined ? undefined : shown?.get(`${s.file}\n${shownName(t)}`);
+      if (was !== undefined && (t.lastRun === undefined || was.at > t.lastRun.at.slice(0, 10))) t.lastRun = was;
+    }
+  }
+
   return { product: o.product ?? plan?.product ?? basename(o.cwd), parts: scheme.parts.map((p) => ({ name: p.name, kind: p.kind })), features: ordered, uncovered, counts: count(ordered) };
+}
+
+/** A test as its line of `tests/coverage.md` names it: its id in backticks, then its title. */
+const shownName = (t: CoverageTest): string => `${t.id === undefined ? "" : `\`${t.id}\` `}${t.title}`;
+
+/**
+ * The last results a coverage file shows, by test file and test (`<file>\n<shownName>`), each with its day: the lines of
+ * the tree `renderCoverageMarkdown` writes. A line it did not write that way says nothing.
+ */
+export function shownResults(markdown: string): Map<string, { result: RunResult; at: string }> {
+  const shown = new Map<string, { result: RunResult; at: string }>();
+  let file = "";
+  for (const line of markdown.split("\n")) {
+    const test = /^\s*- \S+ (.*) — .* · last: (passed|failed|skipped) (\d{4}-\d{2}-\d{2})(?: · not a user flow)?$/.exec(line);
+    if (test !== null) shown.set(`${file}\n${test[1]}`, { result: test[2] as RunResult, at: test[3] as string });
+    else file = /^\s*- `([^`]+)`$/.exec(line)?.[1] ?? file;
+  }
+  return shown;
 }
 
 function count(features: CoverageFeature[]): CoverageCounts {
@@ -505,7 +538,7 @@ const bullets = (nodes: TreeNode[], depth = 0): string[] => nodes.flatMap((n) =>
 
 export function renderCoverageMarkdown(c: Coverage, now = new Date()): string {
   const flows = notFlows(c);
-  const tree = treeNodes(c, (x) => `**${x.slug}** — ${x.title} (${featureFacts(x)})`, (t) => `${GLYPH[t.status]} ${t.id === undefined ? "" : `\`${t.id}\` `}${t.title} — ${testFacts(t)}`, (p) => `**${p.name}** (${p.kind})`, (f) => `\`${f}\``);
+  const tree = treeNodes(c, (x) => `**${x.slug}** — ${x.title} (${featureFacts(x)})`, (t) => `${GLYPH[t.status]} ${shownName(t)} — ${testFacts(t)}`, (p) => `**${p.name}** (${p.kind})`, (f) => `\`${f}\``);
   const u = c.uncovered;
   return [
     `# Coverage: ${c.product}`,
@@ -563,5 +596,6 @@ export async function collectProjectCoverage(cwd: string): Promise<Coverage> {
   const config = await loadConfig(cwd);
   const testDir = join(cwd, config.testDir);
   const plan = await readPlan(planPath(testDir));
-  return collectCoverage({ cwd, testDir, knowledgeDir: join(cwd, KNOWLEDGE_DIR), ...(plan === undefined ? {} : { plan }), state: await readState(cwd) });
+  const shown = await readFile(join(testDir, COVERAGE_FILE), "utf8").catch(() => undefined);
+  return collectCoverage({ cwd, testDir, knowledgeDir: join(cwd, KNOWLEDGE_DIR), ...(plan === undefined ? {} : { plan }), state: await readState(cwd), ...(shown === undefined ? {} : { shown }) });
 }
