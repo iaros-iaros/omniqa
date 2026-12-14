@@ -477,7 +477,7 @@ export function fileGroups(out: (lines: string[]) => void, name: (file: string) 
 }
 
 /** Run the suite, or the given files, on every project (or the --project ones), one process per file and as many side by side as there are workers, print each test under its file as it ends, and leave the JSON report where OMNIQA_JSON_OUTPUT_FILE says (default test-results/omniqa-run.json): the counts are the caller's to print from it. Resolves to the exit code. With `capture`, every line of output goes to that function instead of the terminal. */
-export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessEnv, capture?: (line: string) => void, found?: TestGroup[]): Promise<number> {
+export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessEnv, capture?: (line: string) => void, out?: { groups?: TestGroup[] }): Promise<number> {
   const started = Date.now();
   // A refusal goes where the run's output goes: the terminal, or the writer's progress.
   const refuse = (message: string): number => {
@@ -703,7 +703,7 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
     const column = Math.max(0, ...names.map((name) => name.length)) + 3;
     const of = names.map((name) => ({ name, tests: (grouped.get(name) as Set<string>).size }));
     print.lines(of.map((g) => `${g.name.padEnd(column)}${g.tests} test${g.tests === 1 ? "" : "s"}`));
-    found?.push(...of);
+    if (out !== undefined) out.groups = of;
     return 0;
   }
   if (flags.list) {

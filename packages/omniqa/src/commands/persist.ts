@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { stderr, stdout } from "node:process";
-import { changedPaths, git, hasRemote, isScheduled, loadConfig, parseRemote, persist, remoteUrl, type GitHost, type OmniqaConfig, type PersistResult } from "@omniqa/core";
+import { changedPaths, git, hasRemote, isScheduled, loadConfig, parseRemote, persist, remoteUrl, type GitHost, type OmniqaConfig, type PersistOptions, type PersistResult } from "@omniqa/core";
 import { createGitHub } from "@omniqa/github";
 import { createGitLab } from "@omniqa/gitlab";
 
@@ -23,6 +23,8 @@ export interface PersistChangesOptions {
   prPrefix?: string;
   /** One pull request for the branch under test that every run adds to until it is merged (core's `persist`). */
   collect?: { branch: string; title?: string; body?: (earlier: string) => string };
+  /** The kept files the run wrote from the others (by their path in the repository), and what writes them again where the commit is made again on a branch that moved (core's `commitAndPush`). */
+  rewrite?: PersistOptions["rewrite"];
   /** Where the lines go (default: stdout, errors on stderr). */
   out?: (line: string) => void;
 }
@@ -75,6 +77,7 @@ export async function persistOutcome(o: PersistChangesOptions): Promise<{ code: 
       env: o.env,
       ...(o.prPrefix === undefined ? {} : { prPrefix: o.prPrefix }),
       ...(o.collect === undefined ? {} : { collect: o.collect }),
+      ...(o.rewrite === undefined ? {} : { rewrite: o.rewrite }),
     });
     if (result.kind === "commit") out(`omniqa persist: committed ${result.sha.slice(0, 7)} on ${result.branch}`);
     else if (result.kind === "pull-request") out(result.added === true ? `omniqa persist: added ${result.sha.slice(0, 7)} to ${result.url} (from ${result.branch} into ${result.base})` : `omniqa persist: opened ${result.url} from ${result.branch} into ${result.base}`);

@@ -4,9 +4,10 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { CaseType } from "@omniqa/core";
 import { attemptLines, buildReport, discoverFiles, fileGroups, parseRunFlags, stepText, type AttemptRecord } from "../src/runner.ts";
+import { groupJobName, groupSlug, groupsPipeline } from "../src/jobs.ts";
 import { flat, linkOmniqa, runCli } from "./helpers.ts";
 
 test("parseRunFlags reads the runner's flags, refuses Playwright-only ones and names the rest", () => {
@@ -447,6 +448,61 @@ test("--group runs the tests of one group, which is a test's first tag (a descri
   assert.equal(broken.code, 1, "a file whose tests cannot be read is in no group: the list fails, and no job is started from it");
   assert.match(broken.stderr, /^omniqa test: broken\.e2e\.ts did not load, so its tests are in no group: Error: load failure$/m);
   assert.equal(broken.stdout, "", "no list that leaves a file's tests out");
+});
+
+test("in CI --groups hands the list to the host, which starts a job for each group: a line of JSON for a GitHub matrix, the pipeline of the groups' jobs for a GitLab trigger; a run without a test has one group, since neither starts jobs from an empty list; a group's failed run names its page in one file by the group", async () => {
+  // A group in a file's name and a job's: a planner's tag as it is; any other first tag, which a test written by hand may carry, by its words and a hash.
+  assert.deepEqual(["@auth", "untagged", "@untagged", "Smoke test", ".hidden", "pages", "@A"].map(groupSlug), ["auth", "untagged", "untagged-b33d7d0d", "smoke-test-340128dd", "hidden-16924190", "pages-bfa062de", "a-4c677795"]);
+  assert.deepEqual(["@auth", "@check-out", "untagged", "@Auth_2", "Smoke test", ".hidden", "pages", "@a b"].map(groupJobName), ["@auth", "@check-out", "untagged", "@Auth_2", "group smoke-test-340128dd", "group hidden-16924190", "group pages-bfa062de", "group a-b-ed71131f"], "a job's name is a key of the pipeline's file: one that starts with a dot is no job there, and pages is another job");
+  assert.equal(
+    groupsPipeline("dev", "qa/", ["@auth", 'a "$HOME" tag', "untagged"]),
+    `# Written by omniqa test dev e2e --groups: a job for each group of the dev tier's e2e tests, each running what qa/.omniqa/ci/dev-e2e.yml says.
+include:
+  - local: "/qa/.omniqa/ci/dev-e2e.yml"
+
+"@auth":
+  extends: .e2e
+  variables:
+    OMNIQA_GROUP: "@auth"
+
+"group a-home-tag-b0ec695f":
+  extends: .e2e
+  variables:
+    OMNIQA_GROUP: "a \\"$$HOME\\" tag"
+
+"untagged":
+  extends: .e2e
+  variables:
+    OMNIQA_GROUP: "untagged"
+`,
+    "a group's name reaches its job as it is: GitLab would read a $ in a variable's value as another variable",
+  );
+
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-runner-"));
+  await linkOmniqa(dir);
+  assert.equal((await runCli(["init", "--yes", "--name", "Groups", "--url", "http://127.0.0.1:9", "--prod-url", "http://127.0.0.1:9"], dir)).code, 0);
+  await mkdir(join(dir, "tests", "dev", "e2e"), { recursive: true });
+  await writeFile(join(dir, "tests", "dev", "e2e", "a.e2e.ts"), 'import { test } from "omniqa/test";\ntest("a-1: signs in", { tag: ["@auth"] }, async () => {});\ntest("a-2: pays", { tag: ["@cart", "@auth"] }, async () => {});\ntest("a-3: fails", async () => {\n  throw new Error("no");\n});\n');
+  const output = join(dir, "github-output");
+  const hub = await runCli(["test", "dev", "e2e", "--groups"], dir, { GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output });
+  assert.deepEqual([hub.code, hub.stdout], [0, "@auth      1 test\n@cart      1 test\nuntagged   1 test\n"], hub.stderr);
+  assert.equal(await readFile(output, "utf8"), 'groups=[{"name":"@auth","slug":"auth"},{"name":"@cart","slug":"cart"},{"name":"untagged","slug":"untagged"}]\n', "what the matrix of the e2e job reads");
+  assert.ok(!existsSync(join(dir, "test-results", "omniqa-dev-e2e-groups.yml")), "GitLab's file is a GitLab job's");
+  const lab = await runCli(["test", "dev", "e2e", "--groups"], dir, { GITLAB_CI: "true", CI_PROJECT_DIR: dirname(dir) });
+  assert.equal(lab.code, 0, lab.stdout + lab.stderr);
+  assert.equal(await readFile(join(dir, "test-results", "omniqa-dev-e2e-groups.yml"), "utf8"), groupsPipeline("dev", `${basename(dir)}/`, ["@auth", "@cart", "untagged"]), "the pipeline the e2e job starts, with the project's folder in the repository in the path of the file it includes");
+  // The prod tier has no test yet.
+  await rm(output);
+  const none = await runCli(["test", "prod", "e2e", "--groups"], dir, { GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output, GITLAB_CI: "true", CI_PROJECT_DIR: dir });
+  assert.deepEqual([none.code, none.stdout], [0, ""], none.stderr);
+  assert.equal(await readFile(output, "utf8"), 'groups=[{"name":"untagged","slug":"untagged"}]\n');
+  assert.equal(await readFile(join(dir, "test-results", "omniqa-prod-e2e-groups.yml"), "utf8"), groupsPipeline("prod", "", ["untagged"]));
+  // A group's run that failed: the page in one file is the group's, as its job's artifacts are.
+  const job = { GITLAB_CI: "true", CI_PROJECT_VISIBILITY: "private", CI_JOB_URL: "https://gitlab.example.com/acme/qa/-/jobs/9", CI_PROJECT_DIR: dir };
+  const failed = await runCli(["test", "dev", "e2e", "--group", "untagged"], dir, job);
+  assert.equal(failed.code, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /\nomniqa test: the report in one file: https:\/\/gitlab\.example\.com\/acme\/qa\/-\/jobs\/9\/artifacts\/file\/report\/omniqa-dev-e2e-untagged-report\.html\n$/);
+  assert.deepEqual((await readdir(join(dir, "report"))).toSorted(), [".gitignore", "e2e.html", "index.html", "omniqa-dev-e2e-untagged-report.html"]);
 });
 
 test("a test that throws outside what it awaits fails with that error and the tests after it run; a file that leaves a timer running does not hold the run", async () => {

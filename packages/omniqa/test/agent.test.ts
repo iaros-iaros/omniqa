@@ -235,6 +235,49 @@ test("omniqa test --persist commits nothing when the run healed and recorded not
   assert.equal(await gitIn(dir, "rev-parse", "HEAD"), head, "no commit, so no push and no pull request");
 });
 
+test("a group's run (omniqa test --group) commits what it healed with the refreshed coverage, under a title that names the group; in CI, where another group's job pushed first, its commit is made again on that one with the coverage written again", async () => {
+  const [head, kept] = [await gitIn(dir, "rev-parse", "HEAD"), await recording()];
+  const remote = await gitIn(dir, "remote", "get-url", "origin");
+  const coverage = join("tests", "coverage.md");
+  const dated = async (folder: string, day: string): Promise<void> => writeFile(join(folder, coverage), (await readFile(join(folder, coverage), "utf8")).replace(/^- date: .*$/m, `- date: ${day}`));
+  await dated(dir, "2000-01-02");
+  html = SHOP.replace("Add to cart", "Add to box");
+  try {
+    const r = await run("--env", "staging", "--persist", "--group", "untagged");
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /omniqa persist: committed [0-9a-f]{7} on feature/);
+    assert.equal(await gitIn(dir, "log", "-1", "--format=%s"), "test: heal 1 step of untagged");
+    assert.equal(await gitIn(dir, "diff", "--name-only", head, "HEAD"), "tests/__recordings__/shop.json\ntests/coverage.md", "the coverage goes with the heal, as in a run of every group");
+    assert.equal(await gitIn(remote, "rev-parse", "feature"), await gitIn(dir, "rev-parse", "HEAD"));
+    // A pipeline of two groups starts on a commit whose coverage is an earlier day's.
+    await dated(dir, "2000-01-02");
+    await gitIn(dir, "commit", "-q", "-m", "chore: the coverage of an earlier run", coverage);
+    await gitIn(dir, "push", "-q", "origin", "feature");
+    // The other group's job pushed first: its commit holds the coverage as it wrote it, with a result this run's state does not have.
+    const other = await mkdtemp(join(tmpdir(), "omniqa-other-"));
+    await gitIn(other, "clone", "-q", "-b", "feature", remote, ".");
+    await writeFile(join(other, coverage), (await readFile(join(other, coverage), "utf8")).replace(/^- date: .*$/m, "- date: 2000-01-03").replace(/last: passed \d{4}-\d{2}-\d{2}/, "last: passed 2999-01-01"));
+    await gitIn(other, "-c", "user.name=T", "-c", "user.email=t@t.test", "commit", "-q", "-a", "-m", "test: heal 1 step of @other");
+    await gitIn(other, "push", "-q", "origin", "feature");
+    const theirs = await gitIn(other, "rev-parse", "HEAD");
+    html = SHOP.replace("Add to cart", "Add to tin");
+    const ci = await runCli(["test", "--reporter=list", "--env", "staging", "--group", "untagged"], dir, { CI: "true" });
+    assert.equal(ci.code, 0, ci.stdout + ci.stderr);
+    const pushed = await gitIn(remote, "rev-parse", "feature");
+    assert.match(ci.stdout + ci.stderr, new RegExp(`omniqa persist: committed ${pushed.slice(0, 7)} on feature`));
+    assert.equal(await gitIn(remote, "rev-parse", "feature^"), theirs, "on the other job's commit");
+    assert.equal(await gitIn(remote, "diff", "--name-only", theirs, "feature"), "tests/__recordings__/shop.json\ntests/coverage.md");
+    assert.match(await gitIn(remote, "show", "feature:tests/__recordings__/shop.json"), /Add to tin/);
+    const both = await gitIn(remote, "show", "feature:tests/coverage.md");
+    assert.match(both, new RegExp(`^- date: ${new Date().toISOString().slice(0, 4)}`, "m"), "written again by this run");
+    assert.match(both, /last: passed 2999-01-01/, "on the file the branch had: a result there that is newer than this run's stays");
+  } finally {
+    // The tests below find the shop and its recording as the tests above left them.
+    html = SHOP.replace("Add to cart", "Add to crate");
+    await writeFile(join(dir, "tests", "__recordings__", "shop.json"), kept);
+  }
+});
+
 const navRecording = async () => JSON.parse(await readFile(join(dir, "tests", "__recordings__", "nav.json"), "utf8")) as Record<string, Record<string, { actions?: unknown[]; projects?: Record<string, { targets: { name?: string }[] }[]> }>>;
 const navStep = async () => Object.values((await navRecording())["buyer can reach the checkout"]!)[0]!;
 

@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { git, SUBMIT_TEXT, WRITE_JOB } from "@omniqa/core";
+import { git, slugify, SUBMIT_TEXT, TAG, UNTAGGED, WRITE_JOB } from "@omniqa/core";
 
 /**
  * How a GitLab job pushes with GITLAB_TOKEN (its job token cannot): the push url carries no credential, and git asks a helper
@@ -41,6 +42,31 @@ export const TEST_WORKFLOW = ".github/workflows/omniqa.yml";
 export const tierWorkflow = (tier: (typeof CI_TIERS)[number]): string => `.github/workflows/omniqa-${tier}.yml`;
 /** A tier's GitLab file, a job per test type, relative to the project: the child pipeline its trigger job in GITLAB_CI starts. */
 export const tierCi = (tier: (typeof CI_TIERS)[number]): string => `.omniqa/ci/${tier}.yml`;
+
+/** On GitLab, what the job of a group of a tier's e2e tests runs: the hidden job GROUP_JOB, in a file of the project. */
+export const groupJobsFile = (tier: (typeof CI_TIERS)[number]): string => `.omniqa/ci/${tier}-e2e.yml`;
+export const GROUP_JOB = ".e2e";
+/** Where `omniqa test <tier> e2e --groups` leaves the pipeline of the groups' jobs in a GitLab job, relative to the project: the artifact the tier's e2e job starts it from. */
+export const groupsPipelineFile = (tier: (typeof CI_TIERS)[number]): string => `test-results/omniqa-${tier}-e2e-groups.yml`;
+/**
+ * A group in a file's name (its report page in one file, its artifact on GitHub): a planner's tag without its @; any other
+ * first tag, which a test written by hand may carry, as its words and a hash of it, so that no two groups share a name.
+ */
+export const groupSlug = (group: string): string => (group === UNTAGGED ? UNTAGGED : TAG.test(group) && group !== `@${UNTAGGED}` ? group.slice(1) : `${slugify(group) || "group"}-${createHash("sha256").update(group).digest("hex").slice(0, 8)}`);
+/**
+ * A group's job on GitLab: the group's name where it is a tag or `untagged`, else its name for files. A job's name is a key
+ * of the pipeline's file: one that starts with a dot is no job there, and `pages` or `include` mean something else.
+ */
+export const groupJobName = (group: string): string => (group === UNTAGGED || /^@[\w-][\w.-]*$/.test(group) ? group : `group ${groupSlug(group)}`);
+/**
+ * The pipeline a GitLab tier's e2e job starts: a job for each group, each the hidden job of the project's own file with its
+ * group in a variable. `dir` leads from the repository's top to the project (`qa/`, or nothing). A name is written as JSON,
+ * which YAML reads as it is, and a $ twice: GitLab reads one in a variable's value as another variable.
+ */
+export function groupsPipeline(tier: (typeof CI_TIERS)[number], dir: string, groups: string[]): string {
+  const jobs = groups.map((group) => `\n${JSON.stringify(groupJobName(group))}:\n  extends: ${GROUP_JOB}\n  variables:\n    OMNIQA_GROUP: ${JSON.stringify(group.replaceAll("$", "$$$$"))}\n`);
+  return `# Written by omniqa test ${tier} e2e --groups: a job for each group of the ${tier} tier's e2e tests, each running what ${dir}${groupJobsFile(tier)} says.\ninclude:\n  - local: ${JSON.stringify(`/${dir}${groupJobsFile(tier)}`)}\n${jobs.join("")}`;
+}
 
 /**
  * Whether a job is set up: the GitHub workflow at the repository's top (where init puts it for a qa/ folder too), the GitLab job of that name in the project's CI file.
