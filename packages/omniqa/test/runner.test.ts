@@ -415,6 +415,40 @@ test("--grep narrows by title and tag, --list prints the titles and runs nothing
   assert.doesNotMatch(stopped.stdout, /two sleeps|\(load\)|\(crashed\)/, "the test the stop cut short is neither a failure nor a load error");
 });
 
+test("--group runs the tests of one group, which is a test's first tag (a describe's come first, a device's mark is none) or untagged; --groups lists the groups with their tests and runs nothing; a group no test is in fails the run unless --pass-with-no-tests, and a file that does not load fails the list", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-runner-"));
+  await linkOmniqa(dir);
+  assert.equal((await runCli(["init", "--yes", "--name", "Groups", "--url", "http://127.0.0.1:9"], dir)).code, 0);
+  await writeFile(join(dir, "tests", "a.e2e.ts"), [
+    'import { test } from "omniqa/test";',
+    'test("a-1: signs in", { tag: ["@auth", "@paywall"] }, async () => {});',
+    'test("a-2: pays", { tag: ["@paywall"] }, async () => {});',
+    'test("a-3: reads", { tag: ["*desktop", "@auth"] }, async () => {});',
+    'test("a-4: plain", async () => {});',
+    "",
+  ].join("\n"));
+  await writeFile(join(dir, "tests", "b.e2e.ts"), 'import { test } from "omniqa/test";\nconsole.log("b loads");\ntest.describe("checkout", { tag: "@paywall" }, () => {\n  test("b-1: buys", { tag: ["@auth"] }, async () => {});\n});\n');
+  const listed = async (...flags: string[]): Promise<string[]> => [...(await runCli(["test", "--list", ...flags], dir)).stdout.matchAll(/› ([ab]-\d): /g)].map((m) => m[1] as string).toSorted();
+  assert.deepEqual(await listed("--group", "@auth"), ["a-1", "a-3"], "the first tag, whatever stands before it that is a device's mark");
+  assert.deepEqual(await listed("--group", "@paywall"), ["a-2", "b-1"], "a test in a describe block is of the block's group");
+  assert.deepEqual(await listed("--group", "untagged"), ["a-4"]);
+  assert.deepEqual(await listed("@paywall"), ["a-1", "a-2", "b-1"], "a tag word still takes every test that carries the tag");
+  const groups = await runCli(["test", "--groups"], dir);
+  assert.deepEqual([groups.code, groups.stdout], [0, "@auth      2 tests\n@paywall   2 tests\nuntagged   1 test\n"], groups.stderr);
+  assert.ok(!existsSync(join(dir, "test-results", "omniqa-run.json")), "nothing ran: no report, so no run is recorded");
+  const run = await runCli(["test", "--group", "@auth"], dir);
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /\n  Tests {8}2 passed\n/);
+  const none = await runCli(["test", "--group", "@nope"], dir);
+  assert.deepEqual([none.code, none.stderr.split("\n").filter((l) => l.includes("no test ran"))], [1, ["omniqa test: no test ran: no test of the 2 files matches --group @nope (a file or a pattern that was named and matched nothing fails the run; --pass-with-no-tests lets it pass)"]]);
+  assert.equal((await runCli(["test", "--group", "@nope", "--pass-with-no-tests"], dir)).code, 0);
+  await writeFile(join(dir, "tests", "broken.e2e.ts"), 'throw new Error("load failure");\n');
+  const broken = await runCli(["test", "--groups"], dir);
+  assert.equal(broken.code, 1, "a file whose tests cannot be read is in no group: the list fails, and no job is started from it");
+  assert.match(broken.stderr, /^omniqa test: broken\.e2e\.ts did not load, so its tests are in no group: Error: load failure$/m);
+  assert.equal(broken.stdout, "", "no list that leaves a file's tests out");
+});
+
 test("a test that throws outside what it awaits fails with that error and the tests after it run; a file that leaves a timer running does not hold the run", async () => {
   const dir = await plainProject();
   await writeFile(join(dir, "tests", "stray.e2e.ts"), `import { test } from "omniqa/test";

@@ -422,6 +422,9 @@ const USAGE = `omniqa test [dev|prod] [e2e|api|visual]... [@tag]... [files or di
                           baseline; a changed page fails, its report in .omniqa/visual/ (omniqa visual report opens it
                           with Accept)
   @name                   Only the tests tagged so; several: any of them. A folder called like a word is ./dev
+  --group <name>          Only the tests of this group. A test's group is its first tag (untagged where it carries none), so a
+                          test is in one group, and the groups' runs together are the suite's, each test once
+  --groups                The groups of the run's tests and how many tests each has; nothing runs
   --env <name>            The environment to run on
   --replay, --no-replay   Cached (recordings alone) or agentic (every step through the models) for this run; default:
                           the environment's replay in product.yaml
