@@ -564,42 +564,65 @@ off the folder's git remote or the first repository url) and writes the files in
 alone; init prints the `include:` line to add). That file runs nothing itself. It has a job per tier, `dev` and `prod`, and
 a tier's job only starts the tier's own file: `.github/workflows/omniqa-dev.yml` and `omniqa-prod.yml` (called workflows), or
 `.omniqa/ci/dev.yml` and `prod.yml` (child pipelines). A tier's file has a job per test type: `e2e`, and `api` with API tests.
-GitHub lists them as `dev / e2e`, `dev / api`, `prod / e2e` and `prod / api`;
-GitLab shows a card per tier beside the pipeline's graph, which opens to the tier's jobs. The jobs start together, and none
-waits for another or stops when another fails. A project whose CI runs one tier has that tier's job and file alone. Each
-job installs the newest OmniQA with the line of section 2 (`releases/download/v<version>` in place of `releases/latest/download` there holds CI on one) and runs its tier's tests of its type
-(`omniqa test dev e2e`) on every push (GitHub; a pull request is checked by its branch's push, once) or merge request (GitLab) that touches a test file (`tests/**/*.ts`); anything
+The `e2e` job is a job for each group of the tier's e2e tests, so a long suite is many short jobs and not one that runs out
+of time. A test's group is its first tag (`@auth`; `untagged` where it carries none), so every test is in one group. The
+`e2e groups` job lists the groups (`omniqa test dev e2e --groups`), and each group then has a job named as the group is, which
+runs `omniqa test dev e2e --group @auth`. The list is a job of its own because neither host lets a job decide while it runs
+which jobs there are: a GitHub matrix takes its values from a job that ended before it, and a GitLab job that starts a
+pipeline runs no script. On GitHub the `e2e` job is a matrix of the list (`dev / @auth`, `dev / @cart`, `dev / api`); on
+GitLab it starts a pipeline of the groups' jobs, a card beside the tier's graph that opens to them, and what a group's job
+runs is a file of its own, `.omniqa/ci/dev-e2e.yml`, to change for every group at once. The jobs start together but for
+that list, and none stops when another fails. A project whose CI runs one tier has that tier's job and files alone. On GitLab
+the interview also asks the tags of the project's runners (`--runner-tags team_runner,docker` with `--yes`; none by default) and
+writes them as `tags:` on every job a runner takes: where no runner takes a job without a tag (Settings → CI/CD → Runners
+lists each runner's), a job that names none waits and never starts. Each
+job installs the newest OmniQA with the line of section 2 (`releases/download/v<version>` in place of `releases/latest/download` there holds CI on one) and runs its tier's tests of its type, a group's job its group's
+(`omniqa test dev api`, `omniqa test dev e2e --group @auth`), on every push (GitHub; a pull request is checked by its branch's push, once) or merge request (GitLab) that touches a test file (`tests/**/*.ts`); anything
 else, a README, the recordings, the config or the knowledge, runs nothing on its own (so the commits and pull requests a run
-persists do not start another), and the Actions tab's Run workflow (GitLab: New pipeline under Build → Pipelines) runs the suite by hand. Widen the
+persists do not start another; on GitLab, which counts every file of a new branch as changed, a push to a branch of OmniQA's own,
+`omniqa/…`, starts nothing by a rule of the file), and the Actions tab's Run workflow (GitLab: New pipeline under Build → Pipelines) runs the suite by hand. Widen the
 paths in the file if a project wants more. A runner cannot reach an environment on your machine (`localhost`, `127.0.0.1`): a tier
 whose environments are all there gets no job and no file, and init says so under the CI file (`omniqa init --force` writes
 them once one is deployed). Where the tier's first environment is there and another is deployed, its jobs name that one
-(`omniqa test dev e2e --env staging`). With no deployed environment at all the jobs are written and have nowhere to run
+(`omniqa test dev api --env staging`). With no deployed environment at all the jobs are written and have nowhere to run
 until a url in `product.yaml` is a deployed one. A job's line ends with `--pass-with-no-tests`: a run in which a tier or a
-pattern that was named matches no test exits 1 (a typo is no green run), and in a job a tier or a type that has no test yet is fine. A project in a `qa/` folder gets the job running in that folder, watching that
+pattern that was named matches no test exits 1 (a typo is no green run), and in a job a tier, a type or a group that has no test is fine. A project in a `qa/` folder gets the job running in that folder, watching that
 folder's test files. Add each name of `.env.example` with the value from your `.env` under Settings → Secrets and
 variables → Actions on GitHub, or Settings → CI/CD → Variables on GitLab, there with `GITLAB_TOKEN` too: a project access token
-with the `api` and `write_repository` scopes, since the job token cannot push; init's output lists the names under To do,
+with the `api` and `write_repository` scopes, since the job token cannot push (gitlab.com's Free plan has no project access
+tokens: there it is a personal access token with the same scopes, made under your avatar → Edit profile → Access → Personal
+access tokens → Generate token → Legacy token, which reaches every project of the account, so give it an expiry date), and there
+protect each branch the tests run on (Settings → Repository → Protected branches), since GitLab gives a variable with Protect
+variable ticked only to a protected branch's pipelines; init's output lists the names under To do,
 below the files it wrote, and as a step of Next (in the first of the three setup steps below once it also wrote the deploy job). In CI,
 `omniqa test`, `omniqa write` and
 `omniqa sync` persist their changes by default: heals, the refreshed `tests/coverage.md` and README block, and new tests are
 committed on the branch under test, or opened as a pull request on a protected branch or from a production-tier environment
-(a `gitHosts` token, `GITHUB_TOKEN` on GitHub Actions). Of the test jobs only `e2e` can push: an API run records
-nothing, so that job reads the repository, and no two jobs of a run push to one branch. GitHub lets a workflow open pull requests only once Settings → Actions →
+(a `gitHosts` token, `GITHUB_TOKEN` on GitHub Actions). Of the test jobs only a group's job of the e2e tests can push: an API run records
+nothing, so that job reads the repository. The groups' jobs push side by side, each what it healed: where the branch refuses a
+push because another job's went first, the commit is made again on top of that one, and a recording file two groups changed
+keeps the tests of both. On a protected branch, or a production-tier environment, the groups that healed share one pull
+request for the run (a GitLab pipeline, a run of GitHub Actions): the first opens it, `test: heals of the dev e2e tests`
+from `omniqa/heals-dev-e2e-<run>`, and each other adds its commit and its rows to the description, a table of what was healed and why. GitHub lets a workflow open pull requests only once Settings → Actions →
 General → Workflow permissions allows GitHub Actions to create and approve pull requests; until then the run fails after the
 tests with the branch pushed and the compare page to open it by hand. A run of `omniqa test` commits only when it healed or
-recorded a step, and the refreshed coverage goes with that commit: a new or edited test pushed comes back with its recording
-and the coverage current, and a run that changed no recording, a failed one included, commits nothing and opens no pull
-request (its results are in the job, not in the repository). A failed run says why after the counts (each failed test with its reason), and on GitHub Actions also as an
+recorded a step: a new or edited test pushed comes back with its recording, and a run that changed no recording, a failed
+one included, commits nothing and opens no pull request (its results are in the job, not in the repository). A group's job
+commits the refreshed coverage with the recordings it changed, as every run that persists does. `tests/coverage.md` is one
+file for every group and each job knows its own tests' results, so a job whose commit is made again on another's writes the
+coverage again there, and the file keeps the results the other job wrote into it. A failed run says why after the counts (each failed test with its reason), and on GitHub Actions also as an
 error annotation per failure, visible on the Checks tab and the pull request, and as the run's job summary; a job keeps
 `report/` (the pages of its run's report), `test-results/` (the failure screenshots and the run's JSON report) and `.omniqa/runs/` (the transcripts) as its own
-artifact of a failed run (`omniqa-dev-e2e-results`: the tier and the type), and a GitLab job keeps them as its artifacts: download GitHub's and open `report/index.html`, or open that page
-from the GitLab job's artifacts in the browser. A public repository's run writes no report pages, since anyone can download its artifacts. The commit or pull request a run persists leads with
+artifact of a failed run (`omniqa-dev-e2e-auth-results`: the tier, the type and the group; `omniqa-dev-api-results`), and a GitLab job keeps them as its artifacts: download them and open `report/index.html`
+(a GitLab whose Pages serve job artifacts opens that page from the job's artifacts in the browser). The report's page of each kind is also kept as one file that carries its pictures (`omniqa-dev-e2e-auth-report.html`, a group's; `omniqa-dev-api-report.html`): on GitHub
+an artifact of its own on the run's page, which opens in the browser and which the job summary names; on GitLab a file among the job's artifacts, whose address is the last line the failed run prints in the job's log: GitLab shows it in the browser where its Pages serve job artifacts, and offers it as a download elsewhere. A public repository's run writes no report pages, since anyone can download its artifacts. The commit or pull request a run persists leads with
 the counts and the failures. With replay off, CI retries a failed test once (`omniqa test --retries 2` in the job for more).
 
-A project set up before the tiers had files of their own (one job for every type) keeps working as it is. `omniqa init --force`
-writes the files above, and so does `omniqa add api` at its question about the workflow. The checks are then named after the
-tier and the type, so a branch protection that requires `e2e` by name is set again for `dev / e2e`.
+A project set up before the tiers had files of their own (one job for every type), or before the e2e tests had a job per
+group (one `e2e` job a tier), keeps working as it is. `omniqa init --force` writes the files above, and so does
+`omniqa add api` at its question about the workflow. The checks are then named after the tier and the group or the type
+(`dev / @auth`, `dev / api`), so a branch protection that requires `e2e` by name is set again; a group has a check once a
+test carries its tag first.
 
 The interview also asks whether to publish the scheme page (`--pages` with `--yes`; no by default). On GitHub a second workflow,
 `.github/workflows/omniqa-pages.yml`, deploys `.omniqa/knowledge/scheme.html` to GitHub Pages after every push to the default
@@ -635,7 +658,11 @@ has a `changelog`, with the QA repository's path read off its remote:
    (`changelog.tokenEnv` and `notify.webhookEnv` only rename them). On GitHub `GITHUB_TOKEN` comes from Actions, and Settings →
    Actions → General → Workflow permissions must allow GitHub Actions to create and approve pull requests, since heals on production
    come back as pull requests; on GitLab the variable `GITLAB_TOKEN` is a project access token of the QA project with the Maintainer
-   role and the `api` and `write_repository` scopes, since the job's own token cannot push the heals or open merge requests.
+   role and the `api` and `write_repository` scopes, since the job's own token cannot push the heals or open merge requests
+   (on gitlab.com's Free plan, which has no project access tokens, a personal access token with those scopes, from an account
+   that is a Maintainer of the QA project). GitLab gives a variable marked Protected only to the pipelines of protected branches
+   and tags: keep Protect variable ticked on the variables and protect each branch the tests run on (Settings → Repository →
+   Protected branches). On any other branch the push of a heal is refused, and the run says that `GITLAB_TOKEN` is not set in the job.
 2. **`OMNIQA_TRIGGER_TOKEN` and one `curl`**, the only things the product side holds. The token lets the product's deploy start the
    QA repository's deploy job: for a QA repository on GitHub, a fine-grained personal access token made on github.com (Settings →
    Developer settings → Personal access tokens → Fine-grained tokens) with Repository access limited to the QA repository and

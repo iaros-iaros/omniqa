@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { buildPlan, readState, writePlan } from "@omniqa/core";
-import { annotations, dotenv, environmentTier, parseTestArgs, runBody, runEnv, runLines, runReport, summarizeRun } from "../src/commands/test.ts";
+import { annotations, dotenv, environmentTier, healedTests, parseTestArgs, runBody, runEnv, runLines, runReport, summarizeRun } from "../src/commands/test.ts";
 import { persistTitle } from "../src/commands/write.ts";
 import { linkOmniqa, runCli } from "./helpers.ts";
 
@@ -378,6 +378,28 @@ test("environmentTier reads the selected environment's tier and is dev without a
   await writeFile(join(dir, ".omniqa", "product.yaml"), "name: D\nenvironments:\n  staging: { url: https://s, explore: true }\n  production: { url: https://p, tier: production }\n");
   assert.equal(await environmentTier(dir, {}), "dev");
   assert.equal(await environmentTier(dir, { OMNIQA_ENV: "production" }), "prod");
+});
+
+/** A heal as the fixture notes it on a test: the heal line, then what the replay missed and the action as it was and as it is. */
+const healed = (n: number, words: string, device: string, why: string): { type: string; description: string } => ({ type: "omniqa", description: `omniqa: healed step ${n} (${JSON.stringify(words)}) on ${device} after 3 model calls (test rot: ${why})\n  replay missed action 1: no candidate matched\n  - click role button "Place order"\n  + click role button "Pay now"` });
+
+test("healedTests reads the tests that healed out of the report: each with its healed steps in the test's words and the reviewer's reason, a check verified again among them, a step healed in two attempts once, each device's own", () => {
+  const report = { suites: [{ specs: [
+    { title: "buyer can check out", file: "shop.e2e.ts", ok: true, tests: [
+      { projectName: "desktop", results: [{ status: "passed" }], annotations: [
+        healed(3, 'click "Pay now"', "desktop", 'the same flow, the button was "Place order"'),
+        { type: "omniqa", description: 'omniqa: re-verified step 5 ("the order number is shown") on desktop: evidence "#12" -> "Order 12" (the number has a new prefix; 1 model call)' },
+        { type: "omniqa", description: 'omniqa: recorded step 6 ("x"): 3 model calls' },
+      ] },
+      { projectName: "mobile", results: [{ status: "failed", annotations: [healed(3, 'click "Pay now"', "mobile", "a first reading")] }, { status: "passed", annotations: [healed(3, 'click "Pay now"', "mobile", "the same button")] }] },
+    ] },
+    { title: "replayed", file: "shop.e2e.ts", ok: true, tests: [{ projectName: "desktop", results: [{ status: "passed" }], annotations: [] }] },
+  ] }] };
+  assert.deepEqual(healedTests(report), [{ title: "buyer can check out", steps: [
+    { n: "3", words: 'click "Pay now"', why: 'the same flow, the button was "Place order"', project: "desktop" },
+    { n: "5", words: "the order number is shown", why: "the number has a new prefix", project: "desktop" },
+    { n: "3", words: 'click "Pay now"', why: "the same button", project: "mobile" },
+  ] }]);
 });
 
 test("summarizeRun reads counts, files, projects, failures, heal lines and model calls from the JSON report", () => {

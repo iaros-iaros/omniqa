@@ -4,9 +4,10 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { CaseType } from "@omniqa/core";
 import { attemptLines, buildReport, discoverFiles, fileGroups, parseRunFlags, stepText, type AttemptRecord } from "../src/runner.ts";
+import { groupJobName, groupSlug, groupsPipeline, runRequest } from "../src/jobs.ts";
 import { flat, linkOmniqa, runCli } from "./helpers.ts";
 
 test("parseRunFlags reads the runner's flags, refuses Playwright-only ones and names the rest", () => {
@@ -415,6 +416,103 @@ test("--grep narrows by title and tag, --list prints the titles and runs nothing
   assert.doesNotMatch(stopped.stdout, /two sleeps|\(load\)|\(crashed\)/, "the test the stop cut short is neither a failure nor a load error");
 });
 
+test("--group runs the tests of one group, which is a test's first tag (a describe's come first, a device's mark is none) or untagged; --groups lists the groups with their tests and runs nothing; a group no test is in fails the run unless --pass-with-no-tests, and a file that does not load fails the list", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-runner-"));
+  await linkOmniqa(dir);
+  assert.equal((await runCli(["init", "--yes", "--name", "Groups", "--url", "http://127.0.0.1:9"], dir)).code, 0);
+  await writeFile(join(dir, "tests", "a.e2e.ts"), [
+    'import { test } from "omniqa/test";',
+    'test("a-1: signs in", { tag: ["@auth", "@paywall"] }, async () => {});',
+    'test("a-2: pays", { tag: ["@paywall"] }, async () => {});',
+    'test("a-3: reads", { tag: ["*desktop", "@auth"] }, async () => {});',
+    'test("a-4: plain", async () => {});',
+    "",
+  ].join("\n"));
+  await writeFile(join(dir, "tests", "b.e2e.ts"), 'import { test } from "omniqa/test";\nconsole.log("b loads");\ntest.describe("checkout", { tag: "@paywall" }, () => {\n  test("b-1: buys", { tag: ["@auth"] }, async () => {});\n});\n');
+  const listed = async (...flags: string[]): Promise<string[]> => [...(await runCli(["test", "--list", ...flags], dir)).stdout.matchAll(/› ([ab]-\d): /g)].map((m) => m[1] as string).toSorted();
+  assert.deepEqual(await listed("--group", "@auth"), ["a-1", "a-3"], "the first tag, whatever stands before it that is a device's mark");
+  assert.deepEqual(await listed("--group", "@paywall"), ["a-2", "b-1"], "a test in a describe block is of the block's group");
+  assert.deepEqual(await listed("--group", "untagged"), ["a-4"]);
+  assert.deepEqual(await listed("@paywall"), ["a-1", "a-2", "b-1"], "a tag word still takes every test that carries the tag");
+  const groups = await runCli(["test", "--groups"], dir);
+  assert.deepEqual([groups.code, groups.stdout], [0, "@auth      2 tests\n@paywall   2 tests\nuntagged   1 test\n"], groups.stderr);
+  assert.ok(!existsSync(join(dir, "test-results", "omniqa-run.json")), "nothing ran: no report, so no run is recorded");
+  const run = await runCli(["test", "--group", "@auth"], dir);
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /\n  Tests {8}2 passed\n/);
+  const none = await runCli(["test", "--group", "@nope"], dir);
+  assert.deepEqual([none.code, none.stderr.split("\n").filter((l) => l.includes("no test ran"))], [1, ["omniqa test: no test ran: no test of the 2 files matches --group @nope (a file or a pattern that was named and matched nothing fails the run; --pass-with-no-tests lets it pass)"]]);
+  assert.equal((await runCli(["test", "--group", "@nope", "--pass-with-no-tests"], dir)).code, 0);
+  await writeFile(join(dir, "tests", "broken.e2e.ts"), 'throw new Error("load failure");\n');
+  const broken = await runCli(["test", "--groups"], dir);
+  assert.equal(broken.code, 1, "a file whose tests cannot be read is in no group: the list fails, and no job is started from it");
+  assert.match(broken.stderr, /^omniqa test: broken\.e2e\.ts did not load, so its tests are in no group: Error: load failure$/m);
+  assert.equal(broken.stdout, "", "no list that leaves a file's tests out");
+});
+
+test("the pull request the groups' jobs of one CI run share is named by the tier and the run: a GitLab pipeline's number, a GitHub Actions run's; outside CI there is none", () => {
+  assert.deepEqual(runRequest({ GITLAB_CI: "true", CI_PIPELINE_ID: "5974" }, "dev"), { branch: "omniqa/heals-dev-e2e-5974", title: "test: heals of the dev e2e tests" });
+  assert.deepEqual(runRequest({ GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "77" }, "prod"), { branch: "omniqa/heals-prod-e2e-77", title: "test: heals of the prod e2e tests" });
+  assert.equal(runRequest({ CI: "true" }, "dev"), undefined);
+  assert.equal(runRequest({ CI_PIPELINE_ID: "5974", GITHUB_RUN_ID: "77" }, "dev"), undefined, "a number without its host");
+});
+
+test("in CI --groups hands the list to the host, which starts a job for each group: a line of JSON for a GitHub matrix, the pipeline of the groups' jobs for a GitLab trigger; a run without a test has one group, since neither starts jobs from an empty list; a group's failed run names its page in one file by the group", async () => {
+  // A group in a file's name and a job's: a planner's tag as it is; any other first tag, which a test written by hand may carry, by its words and a hash.
+  assert.deepEqual(["@auth", "untagged", "@untagged", "Smoke test", ".hidden", "pages", "@A"].map(groupSlug), ["auth", "untagged", "untagged-b33d7d0d", "smoke-test-340128dd", "hidden-16924190", "pages-bfa062de", "a-4c677795"]);
+  assert.deepEqual(["@auth", "@check-out", "untagged", "@Auth_2", "Smoke test", ".hidden", "pages", "@a b"].map(groupJobName), ["@auth", "@check-out", "untagged", "@Auth_2", "group smoke-test-340128dd", "group hidden-16924190", "group pages-bfa062de", "group a-b-ed71131f"], "a job's name is a key of the pipeline's file: one that starts with a dot is no job there, and pages is another job");
+  assert.equal(
+    groupsPipeline("dev", "qa/", ["@auth", 'a "$HOME" tag', "untagged"]),
+    `# Written by omniqa test dev e2e --groups: a job for each group of the dev tier's e2e tests, each running what qa/.omniqa/ci/dev-e2e.yml says.
+include:
+  - local: "/qa/.omniqa/ci/dev-e2e.yml"
+
+"@auth":
+  extends: .e2e
+  variables:
+    OMNIQA_GROUP: "@auth"
+
+"group a-home-tag-b0ec695f":
+  extends: .e2e
+  variables:
+    OMNIQA_GROUP: "a \\"$$HOME\\" tag"
+
+"untagged":
+  extends: .e2e
+  variables:
+    OMNIQA_GROUP: "untagged"
+`,
+    "a group's name reaches its job as it is: GitLab would read a $ in a variable's value as another variable",
+  );
+
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-runner-"));
+  await linkOmniqa(dir);
+  assert.equal((await runCli(["init", "--yes", "--name", "Groups", "--url", "http://127.0.0.1:9", "--prod-url", "http://127.0.0.1:9"], dir)).code, 0);
+  await mkdir(join(dir, "tests", "dev", "e2e"), { recursive: true });
+  await writeFile(join(dir, "tests", "dev", "e2e", "a.e2e.ts"), 'import { test } from "omniqa/test";\ntest("a-1: signs in", { tag: ["@auth"] }, async () => {});\ntest("a-2: pays", { tag: ["@cart", "@auth"] }, async () => {});\ntest("a-3: fails", async () => {\n  throw new Error("no");\n});\n');
+  const output = join(dir, "github-output");
+  // The job that lists has OmniQA without its browser: no test runs in it.
+  const hub = await runCli(["test", "dev", "e2e", "--groups"], dir, { GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output, OMNIQA_BROWSERS_PATH: join(dir, "no-browser") });
+  assert.deepEqual([hub.code, hub.stdout], [0, "@auth      1 test\n@cart      1 test\nuntagged   1 test\n"], hub.stderr);
+  assert.equal(await readFile(output, "utf8"), 'groups=[{"name":"@auth","slug":"auth"},{"name":"@cart","slug":"cart"},{"name":"untagged","slug":"untagged"}]\n', "what the matrix of the e2e job reads");
+  assert.ok(!existsSync(join(dir, "test-results", "omniqa-dev-e2e-groups.yml")), "GitLab's file is a GitLab job's");
+  const lab = await runCli(["test", "dev", "e2e", "--groups"], dir, { GITLAB_CI: "true", CI_PROJECT_DIR: dirname(dir) });
+  assert.equal(lab.code, 0, lab.stdout + lab.stderr);
+  assert.equal(await readFile(join(dir, "test-results", "omniqa-dev-e2e-groups.yml"), "utf8"), groupsPipeline("dev", `${basename(dir)}/`, ["@auth", "@cart", "untagged"]), "the pipeline the e2e job starts, with the project's folder in the repository in the path of the file it includes");
+  // The prod tier has no test yet.
+  await rm(output);
+  const none = await runCli(["test", "prod", "e2e", "--groups"], dir, { GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output, GITLAB_CI: "true", CI_PROJECT_DIR: dir });
+  assert.deepEqual([none.code, none.stdout], [0, ""], none.stderr);
+  assert.equal(await readFile(output, "utf8"), 'groups=[{"name":"untagged","slug":"untagged"}]\n');
+  assert.equal(await readFile(join(dir, "test-results", "omniqa-prod-e2e-groups.yml"), "utf8"), groupsPipeline("prod", "", ["untagged"]));
+  // A group's run that failed: the page in one file is the group's, as its job's artifacts are.
+  const job = { GITLAB_CI: "true", CI_PROJECT_VISIBILITY: "private", CI_JOB_URL: "https://gitlab.example.com/acme/qa/-/jobs/9", CI_PROJECT_DIR: dir };
+  const failed = await runCli(["test", "dev", "e2e", "--group", "untagged"], dir, job);
+  assert.equal(failed.code, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /\nomniqa test: the report in one file: https:\/\/gitlab\.example\.com\/acme\/qa\/-\/jobs\/9\/artifacts\/file\/report\/omniqa-dev-e2e-untagged-report\.html\n$/);
+  assert.deepEqual((await readdir(join(dir, "report"))).toSorted(), [".gitignore", "e2e.html", "index.html", "omniqa-dev-e2e-untagged-report.html"]);
+});
+
 test("a test that throws outside what it awaits fails with that error and the tests after it run; a file that leaves a timer running does not hold the run", async () => {
   const dir = await plainProject();
   await writeFile(join(dir, "tests", "stray.e2e.ts"), `import { test } from "omniqa/test";
@@ -507,6 +605,31 @@ test("a failed test that had a page open has the page as it was left in the repo
   // In GitHub Actions the e2e page is also one file with its picture in it, named for the environment's tier and the kind.
   const one = await readFile(join(pages, "omniqa-dev-e2e-report.html"), "utf8");
   assert.match(one, /<img alt="[^"]+" src="data:image\/webp;base64,[\w+/=]+" loading="lazy">/);
+});
+
+test("in a GitLab job the report's page is also one file, and a failed run ends with its address among the job's artifacts; a run that passed on a retry, whose job keeps nothing, names no address", async () => {
+  const dir = await plainProject();
+  const job = { GITLAB_CI: "true", CI_PROJECT_VISIBILITY: "private", CI_JOB_URL: "https://gitlab.example.com/acme/qa/-/jobs/9", CI_PROJECT_DIR: dir };
+  const wobbly = 'test("wobbly", async () => {\n  if (!existsSync(flag)) {\n    writeFileSync(flag, "");\n    throw new Error("first load");\n  }\n});\n';
+  await writeFile(join(dir, "tests", "plain.e2e.ts"), `import { existsSync, writeFileSync } from "node:fs";\nimport { test } from "omniqa/test";\nconst flag = new URL("../wobbly.flag", import.meta.url);\n${wobbly}test("fails", async () => {\n  throw new Error("no");\n});\n`);
+  const r = await runCli(["test", "--retries=1"], dir, job);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /\n  Report {7}report\/index\.html\nomniqa test: the report in one file: https:\/\/gitlab\.example\.com\/acme\/qa\/-\/jobs\/9\/artifacts\/file\/report\/omniqa-dev-e2e-report\.html\n$/, "the run's last line: the page among the artifacts the failed job keeps");
+  assert.deepEqual((await readdir(join(dir, "report"))).toSorted(), [".gitignore", "e2e.html", "index.html", "omniqa-dev-e2e-report.html"]);
+  assert.match(await readFile(join(dir, "report", "omniqa-dev-e2e-report.html"), "utf8"), /<h2 class="part">Failed<span class="n">1<\/span><\/h2>[^]*<h2 class="part">Flaky<span class="n">1 · passed on a retry<\/span><\/h2>/);
+  // The run passes: the report is written all the same, and the job, which keeps its files only when it failed, has no file at that address.
+  await rm(join(dir, "wobbly.flag"));
+  await writeFile(join(dir, "tests", "plain.e2e.ts"), `import { existsSync, writeFileSync } from "node:fs";\nimport { test } from "omniqa/test";\nconst flag = new URL("../wobbly.flag", import.meta.url);\n${wobbly}`);
+  const flaky = await runCli(["test", "--retries=1"], dir, job);
+  assert.equal(flaky.code, 0, flaky.stdout + flaky.stderr);
+  assert.match(flaky.stdout, /\n  Report {7}report\/index\.html\n$/);
+  assert.equal(existsSync(join(dir, "report", "omniqa-dev-e2e-report.html")), true);
+  // On a machine of one's own nothing changes: the summary's row is the last line, and the folder has no page in one file.
+  await rm(join(dir, "wobbly.flag"));
+  const own = await runCli(["test"], dir);
+  assert.equal(own.code, 1, own.stdout + own.stderr);
+  assert.match(own.stdout, /\n  Report {7}report\/index\.html\n$/);
+  assert.deepEqual((await readdir(join(dir, "report"))).toSorted(), [".gitignore", "e2e.html", "index.html"]);
 });
 
 test("a report/ folder of the project's own is left as it is: a run neither removes it nor writes its report into it, and the summary says so", async () => {

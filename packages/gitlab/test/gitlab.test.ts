@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { json, stubFetch, text } from "../../core/test/fetch-stub.ts";
 import { bareRemote } from "../../core/test/git-fixture.ts";
-import { createGitLab, parseChangeEvent, parseMergeRequestUrl } from "../src/index.ts";
+import { createGitLab, gitlabUrl, parseChangeEvent, parseMergeRequestUrl } from "../src/index.ts";
 
 const MR = { web_url: "https://gitlab.x.dev/g/s/p/-/merge_requests/7", iid: 7, source_branch: "feat", target_branch: "main" };
 const DIFFS = [
@@ -41,6 +41,30 @@ test("openPullRequest posts a merge request for the project behind the origin re
   assert.deepEqual(JSON.parse(calls[0]!.body as string), { source_branch: "omniqa/heal-1", target_branch: "main", title: "t", description: "b" });
 });
 
+/** What GitLab answers a merge request asked right after the push of its branch, before the branch is there for its API. */
+const notYet = (): Response => json({ message: { source_branch: ["does not exist"] } }, 400);
+
+test("openPullRequest asks again where GitLab does not know the pushed branch yet, a few times and then no more; any other refusal is final", async () => {
+  const f = await bareRemote();
+  await f.git(f.work, "remote", "set-url", "origin", "git@gitlab.x.dev:g/s/p.git");
+  const open = (answers: (() => Response)[]) => {
+    const waits: number[] = [];
+    const { fetchImpl, calls } = stubFetch({ [`POST ${API}`]: () => (answers.shift() ?? notYet)() });
+    const host = createGitLab({ url: "https://gitlab.x.dev" }, { GITLAB_TOKEN: "t0k" }, fetchImpl, async (ms) => void waits.push(ms));
+    return { waits, calls, pr: host.openPullRequest({ repoDir: f.work, branch: "omniqa/heal-1", base: "main", title: "t", body: "b" }) };
+  };
+  const soon = open([notYet, () => json(CREATED, 201)]);
+  assert.equal((await soon.pr).url, CREATED.web_url);
+  assert.deepEqual([soon.calls.length, soon.waits], [2, [500]]);
+  // A branch that never comes: GitLab's refusal as it gave it, after five asks.
+  const never = open([]);
+  await assert.rejects(never.pr, /gitlab answered HTTP 400 for POST .*source_branch.*does not exist/);
+  assert.deepEqual([never.calls.length, never.waits], [5, [500, 1000, 2000, 4000]]);
+  const other = open([() => json({ message: { target_branch: ["does not exist"] } }, 400)]);
+  await assert.rejects(other.pr, /target_branch/);
+  assert.deepEqual([other.calls.length, other.waits], [1, []]);
+});
+
 test("findPullRequest answers the open merge request of a branch with its description; updatePullRequest replaces the description", async () => {
   const f = await bareRemote();
   await f.git(f.work, "remote", "set-url", "origin", "git@gitlab.x.dev:g/s/p.git");
@@ -64,6 +88,27 @@ test("errors name the request and the status, never the token; gitlab.com is the
   assert.equal(calls.length, 1);
   await assert.rejects(createGitLab({}, {}, fetchImpl).fetchPullRequest("https://gitlab.com/g/p/-/merge_requests/1"), /GITLAB_TOKEN is not set/);
   await assert.rejects(host.fetchPullRequest("https://gitlab.com/g/p"), /not a GitLab merge request url/);
+});
+
+test("a GitLab the config names no address for is the one the project is on: a GitLab job's own server, else the host of the project's git url where its name says GitLab, and gitlab.com only then", async () => {
+  const job = { GITLAB_CI: "true", CI_SERVER_URL: "https://code.example.test:8443/" };
+  assert.equal(gitlabUrl({}), "https://gitlab.com");
+  assert.equal(gitlabUrl({}, "git@gitlab.example.test:team/qa.git"), "https://gitlab.example.test");
+  assert.equal(gitlabUrl({}, "https://GitLab.example.test/team/qa.git"), "https://gitlab.example.test");
+  assert.equal(gitlabUrl({}, "git@gitlab.com:team/qa.git"), "https://gitlab.com");
+  assert.equal(gitlabUrl({}, "../web"), "https://gitlab.com", "a folder");
+  // A host whose name does not say GitLab is known inside its own job alone, and a job's server only in a GitLab job.
+  assert.equal(gitlabUrl({}, "git@code.example.test:team/qa.git"), "https://gitlab.com");
+  assert.equal(gitlabUrl({ CI_SERVER_URL: job.CI_SERVER_URL }), "https://gitlab.com");
+  assert.equal(gitlabUrl(job), "https://code.example.test:8443");
+  assert.equal(gitlabUrl(job, "https://gitlab-ci-token:its-token@code.example.test:8443/team/qa.git"), "https://code.example.test:8443", "the job's own project: its server as the job says it");
+  // A repository on another GitLab than the job's (the product's).
+  assert.equal(gitlabUrl(job, "git@gitlab.other.test:team/web.git"), "https://gitlab.other.test");
+  // The adapter asks the job's server, and before it the address the config gives.
+  const { fetchImpl, calls } = stubFetch({});
+  await createGitLab({}, { ...job, GITLAB_TOKEN: "t0k" }, fetchImpl).branchHead("team/web", "main").catch(() => undefined);
+  await createGitLab({ url: "https://gitlab.x.dev" }, { ...job, GITLAB_TOKEN: "t0k" }, fetchImpl).branchHead("team/web", "main").catch(() => undefined);
+  assert.deepEqual(calls.map((call) => call.url), ["https://code.example.test:8443/api/v4/projects/team%2Fweb/repository/branches/main", "https://gitlab.x.dev/api/v4/projects/team%2Fweb/repository/branches/main"]);
 });
 
 // ---- Change webhooks ----

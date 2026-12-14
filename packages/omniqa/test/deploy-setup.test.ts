@@ -88,7 +88,7 @@ test("the product deployed from elsewhere: whatever deploys keeps the token in i
   const text = flat(out);
   assert.ok(text.includes("put in the secret store of the machine or script that deploys, never a committed file After the deploy succeeded, run:"));
   assert.ok(lines(out).includes(`         curl -sS -X POST -H "Authorization: Bearer $OMNIQA_TRIGGER_TOKEN" https://api.github.com/repos/OWNER/REPO/dispatches -d '{"event_type":"omniqa-deploy"}'`), "a bare curl line");
-  assert.ok(text.includes("PRODUCT_REPO_TOKEN only if acme/web is private: OmniQA reads it with this token make the product project → Settings → Access tokens → Add new token allow role Reporter; scopes read_api and read_repository SLACK_WEBHOOK_URL"));
+  assert.ok(text.includes("PRODUCT_REPO_TOKEN only if acme/web is private: OmniQA reads it with this token make the product project → Settings → Access tokens → Add new token allow role Reporter; scopes read_api and read_repository on gitlab.com's Free plan: avatar → Edit profile → Access → Personal access tokens → Generate token → Legacy token, same scopes SLACK_WEBHOOK_URL"));
   assert.ok(!text.includes("only acme/web; Permissions: Contents: read-only"), "no GitHub recipe for a GitLab product");
   assert.ok(text.includes("1 Add the secrets of this repository Settings → Secrets and variables → Actions"), "the token is added where the QA repository's secrets go");
 });
@@ -98,9 +98,9 @@ test("a QA project on GitLab CI: masked variables, GITLAB_TOKEN, a pipeline trig
   const text = flat(out);
   assert.deepEqual(lines(out).slice(0, 2), ["  Set up  three steps; omniqa doctor prints them again", ""], "the remote names the project: no placeholder to explain");
   assert.ok(!out.includes("OWNER/REPO"));
-  assert.ok(text.includes("1 Add the variables of this project Settings → CI/CD → Variables → Add variable (masked) OPENROUTER_API_KEY the model key, the one in .env GITLAB_TOKEN pushes the heals and opens merge requests make this project → Settings → Access tokens → Add new token allow role Maintainer; scopes api and write_repository OMNIQA_FREE_EMAIL,"));
+  assert.ok(text.includes("1 Add the variables of this project Settings → CI/CD → Variables → Add variable (masked) OPENROUTER_API_KEY the model key, the one in .env GITLAB_TOKEN pushes the heals and opens merge requests make this project → Settings → Access tokens → Add new token allow role Maintainer; scopes api and write_repository on gitlab.com's Free plan: avatar → Edit profile → Access → Personal access tokens → Generate token → Legacy token, same scopes OMNIQA_FREE_EMAIL,"));
   assert.ok(!out.includes("GITHUB") && !out.includes("Workflow permissions"), "no pull-request permission line");
-  assert.ok(text.includes("copy the URL 2 Let the product's deploy start the run here"), "step 1 ends with the webhook");
+  assert.ok(text.includes("copy the URL Then Settings → Repository → Protected branches: protect each branch the tests run on. Keep Protect variable ticked on the variables: GitLab gives them only to a protected branch's pipelines 2 Let the product's deploy start the run here"), "step 1 ends with the branches to protect, as a GitHub repository's ends with its permission");
   assert.ok(text.includes("OMNIQA_TRIGGER_TOKEN lets acme/web's deploy start the run in this project make this project → Settings → CI/CD → Pipeline trigger tokens → Add new token put in acme/web → Settings → Secrets and variables → Actions"));
   assert.ok(text.includes(`PRODUCT_REPO_TOKEN only if acme/web is private: OmniQA reads it with this token ${FINE} allow Repository access: only acme/web; Permissions: Contents: read-only`), "the product's read token follows the product's host");
   const l = lines(out);
@@ -108,6 +108,16 @@ test("a QA project on GitLab CI: masked variables, GITLAB_TOKEN, a pipeline trig
   assert.ok(run > 0, "the trigger curl as a workflow step, a block scalar");
   assert.deepEqual(l.slice(run + 1, run + 4), [`             curl -sS -X POST -F "token=$OMNIQA_TRIGGER_TOKEN" -F ref=trunk https://gitlab.example.com/api/v4/projects/acme%2Fqa/trigger/pipeline`, "           env:", "             OMNIQA_TRIGGER_TOKEN: ${{ secrets.OMNIQA_TRIGGER_TOKEN }}"]);
   assert.ok(out.endsWith("\n    3  Try it\n       Build → Pipelines → New pipeline, with a variable OMNIQA_ENV set to production\n"));
+});
+
+test("a GitLab token's block ends with where gitlab.com's Free plan, which has no project access tokens, makes it: under GITLAB_TOKEN and under a GitLab product's read token, and under no token of GitHub", () => {
+  const l = lines(deploySetup({ ...base, ci: "gitlab", qaRepo: "acme/qa", product: { host: "gitlab", repo: "acme/web" } }, 100));
+  const free = ["         on gitlab.com's Free plan: avatar → Edit profile → Access → Personal access tokens →", "         Generate token → Legacy token, same scopes", ""];
+  const qa = l.indexOf("         allow   role Maintainer; scopes api and write_repository");
+  assert.deepEqual(l.slice(qa + 1, qa + 4), free, "under the rows of GITLAB_TOKEN, wrapped as they are");
+  const product = l.indexOf("         allow   role Reporter; scopes read_api and read_repository");
+  assert.deepEqual(l.slice(product + 1, product + 4), free, "under the rows of the product's read token");
+  assert.ok(!deploySetup(base, 100).includes("Free plan"), "a GitHub repository's tokens have no such line");
 });
 
 test("a QA project on GitLab CI with the product deployed from elsewhere: a bare curl to gitlab.com with the url-encoded placeholder and ref=main; a trailing slash on the instance url is tolerated", () => {

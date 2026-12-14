@@ -1,5 +1,5 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { basename, extname, join, relative, sep } from "node:path";
 import { launchBrowser } from "@omniqa/browser";
 import { fileKind } from "@omniqa/core";
 import { drawFilm, type DrawnFilm, type FilmFrame, type PageLike } from "@omniqa/web";
@@ -11,7 +11,8 @@ import type { FilmFile } from "./test.ts";
  * The report of a run in which a test failed: a folder at the project's top with one page over the kinds of test the run
  * had and one page per kind, and for a failed e2e attempt its frames with their marks and their animation. Made after the
  * run from its JSON report and the films its failed attempts wrote. A kind's page can also be written as one file that
- * carries its pictures, for a GitHub job to keep as an artifact that opens in the browser.
+ * carries its pictures, for a CI job to keep: an artifact that opens in the browser on GitHub, a file among the job's
+ * artifacts on GitLab.
  */
 
 /** Where the report is, relative to the project: a folder of its own, which the jobs init writes keep as an artifact of a failed run. */
@@ -58,6 +59,8 @@ export interface ReportInput {
    * (`omniqa-prod` gives `omniqa-prod-e2e-report.html`): a page whose link leads nowhere else, without the animation.
    */
   oneFile?: string;
+  /** The run took the tests of one group: its name for files, which the page in one file carries after the kind (`omniqa-prod-e2e-auth-report.html`), as the job of each group keeps its own. */
+  group?: string;
 }
 
 /** The films a run's failed attempts wrote into `dir`; one that cannot be read is left out, as a film that was never written is. */
@@ -208,9 +211,33 @@ export async function writeReport(dir: string, o: ReportInput): Promise<{ page: 
   for (const kind of (Object.keys(KINDS) as Kind[]).filter((k) => tests.some((t) => t.kind === k))) {
     await writeFile(join(dir, KINDS[kind].page), kindPage(run, kind, o.testDir));
     if (o.oneFile === undefined) continue;
-    oneFiles.push(`${o.oneFile}-${kind}-report.html`);
+    oneFiles.push(`${o.oneFile}-${kind}${o.group === undefined ? "" : `-${o.group}`}-report.html`);
     await writeFile(join(dir, oneFiles.at(-1) as string), kindPage(run, kind, o.testDir, await inlined(dir, tests.filter((t) => t.kind === kind))));
   }
   await writeFile(join(dir, "index.html"), mainPage(run));
   return { page: join(dir, "index.html"), oneFiles };
+}
+
+/** In a GitLab job, the folders that lead from the repository's top (the folder the job keeps files from) to the project in `cwd`: none where they are one, undefined for a project outside it. */
+export async function jobFolder(cwd: string, env: NodeJS.ProcessEnv): Promise<string[] | undefined> {
+  const here = await realpath(cwd);
+  const top = env.CI_PROJECT_DIR ? await realpath(env.CI_PROJECT_DIR).catch(() => env.CI_PROJECT_DIR as string) : here;
+  const dir = relative(top, here).split(sep).filter((part) => part !== "");
+  return dir[0] === ".." ? undefined : dir;
+}
+
+/**
+ * In a GitLab job, where each page in one file of the report in `cwd` is once the job has ended: the job's own address
+ * of one file among its artifacts, by the file's path from the folder the job keeps files from. GitLab shows an .html
+ * artifact in the browser where its Pages serve artifacts, and hands it over as a download elsewhere. None outside a
+ * GitLab job (GitHub's artifact has no address before it is uploaded: the job summary names the file), for a report
+ * without such a page, and for a project outside that folder.
+ */
+export async function pageAddresses(cwd: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+  if (env.GITLAB_CI !== "true" || !env.CI_JOB_URL) return [];
+  const names = (await readdir(join(cwd, REPORT_DIR)).catch(() => [] as string[])).filter((name) => /^omniqa-.+-report\.html$/.test(name)).toSorted();
+  if (names.length === 0) return [];
+  const dir = await jobFolder(cwd, env);
+  if (dir === undefined) return [];
+  return names.map((name) => `${env.CI_JOB_URL}/artifacts/file/${[...dir, REPORT_DIR, name].map(encodeURIComponent).join("/")}`);
 }

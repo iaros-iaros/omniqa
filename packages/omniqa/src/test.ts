@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { requestApi, type ApiCall, type APIRequestContext, type APIResponse, type ContextOptions } from "@omniqa/browser";
-import { createAgent, createMemory, createModels, fileKind, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
+import { createAgent, createMemory, createModels, fileKind, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type DeviceEngine } from "@omniqa/device";
 import { contextOptionsFor, createWebEngine, expectLogin, hostPatterns, linkedPatterns, pageApi, seedContext, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
 import { authFile, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
@@ -746,8 +746,11 @@ function register(title: string, opts: TestOptions, body: Body, mark: { skip?: s
   if (o.grepInvert !== undefined && grepPattern(o.grepInvert).test(text)) return;
   // A tag word of the run (omniqa test @cart) takes the tests that carry that tag, letter for letter; several, any of them.
   if (o.tags !== undefined && !o.tags.some((tag) => tags.includes(tag))) return;
+  // A group's run (omniqa test --group @cart) takes the tests whose first tag that is: every test is in one group, so the groups' runs together are the suite's.
+  if (o.group !== undefined && testGroup(tags) !== o.group) return;
   if (o.list) {
-    console.log(`[${o.project}] › ${rel} › ${titlePath.join(" › ")}`);
+    if (o.groups === true) tell({ type: "group", name: testGroup(tags), test: titlePath.join(" › ") });
+    else console.log(`[${o.project}] › ${rel} › ${titlePath.join(" › ")}`);
     return;
   }
   const skip = uses.skip?.reason ?? mark.skip;

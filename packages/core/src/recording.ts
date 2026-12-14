@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 /** The closed action set. `done` and `blocked` are decisions, never recorded. */
 export type Verb = "navigate" | "click" | "fill" | "select" | "check" | "press" | "upload" | "scroll" | "wait";
@@ -213,6 +214,24 @@ function merged(previous: StoredEntry | undefined, entry: Entry, layer: string |
   const projects = layers(old?.projects, layer, entry.evidence, next.evidence);
   if (projects !== undefined) next.projects = projects;
   return next;
+}
+
+/**
+ * One recording file as two runs left it, each started from `base`: the other run's file (`theirs`) with every test this run
+ * (`ours`) changed, recorded or dropped since. A text that is missing is a file without a test. A test is one run's: the jobs
+ * of a pipeline take a group of tests each, and a test is in one group.
+ * ponytail: a test as a whole; two runs that change steps of one test at once keep the steps of the later push. By step, if that happens.
+ */
+export function mergeRecordings(base: string | undefined, theirs: string | undefined, ours: string | undefined): string {
+  // Maps: a title is a key like any other, `__proto__` too.
+  const [was, tests, mine] = [base, theirs, ours].map((text) => new Map(Object.entries(text === undefined ? {} : (JSON.parse(text) as Recording)))) as [Map<string, Recording[string]>, Map<string, Recording[string]>, Map<string, Recording[string]>];
+  for (const title of new Set([...was.keys(), ...mine.keys()])) {
+    const steps = mine.get(title);
+    if (isDeepStrictEqual(was.get(title), steps)) continue;
+    if (steps === undefined) tests.delete(title);
+    else tests.set(title, steps);
+  }
+  return `${JSON.stringify(Object.fromEntries(tests), null, 2)}\n`;
 }
 
 /**

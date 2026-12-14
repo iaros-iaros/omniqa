@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { commitAndPush, MAX_PATCH, parseRemote, remoteUrl, type ChangeFile, type ChangeSource, type GitHost, type ParsedChange } from "@omniqa/core";
 
 export interface GitLabOptions {
-  /** The GitLab instance. Default https://gitlab.com. */
+  /** The GitLab instance. Default: a GitLab job's own server, else https://gitlab.com (`gitlabUrl`). */
   url?: string;
   /** Name of the environment variable holding the token. Default GITLAB_TOKEN. */
   tokenEnv?: string;
@@ -15,9 +15,23 @@ function optionalString(path: string, v: unknown): string | undefined {
   return v as string | undefined;
 }
 
-function options(raw: unknown, section: string): Required<GitLabOptions> {
+/**
+ * The address of the GitLab a project is on, where its config names none (`gitHosts.gitlab.url`): a GitLab job's own server
+ * for a `remote` (the project's git url) on it or for none, else the remote's host where its name says GitLab, else
+ * gitlab.com. So the token of a project on a GitLab of its own is not sent to gitlab.com.
+ * ponytail: a remote's host is taken as https on its default port, and one whose name does not say GitLab is known in its
+ * own job alone. Another port, a path under the host or such a name outside a job is the config's url to give.
+ */
+export function gitlabUrl(env: NodeJS.ProcessEnv, remote?: string): string {
+  const host = remote === undefined ? undefined : parseRemote(remote)?.host.toLowerCase();
+  const job = env.GITLAB_CI === "true" && env.CI_SERVER_URL ? env.CI_SERVER_URL.replace(/\/+$/, "") : undefined;
+  if (job !== undefined && (host === undefined || host === URL.parse(job)?.hostname)) return job;
+  return host?.includes("gitlab") === true ? `https://${host}` : (job ?? "https://gitlab.com");
+}
+
+function options(raw: unknown, section: string, env: NodeJS.ProcessEnv): Required<GitLabOptions> {
   const o = isRecord(raw) ? raw : {};
-  return { url: (optionalString(`${section}.url`, o.url) ?? "https://gitlab.com").replace(/\/+$/, ""), tokenEnv: optionalString(`${section}.tokenEnv`, o.tokenEnv) ?? "GITLAB_TOKEN" };
+  return { url: (optionalString(`${section}.url`, o.url) ?? gitlabUrl(env)).replace(/\/+$/, ""), tokenEnv: optionalString(`${section}.tokenEnv`, o.tokenEnv) ?? "GITLAB_TOKEN" };
 }
 
 /** `https://gitlab.x.dev/g/s/p/-/merge_requests/7` → the project path g/s/p and iid 7. */
@@ -76,8 +90,8 @@ const project = (repo: string) => `/projects/${encodeURIComponent(repo)}`;
 interface MergeRow { iid: number; title?: string; web_url?: string; merged_at?: string | null; merge_commit_sha?: string | null; sha?: string; target_branch?: string }
 
 /** The GitLab git host: merge requests over the v4 API with global fetch, commits through core's git layer; the change source of the product project (compare, releases, merged merge requests, the branch head). */
-export function createGitLab(raw: unknown, env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = globalThis.fetch): GitHost & ChangeSource {
-  const call = client(options(raw, "gitHosts.gitlab"), "git host", env, fetchImpl);
+export function createGitLab(raw: unknown, env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = globalThis.fetch, wait: (ms: number) => Promise<unknown> = (ms) => new Promise((done) => setTimeout(done, ms))): GitHost & ChangeSource {
+  const call = client(options(raw, "gitHosts.gitlab", env), "git host", env, fetchImpl);
   return {
     name: "gitlab",
     async fetchPullRequest(mrUrl) {
@@ -90,7 +104,18 @@ export function createGitLab(raw: unknown, env: NodeJS.ProcessEnv = process.env,
     },
     commit: (o) => commitAndPush({ ...o, env }),
     async openPullRequest(o) {
-      const data = await call<{ web_url: string }>("POST", `/projects/${await projectOf(o.repoDir)}/merge_requests`, { source_branch: o.branch, target_branch: o.base, title: o.title, description: o.body });
+      const path = `/projects/${await projectOf(o.repoDir)}/merge_requests`;
+      const ask = () => call<{ web_url: string }>("POST", path, { source_branch: o.branch, target_branch: o.base, title: o.title, description: o.body }).catch((e: Error) => e);
+      // GitLab answers a push before the branch is there for its API, and refuses a merge request asked in that moment
+      // ("source_branch does not exist"): asked again, with a wait before each.
+      // ponytail: five asks over seven and a half seconds; a GitLab that takes longer refuses as before, with the branch pushed.
+      let data = await ask();
+      for (const ms of [500, 1000, 2000, 4000]) {
+        if (!(data instanceof Error) || !/HTTP 400 .*source_branch.*does not exist/.test(data.message)) break;
+        await wait(ms);
+        data = await ask();
+      }
+      if (data instanceof Error) throw data;
       return { url: data.web_url, branch: o.branch, base: o.base, diff: "" };
     },
     async findPullRequest(o) {

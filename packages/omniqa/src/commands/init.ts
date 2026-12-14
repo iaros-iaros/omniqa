@@ -6,7 +6,7 @@ import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { ACCOUNTS_FILE, addAccounts, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, RUNS_DIR, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
 import { deploySetup, type DeployFrom, type DeploySetup } from "../deploy-setup.ts";
-import { CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_PUSH, hasWriteJob, INSTALL_COMMENT, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
+import { CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITHUB_INSTALL_OMNIQA, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_INSTALL_OMNIQA, GITLAB_PUSH, gitlabTags, GROUP_JOB, groupJobsFile, groupsPipelineFile, hasWriteJob, INSTALL_COMMENT, RUNNER_TAG, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
 import { accountsOwed, addedLine, unwalkedLine } from "../accounts.ts";
 import { linkOmniqa, PACKAGE_DIR } from "../link.ts";
 import { lineReader, type LineReader } from "../prompt.ts";
@@ -65,6 +65,8 @@ export interface Answers {
   testId: string;
   /** The CI file: a GitHub Actions workflow, a GitLab CI job with an including .gitlab-ci.yml, or none. */
   ci: Ci;
+  /** The tags of the GitLab runners that take this project's jobs, written on every job a runner takes. Absent: none, and in answers of before the question. */
+  runnerTags?: string[];
   /** Publish the scheme page on the host's Pages: a second workflow on GitHub, a pages job on GitLab; never with ci none. */
   pages: boolean;
   /** The product repository omniqa sync follows (the changelog block and the deploy job), when a repos: entry is a GitHub or GitLab url. */
@@ -89,6 +91,16 @@ export function webDevices(devices: string[] | undefined): WebDevice[] {
 export type Ci = "github" | "gitlab" | "none";
 const CI_CHOICES: Ci[] = ["github", "gitlab", "none"];
 const CI_HINT = "--ci must be github, gitlab or none";
+/** Asked of a project on GitLab alone: a GitHub job names its runner itself. */
+const RUNNER_TAGS_QUESTION: Question = { title: "Runner tags", help: "none, or the tags of the runners that take this project's jobs, separated by commas. Where no runner takes a job without a tag, a job that names none never starts: Settings → CI/CD → Runners lists them." };
+const RUNNER_TAGS_HINT = "none, or the runners' tags separated by commas";
+const RUNNER_TAG_IS = "a tag is letters, digits, - _ and .";
+/** The tags an answer names: none for the word, and nothing where one of them is no tag. */
+export function runnerTagsOf(answer: string): string[] | undefined {
+  if (answer.trim().toLowerCase() === "none") return [];
+  const tags = answer.split(",").map((tag) => tag.trim()).filter((tag) => tag !== "");
+  return tags.length > 0 && tags.every((tag) => RUNNER_TAG.test(tag)) ? tags : undefined;
+}
 const PAGES_QUESTION: Record<Exclude<Ci, "none">, Question> = {
   github: { title: "Publish the scheme page on GitHub Pages?", help: "Public unless the organization is on GitHub Enterprise; a private repository needs a paid plan." },
   gitlab: { title: "Publish the scheme page on GitLab Pages?", help: "Project members only, or everyone: Settings → General → Visibility." },
@@ -165,8 +177,12 @@ export function ciTiers(a: Answers): { tiers: CiTier[]; notes: string[] } {
   }
   return { tiers, notes };
 }
-/** What a test job of a tier runs. --pass-with-no-tests: a tier, or a kind, that has no test yet is no red job (a word that matches nothing fails a run otherwise). */
-const ciCommand = (t: CiTier, kind: "e2e" | "api"): string => `omniqa test ${t.tier} ${kind}${t.env === undefined ? "" : ` --env ${t.env}`} --pass-with-no-tests`;
+/**
+ * What a test job of a tier runs. An e2e job is a group's: its group is in the variable the host gives each job. `list`: the
+ * job before them, which lists the groups. --pass-with-no-tests: a tier, a kind or a group that has no test is no red job
+ * (a word that matches nothing fails a run otherwise).
+ */
+const ciCommand = (t: CiTier, kind: "e2e" | "api", list = false): string => `omniqa test ${t.tier} ${kind}${kind === "e2e" && !list ? ' --group "$OMNIQA_GROUP"' : ""}${t.env === undefined ? "" : ` --env ${t.env}`}${list ? " --groups" : " --pass-with-no-tests"}`;
 
 /** A provider the interview offers by number: the config's provider, its url and key name, and the models Enter writes (another API has none: it asks). */
 interface ProviderChoice {
@@ -349,6 +365,8 @@ const USAGE = `omniqa init [folder] [options]
                        (default: the host of this folder's git remote, else of the first repository url, else github); at the repository root,
                        the job running in the project's folder
                        a repository url on GitHub or GitLab also writes the changelog block and the deploy job (.github/workflows/omniqa-deploy.yml, or an omniqa deploy job in .omniqa/ci/gitlab-ci.yml) the product's deploy pipeline starts
+  --runner-tags <tags> With --ci gitlab: the tags of the runners that take this project's jobs, separated by commas, written on every
+                       job a runner takes (default: none; where no runner takes a job without a tag, a job that names none never starts)
   --deploy-from <f>    Where the product is deployed from, for the three setup steps printed after the files: github (GitHub Actions),
                        gitlab (GitLab CI) or other (a script, a server, by hand); default: the product repository's host; needs a --repo
                        url on GitHub or GitLab
@@ -362,7 +380,7 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /** The flags that answer the interview: read where it is asked or taken as answered (--yes), never by an init that resumes at a later stage. */
-const ANSWER_FLAGS = ["name", "url", "prod-url", "provider", "model", "base-url", "key-env", "test-id", "ci", "pages", "repo", "deploy-from"];
+const ANSWER_FLAGS = ["name", "url", "prod-url", "provider", "model", "base-url", "key-env", "test-id", "ci", "runner-tags", "pages", "repo", "deploy-from"];
 
 /** The answers state.json keeps, when they are ones the interview can offer again: what it reads of them is there and of its kind. */
 export function storedAnswers(v: unknown): Answers | undefined {
@@ -375,14 +393,21 @@ export function storedAnswers(v: unknown): Answers | undefined {
     strings(a.repos) && strings(a.docs) && strings(a.notes) && record(a.apps) &&
     Array.isArray(a.accounts) && a.accounts.every((acc) => record(acc) && typeof acc.name === "string" && typeof acc.role === "string" && record(acc.fields)) &&
     record(a.models) && Object.values(a.models).every((m) => record(m) && typeof m.model === "string");
+  if (!ok) return undefined;
+  // The tags are written into the CI files as they are: ones a hand put in the file that are none are left out.
+  const { runnerTags, ...rest } = a as Answers;
+  const tags = strings(runnerTags) && (runnerTags as string[]).length > 0 && (runnerTags as string[]).every((tag) => RUNNER_TAG.test(tag)) ? { runnerTags: runnerTags as string[] } : {};
   // An answer of before the tier was cut to prod says production.
-  return ok ? { ...(a as Answers), environments: (a as Answers).environments.map((e) => ({ ...e, tier: tierOf(e.tier) ?? "dev" })) } : undefined;
+  return { ...rest, ...tags, environments: rest.environments.map((e) => ({ ...e, tier: tierOf(e.tier) ?? "dev" })) };
 }
 
 /** Today's `--yes` defaults, from the flags. */
 export function defaultsFrom(cwd: string, flags: Record<string, string | undefined>, remote?: string, repos: string[] = []): Answers {
   const ci = (flags.ci as Ci | undefined) ?? ciDefault(repos, remote);
   if (!CI_CHOICES.includes(ci)) throw new Error(`${CI_HINT}, got ${JSON.stringify(ci)}`);
+  const runnerTags = flags["runner-tags"] === undefined ? [] : runnerTagsOf(flags["runner-tags"]);
+  if (runnerTags === undefined) throw new Error(`--runner-tags takes ${RUNNER_TAGS_HINT} (${RUNNER_TAG_IS}), got ${JSON.stringify(flags["runner-tags"])}`);
+  if (runnerTags.length > 0 && ci !== "gitlab") throw new Error(`--runner-tags goes with --ci gitlab${ci === "github" ? ": a GitHub job names its runner itself (runs-on)" : ""}`);
   const changelog = changelogOf(repos);
   const deployFrom = flags["deploy-from"] as DeployFrom | undefined;
   if (deployFrom !== undefined && !DEPLOY_FROM.includes(deployFrom)) throw new Error(`${DEPLOY_FROM_HINT}, got ${JSON.stringify(deployFrom)}`);
@@ -401,6 +426,7 @@ export function defaultsFrom(cwd: string, flags: Record<string, string | undefin
   const models: Answers["models"] = choice.models !== undefined && (!flags.model || flags.model === choice.models.default.model) ? { ...choice.models } : { default: { model: flags.model ?? "" } };
   const a: Answers = { name: flags.name ?? basename(cwd), environments, repos, docs: [], api: false, devices: ["desktop"], apps: {}, accounts: [], provider, keyEnv, models, testId: flags["test-id"] ?? "data-testid", ci, pages: false, notes: [] };
   if (baseUrl !== undefined) a.baseUrl = baseUrl;
+  if (runnerTags.length > 0) a.runnerTags = runnerTags;
   if (changelog !== undefined) {
     a.changelog = changelog;
     a.deployFrom = deployFrom ?? changelog.host;
@@ -506,6 +532,7 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const docs = await list({ title: "Documentation", help: "Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext)." }, d.docs);
   next("CI");
   const ci = await choice({ title: "CI of this project's repository", help: CI_CHOICES.join(", ") }, CI_CHOICES, (o.ciFlag as Ci | undefined) ?? ciDefault(repos, o.remote));
+  const runnerTags = ci === "gitlab" ? await askUntil(RUNNER_TAGS_QUESTION, d.runnerTags?.join(", ") ?? "none", runnerTagsOf, `please answer ${RUNNER_TAGS_HINT}: ${RUNNER_TAG_IS}`) : [];
   const pages = ci === "none" ? false : await yes(PAGES_QUESTION[ci], d.pages);
   next("What to test");
   // e2e is always on: the one question says whether API tests come with it.
@@ -582,6 +609,7 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const notes = await list({ title: "Anything else the agents should know?", help: "A note on each line, Enter when done, e.g. production signs in through Google only. Written to .omniqa/instructions.md, which every model prompt carries." }, d.notes);
   const a: Answers = { name, environments, repos, docs, api, devices, apps, accounts, provider, keyEnv, models, testId, ci, pages, notes };
   if (visual !== undefined) a.visual = visual;
+  if (runnerTags.length > 0) a.runnerTags = runnerTags;
   if (changelog !== undefined) a.changelog = changelog;
   if (deployFrom !== undefined) a.deployFrom = deployFrom;
   if (baseUrl !== undefined) a.baseUrl = baseUrl;
@@ -692,10 +720,12 @@ ${o.webhooks ? "      - 8787:8787\n" : ""}`;
 }
 /** What init and omniqa add visual say of the compose file. */
 export const COMPOSE_LINE = "omniqa serve in Docker, on this machine or another: docker compose -f .omniqa/serve/compose.yaml up -d";
+/** What GITLAB_TOKEN is: the token of a project where the plan has one, which gitlab.com's Free plan does not. */
+const GITLAB_TOKEN_IS = "a project access token with the api and write_repository scopes; on gitlab.com's Free plan, which has none, a personal access token";
 /** Where the CI secrets go, by host: the listing's second line under the CI file, and a Next step. */
 const secretsWhere = (ci: Ci, names: string[]): { under: string; names: string; note: string } | undefined =>
   ci === "github" ? { under: "Settings → Secrets and variables → Actions", names: names.join(", "), note: "GITHUB_TOKEN comes from Actions" }
-  : ci === "gitlab" ? { under: "Settings → CI/CD → Variables", names: [...names, "GITLAB_TOKEN"].join(", "), note: "a project access token with the api and write_repository scopes" }
+  : ci === "gitlab" ? { under: "Settings → CI/CD → Variables", names: [...names, "GITLAB_TOKEN"].join(", "), note: GITLAB_TOKEN_IS }
   : undefined;
 /**
  * The listing lines of a file init wrote: a CI file says what it does, then what it asks of the user (toDo: which secrets to add where and which
@@ -707,13 +737,15 @@ const described = (rel: string, ci: Ci, names: string[], pages: boolean, changel
   if (where === undefined) return [rel];
   const note = tiered.notes.map((line) => `  ${line}`);
   const tier = tiered.tiers.find((t) => rel.endsWith(tierWorkflow(t.tier)) || rel === tierCi(t.tier));
-  if (tier !== undefined) return [`${rel} (the ${tier.tier} tier's tests, a job per type: ${tier.kinds.join(", ")}; ${ci === "github" ? "omniqa.yml starts it" : "the child pipeline its job in gitlab-ci.yml starts"})`];
+  if (tier !== undefined) return [`${rel} (the ${tier.tier} tier's tests, a job per type (${tier.kinds.join(", ")}) and under e2e a job per group of tests; ${ci === "github" ? "omniqa.yml starts it" : "the child pipeline its job in gitlab-ci.yml starts"})`];
+  const group = tiered.tiers.find((t) => rel === groupJobsFile(t.tier));
+  if (group !== undefined) return [`${rel} (what the job of a group of the ${group.tier} tier's e2e tests runs)`];
   const secrets = changelog === undefined ? [toDo(`add under ${where.under}: ${where.names} (${where.note})`)] : [];
   if (rel.endsWith(".github/workflows/omniqa-deploy.yml")) return [`${rel} (after a product deploy: the suite on the deployed environment, the failures posted and fixed, the knowledge where the change lands; set up below)`];
   if (rel.endsWith(WRITE_WORKFLOW)) return [`${rel} (the tests you tick on a pull request OmniQA opened are written into it)`];
-  if (rel.endsWith(".github/workflows/omniqa.yml")) return [`${rel} (the tests on every push that touches a test file, and by hand from the Actions tab; heals and the refreshed coverage come back as a commit, or a pull request on a protected branch)`, ...note, ...secrets, ...(changelog === undefined ? [toDo("allow GitHub Actions to create and approve pull requests under Settings → Actions → General → Workflow permissions (heals come as pull requests on a protected branch or from a production environment)")] : [])];
+  if (rel.endsWith(".github/workflows/omniqa.yml")) return [`${rel} (the tests on every push that touches a test file, and by hand from the Actions tab; heals come back as a commit, or a pull request on a protected branch)`, ...note, ...secrets, ...(changelog === undefined ? [toDo("allow GitHub Actions to create and approve pull requests under Settings → Actions → General → Workflow permissions (heals come as pull requests on a protected branch or from a production environment)")] : [])];
   if (rel.endsWith(".github/workflows/omniqa-pages.yml")) return [`${rel} (the scheme page on GitHub Pages after every push to the default branch that changes it)`, toDo("enable Pages under Settings → Pages with GitHub Actions as the source; the site is public unless the organization is on GitHub Enterprise")];
-  if (rel === ".omniqa/ci/gitlab-ci.yml") return [`${rel} (the tests on every push and merge request that touches a test file, and by hand with New pipeline (Build → Pipelines); heals and the refreshed coverage come back through GITLAB_TOKEN${changelog !== undefined ? "; after a product deploy, the suite, the healer and the knowledge through the omniqa deploy job; set up below; the tests you tick on a merge request OmniQA opened are written into it by the manual omniqa write selected job" : ""}${pages ? "; the scheme page on GitLab Pages after every push to the default branch that changes it" : ""})`, ...note, ...secrets, ...(pages ? [toDo("who sees the Pages site is set under Settings → General → Visibility, project features, permissions: project members, or everyone")] : [])];
+  if (rel === ".omniqa/ci/gitlab-ci.yml") return [`${rel} (the tests on every push and merge request that touches a test file, and by hand with New pipeline (Build → Pipelines); heals come back through GITLAB_TOKEN${changelog !== undefined ? "; after a product deploy, the suite, the healer and the knowledge through the omniqa deploy job; set up below; the tests you tick on a merge request OmniQA opened are written into it by the manual omniqa write selected job" : ""}${pages ? "; the scheme page on GitLab Pages after every push to the default branch that changes it" : ""})`, ...note, ...secrets, ...(changelog === undefined ? [toDo("protect each branch the tests run on under Settings → Repository → Protected branches, and keep Protect variable ticked on the variables (GitLab gives them only to a protected branch's pipelines)")] : []), ...(pages ? [toDo("who sees the Pages site is set under Settings → General → Visibility, project features, permissions: project members, or everyone")] : [])];
   return [rel];
 };
 
@@ -772,7 +804,8 @@ const RUN_ON = (dir: string): string[] => [`${dir}tests/**/*.ts`];
  * The CI files of `a.ci`, keyed by their path relative to the project, the main file first: the GitHub workflows at the
  * repository root, the GitLab files under .omniqa/ci (the including .gitlab-ci.yml is init's, since one of the user's may
  * exist). The main file has a job per tier of `ciTiers`, which only starts the tier's own file; a tier's file has a job per
- * test type, each on its own.
+ * test type, each on its own, and its e2e job is a job per group of the tier's e2e tests (a matrix on GitHub; on GitLab a
+ * pipeline the job before it writes, of the hidden job in a file beside the tier's).
  */
 /**
  * A GitHub job's step that keeps a failed run's report page in one file as an artifact of its own: one that is a single file,
@@ -791,36 +824,64 @@ export function ciFiles(a: Answers, place: RepoPlace, secretNames: string[]): Re
   const at = place.root === "" ? "" : `${place.root}/`;
   const dir = place.dir === "" ? "" : `${place.dir}/`;
   const { tiers } = ciTiers(a);
+  /** The kinds of test a deploy's sync can run, each with its page. */
+  const deployKinds: CiTier["kinds"] = ["e2e", ...(a.api ? (["api"] as const) : [])];
   if (a.ci === "github") {
     const workdir = place.dir === "" ? "" : `    defaults:\n      run:\n        working-directory: ${place.dir}\n`;
-    /** The kinds of test a deploy's sync can run, each with its page. */
-    const deployKinds: CiTier["kinds"] = ["e2e", ...(a.api ? (["api"] as const) : [])];
-    /** A test job of a tier's workflow. Only an e2e run changes a recording, so only its job can push: an API job reads the repository. */
-    const testJob = (t: CiTier, kind: "e2e" | "api"): string => `  ${kind}:
+    const secrets = secretNames.map((n) => `          ${n}: \${{ secrets.${n} }}\n`).join("");
+    /**
+     * The job that lists the groups of a tier's e2e tests, for the e2e job to run once for each: a matrix takes its values
+     * from a job that ended before it. It reads the repository, changes nothing and runs no test, so it has no browser.
+     */
+    const groupsJob = (t: CiTier): string => `  e2e-groups:
+    name: e2e groups
     runs-on: ubuntu-latest
+    permissions:
+      contents: read       # it lists the groups and changes nothing
+${workdir}    outputs:
+      groups: \${{ steps.groups.outputs.groups }}
+    steps:
+      - uses: actions/checkout@v7
+${GITHUB_INSTALL_OMNIQA}
+      - id: groups
+        run: ${ciCommand(t, "e2e", true)}
+        env:
+${secrets}`;
+    /**
+     * A test job of a tier's workflow. The e2e job is a job for each group of the tier's e2e tests, named as its group is;
+     * the group reaches the command as a variable, never as text of the script. Only an e2e run changes a recording, so only
+     * a group's job can push: an API job reads the repository.
+     */
+    const testJob = (t: CiTier, kind: "e2e" | "api"): string => {
+      const named = kind === "e2e" ? "e2e-${{ matrix.group.slug }}" : kind;
+      return `  ${kind}:
+${kind === "e2e" ? "    name: ${{ matrix.group.name }}\n    needs: e2e-groups\n    strategy:\n      fail-fast: false\n      matrix:\n        group: ${{ fromJSON(needs.e2e-groups.outputs.groups) }}\n" : ""}    runs-on: ubuntu-latest
 ${kind === "e2e" ? "" : "    permissions:\n      contents: read       # an API test heals and records nothing: there is nothing to commit\n"}${workdir}    steps:
       - uses: actions/checkout@v7
 ${GITHUB_INSTALL}
       - run: ${ciCommand(t, kind)}
         env:
-${secretNames.map((n) => `          ${n}: \${{ secrets.${n} }}\n`).join("")}${kind === "e2e" ? "          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n" : ""}      - if: failure()
+${kind === "e2e" ? "          OMNIQA_GROUP: ${{ matrix.group.name }}\n" : ""}${secrets}${kind === "e2e" ? "          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n" : ""}      - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: omniqa-${t.tier}-${kind}-results
+          name: omniqa-${t.tier}-${named}-results
           path: |
             ${dir}report
-            !${dir}report/omniqa-${t.tier}-${kind}-report.html
+            !${dir}report/omniqa-${t.tier}-${named}-report.html
             ${dir}test-results
             ${dir}.omniqa/runs
           if-no-files-found: ignore
-${onePage(`${dir}report/omniqa-${t.tier}-${kind}-report.html`)}`;
-    /** A tier's workflow: a job per test type, each on its own; the main workflow calls it, and nothing else starts it. */
-    const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}). omniqa.yml starts this workflow on a push that touches a test file and by hand; it never starts on its own. The jobs start together, and none waits for another or stops when another fails. The e2e job alone can push, since only an e2e run changes a recording: heals and the refreshed coverage are ${t.tier === "prod" ? "opened as a pull request" : "committed on the branch under test, or opened as a pull request when the branch is protected"} (allow GitHub Actions to create and approve pull requests under Settings → Actions → General → Workflow permissions). A failed job keeps its screenshots, report and transcripts as its artifact (${t.kinds.map((kind) => `omniqa-${t.tier}-${kind}-results`).join(", ")}), and its report's page as one more, one file that opens in the browser (${t.kinds.map((kind) => `omniqa-${t.tier}-${kind}-report.html`).join(", ")}). Every secret below has the name and the value it has in .env (Settings, Secrets and variables, Actions). ${INSTALL_COMMENT}`)}
+${onePage(`${dir}report/omniqa-${t.tier}-${named}-report.html`)}`;
+    };
+    /** A tier's artifacts by kind, a group's with a word where its name stands. */
+    const kept = (t: CiTier, what: string): string => t.kinds.map((kind) => `omniqa-${t.tier}-${kind === "e2e" ? "e2e-<group>" : kind}-${what}`).join(", ");
+    /** A tier's workflow: a job per test type, each on its own, and before the e2e one the job that lists its groups; the main workflow calls it, and nothing else starts it. */
+    const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}), and under the e2e job a job for each group of its tests. omniqa.yml starts this workflow on a push that touches a test file and by hand; it never starts on its own. A test's group is its first tag (@auth; untagged where it carries none): the e2e groups job lists them (omniqa test ${t.tier} e2e --groups), and the e2e job then runs once for each, named as the group is, so a long suite is many short jobs. None stops when another fails. Only a group's job can push, since only an e2e run changes a recording: what it healed is ${t.tier === "prod" ? "a pull request" : "committed on the branch under test, or a pull request when the branch is protected"}: one for the run, which the first group to heal opens and the others add to (allow GitHub Actions to create and approve pull requests under Settings → Actions → General → Workflow permissions). A failed job keeps its screenshots, report and transcripts as its artifact (${kept(t, "results")}), and its report's page as one more, one file that opens in the browser (${kept(t, "report.html")}). Every secret below has the name and the value it has in .env (Settings, Secrets and variables, Actions). ${INSTALL_COMMENT}`)}
 name: omniqa ${t.tier}
 on:
   workflow_call:
 jobs:
-${t.kinds.map((kind) => testJob(t, kind)).join("")}`;
+${groupsJob(t)}${t.kinds.map((kind) => testJob(t, kind)).join("")}`;
     return {
       [`${at}${TEST_WORKFLOW}`]: `${comment(`OmniQA: the tests on every push that touches a test file (tests/**/*.ts), and by hand from the Actions tab (Run workflow); anything else, a README, the recordings, the config or the knowledge, runs nothing on its own. A pull request is checked by the run of its branch's push: a pull_request trigger beside it would run the branch twice, the second time on GitHub's merge commit, which a heal must not be committed on. This workflow runs nothing itself: each job below starts a tier's workflow (${tiers.map((t) => `omniqa-${t.tier}.yml`).join(", ")}), whose jobs are the test types. The rights below are the most a job there can have: one that commits nothing says contents: read.`)}
 name: omniqa
@@ -829,7 +890,7 @@ on:
     paths:
 ${RUN_ON(dir).map((p) => `      - ${p}\n`).join("")}  workflow_dispatch:
 permissions:
-  contents: write        # heals and the refreshed coverage are committed on the branch under test
+  contents: write        # what a run healed is committed on the branch under test
   pull-requests: write   # or opened as a pull request when the branch is protected or the tier is prod
 jobs:
 ${tiers.map((t) => `  ${t.tier}:\n    uses: ./${tierWorkflow(t.tier)}\n    secrets: inherit\n`).join("")}`,
@@ -910,11 +971,20 @@ jobs:
   }
   if (a.ci === "gitlab") {
     const cd = place.dir === "" ? "" : `    - cd ${place.dir}\n`;
-    /** When the tests run: by hand, for a merge request or a push that touches a test file, once for a branch with an open merge request; never in a pipeline the deploy job runs in. */
+    /** The runners that take a job, where the project named their tags: on every job but a tier's, which starts a pipeline and runs on none. */
+    const tags = gitlabTags(a.runnerTags);
+    /**
+     * When the tests run: by hand, for a merge request or a push that touches a test file, once for a branch with an open
+     * merge request; never in a pipeline the deploy job runs in, and never for a push to a branch of OmniQA's own
+     * (omniqa/…): GitLab counts every file of a new branch as changed, so the branch a run pushed what it healed to would
+     * start the tests again, on the first job's commit, while the run's other jobs are still adding theirs.
+     */
     const rules = `${a.changelog === undefined ? "" : `    - if: $CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"\n      when: never\n    - if: $OMNIQA_ENV || $OMNIQA_SHA\n      when: never\n`}    - if: $CI_PIPELINE_SOURCE == "web"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
 ${RUN_ON(dir).map((p) => `        - ${p}\n`).join("")}    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH =~ /^omniqa\\//
       when: never
     - if: $CI_COMMIT_BRANCH
       changes:
@@ -931,26 +1001,50 @@ ${rules}  variables:
       - local: ${dir}${tierCi(t.tier)}
     strategy: depend
 `;
-    /** A test job of a tier's child pipeline. Only an e2e run changes a recording, so only its job is set up to push. */
-    const testJob = (t: CiTier, kind: "e2e" | "api"): string => `${kind}:
-  image: ${GITLAB_IMAGE}
-  rules:
-${CHILD}  before_script:
-${kind === "e2e" ? `${GITLAB_PUSH}\n` : ""}${GITLAB_INSTALL}
+    /** What a job a runner takes starts with (the image, the runners' tags, the rule of a child pipeline's job), and what a failed test job keeps. */
+    const runs = `  image: ${GITLAB_IMAGE}\n${tags}  rules:\n${CHILD}  before_script:\n`;
+    const results = `  artifacts:\n    when: on_failure\n    paths:\n      - ${dir}report\n      - ${dir}test-results\n      - ${dir}.omniqa/runs\n`;
+    /** The api job of a tier's child pipeline: an API test heals and records nothing, so it is not set up to push. */
+    const apiJob = (t: CiTier): string => `api:\n${runs}${GITLAB_INSTALL}\n  script:\n${cd}    - ${ciCommand(t, "api")}\n${results}`;
+    /**
+     * The e2e jobs of a tier's child pipeline. A trigger job runs no script, so the groups are listed by a job before it,
+     * which writes the pipeline of their jobs; the e2e job starts that pipeline and is green or red as it is. What the tier's
+     * job handed down (the source of the pipeline) goes on to the groups' jobs: a trigger forwards it only where it says so.
+     * The job that lists runs no test: it has OmniQA without its browser.
+     */
+    const e2eJobs = (t: CiTier): string => `e2e groups:
+${runs}${GITLAB_INSTALL_OMNIQA}
   script:
-${cd}    - ${ciCommand(t, kind)}
+${cd}    - ${ciCommand(t, "e2e", true)}
   artifacts:
-    when: on_failure
     paths:
-      - ${dir}report
-      - ${dir}test-results
-      - ${dir}.omniqa/runs
+      - ${dir}${groupsPipelineFile(t.tier)}
+
+e2e:
+  rules:
+${CHILD}  needs:
+    - e2e groups
+  trigger:
+    include:
+      - artifact: ${dir}${groupsPipelineFile(t.tier)}
+        job: e2e groups
+    strategy: depend
+    forward:
+      pipeline_variables: true
 `;
-    /** A tier's child pipeline: a job per test type, each on its own. */
-    const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}): the child pipeline the omniqa ${t.tier} job of gitlab-ci.yml starts. The jobs start together, and none waits for another or stops when another fails. The e2e job alone pushes, since only an e2e run changes a recording: heals and the refreshed coverage are ${t.tier === "prod" ? "opened as a merge request" : "committed on the branch under test, or opened as a merge request when the branch is protected"}. The job token cannot push, so GITLAB_TOKEN is a project access token with the api and write_repository scopes. A failed run keeps its screenshots, report and transcripts as the job's artifacts. Every variable has the name and the value it has in .env (Settings, CI/CD, Variables): ${[...secretNames, "GITLAB_TOKEN"].join(", ")}. ${INSTALL_COMMENT}`)}
-${t.kinds.map((kind) => testJob(t, kind)).join("\n")}`;
+    /** What a group's job runs: the hidden job the pipeline of the groups gives each group. Only an e2e run changes a recording, so it is set up to push. */
+    const groupFile = (t: CiTier): string => `${comment(`OmniQA: what the job of a group of the ${t.tier} tier's e2e tests runs. The jobs themselves are in no file: the e2e groups job of ${tierCi(t.tier)} writes one for each group the tier's tests have, each this job with its group in OMNIQA_GROUP, so what every group's job runs on (the image, the runners, a variable) is changed here. A group's job pushes what it healed, since only an e2e run changes a recording: ${t.tier === "prod" ? "a merge request" : "committed on the branch under test, or a merge request when the branch is protected"}: one for the pipeline, which the first group to heal opens and the others add to. The jobs push side by side: one whose push is refused because another's went first makes its commit again on top of it. The job token cannot push, so GITLAB_TOKEN is ${GITLAB_TOKEN_IS}. A failed job keeps its screenshots, report and transcripts as its artifacts, and the last line its run prints is the address of its report's page in one file (omniqa-${t.tier}-e2e-<group>-report.html), which GitLab shows in the browser where its Pages serve job artifacts and offers as a download elsewhere. ${INSTALL_COMMENT}`)}
+${GROUP_JOB}:
+${runs}${GITLAB_PUSH}
+${GITLAB_INSTALL}
+  script:
+${cd}    - ${ciCommand(t, "e2e")}
+${results}`;
+    /** A tier's child pipeline: a job per test type, each on its own, and before the e2e one the job that lists its groups. */
+    const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}), and under the e2e job a job for each group of its tests: the child pipeline the omniqa ${t.tier} job of gitlab-ci.yml starts. A test's group is its first tag (@auth; untagged where it carries none). The e2e groups job lists the groups and writes the pipeline of their jobs (omniqa test ${t.tier} e2e --groups); the e2e job runs nothing itself: it starts that pipeline, where each group has a job named as the group is, and it is green or red as they are. So a long suite is many short jobs, and a group that fails stops no other. What a group's job runs, and what it pushes, is in ${dir}${groupJobsFile(t.tier)}.${t.kinds.includes("api") ? ` The api job starts beside them and pushes nothing; where it fails it keeps its report as its artifacts, and the last line its run prints is the address of its report's page in one file (omniqa-${t.tier}-api-report.html).` : ""} Every variable has the name and the value it has in .env (Settings, CI/CD, Variables): ${[...secretNames, "GITLAB_TOKEN"].join(", ")}. ${INSTALL_COMMENT}`)}
+${[e2eJobs(t), ...(t.kinds.includes("api") ? [apiJob(t)] : [])].join("\n")}`;
     return {
-      [GITLAB_CI]: `${comment(`OmniQA: the tests on every push and merge request that touches a test file (tests/**/*.ts), and by hand with New pipeline (Build → Pipelines); anything else, a README, the recordings, the config or the knowledge, runs nothing on its own. Included from .gitlab-ci.yml at the repository root. A tier's job below runs nothing itself: it starts the tier's child pipeline (${tiers.map((t) => tierCi(t.tier)).join(", ")}), whose jobs are the test types, and it is green or red as they are (strategy: depend, the word every GitLab takes; mirror came with 18.2). Its card beside the pipeline's graph opens to them.`)}
+      [GITLAB_CI]: `${comment(`OmniQA: the tests on every push and merge request that touches a test file (tests/**/*.ts), and by hand with New pipeline (Build → Pipelines); anything else, a README, the recordings, the config or the knowledge, runs nothing on its own, and neither does a push to a branch of OmniQA's own (omniqa/…), which holds what a run wrote. Included from .gitlab-ci.yml at the repository root. A tier's job below runs nothing itself: it starts the tier's child pipeline (${tiers.map((t) => tierCi(t.tier)).join(", ")}), whose jobs are the test types, and it is green or red as they are (strategy: depend, the word every GitLab takes; mirror came with 18.2). Its card beside the pipeline's graph opens to them.`)}
 ${tiers.map(trigger).join("\n")}${a.changelog === undefined ? "" : `
 # After a product deploy: the product's deploy pipeline starts this one (a pipeline trigger token, a curl with no payload);
 # the job runs the suite on the deployed environment, posts the failures to the team channel and fixes them behind the
@@ -960,9 +1054,11 @@ ${tiers.map(trigger).join("\n")}${a.changelog === undefined ? "" : `
 # environment, e.g. ${deployEnvironment(a)}; OMNIQA_SHA names a commit other than the branch head) runs it by hand. The
 # three setup steps (variables, the product's hook, a first run): omniqa doctor. One deploy's job at a time
 # (resource_group): two that ran side by side each moved the last synced commit, and the one that ended last won.
+# A failed job keeps its screenshots, report and transcripts as its artifacts, and the last lines its run prints are
+# the address of each page of its report in one file (${deployKinds.map((kind) => `omniqa-sync-${kind}-report.html`).join(", ")}).
 omniqa deploy:
   image: ${GITLAB_IMAGE}
-  resource_group: omniqa-deploy
+${tags}  resource_group: omniqa-deploy
   rules:
     - if: $CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"
     - if: $CI_PIPELINE_SOURCE == "web" && ($OMNIQA_ENV || $OMNIQA_SHA)
@@ -978,13 +1074,13 @@ ${place.dir === "" ? "" : `    - cd ${place.dir}\n`}    - omniqa sync --suite --
       - ${place.dir === "" ? "" : `${place.dir}/`}test-results
       - ${place.dir === "" ? "" : `${place.dir}/`}.omniqa/runs
 
-${writeJobGitlab(place)}`}${a.pages ? `
+${writeJobGitlab(place, a.runnerTags)}`}${a.pages ? `
 # The product scheme page (${place.dir === "" ? "" : `${place.dir}/`}.omniqa/knowledge/scheme.html, written with the README) on GitLab Pages after every push to the
 # default branch that changes it; who sees it is set under Settings → General → Visibility, project features, permissions
 # (Pages: project members, or everyone). Delete this job to stop publishing.
 pages:
   image: alpine
-  rules:
+${tags}  rules:
 ${a.changelog === undefined ? "" : `    - if: $CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"\n      when: never\n    - if: $OMNIQA_ENV || $OMNIQA_SHA\n      when: never\n`}    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes:
         - ${place.dir === "" ? "" : `${place.dir}/`}.omniqa/knowledge/scheme.html
@@ -994,7 +1090,7 @@ ${a.changelog === undefined ? "" : `    - if: $CI_PIPELINE_SOURCE == "trigger" |
     paths:
       - public
 ` : ""}`,
-      ...Object.fromEntries(tiers.map((t) => [tierCi(t.tier), tierFile(t)])),
+      ...Object.fromEntries(tiers.flatMap((t) => [[tierCi(t.tier), tierFile(t)], [groupJobsFile(t.tier), groupFile(t)]])),
     };
   }
   return {};
@@ -1234,7 +1330,7 @@ async function addJobs(cwd: string): Promise<number> {
   const file = join(cwd, GITLAB_CI);
   const current = await readFile(file, "utf8").catch(() => undefined);
   if (current === undefined) throw new Error(`${GITLAB_CI} is missing: the job goes beside the omniqa deploy job`);
-  await writeFile(file, `${current.replace(/\n*$/, "\n")}\n${writeJobGitlab(place)}`);
+  await writeFile(file, `${current.replace(/\n*$/, "\n")}\n${writeJobGitlab(place, storedAnswers((await readState(cwd)).onboarding?.answers)?.runnerTags)}`);
   stdout.write(`added the manual job omniqa write selected to ${GITLAB_CI} (the tests you tick on a merge request OmniQA opened are written into it)\ncommit and push it\n`);
   return 0;
 }
@@ -1260,6 +1356,7 @@ export async function init(args: string[], cwd: string): Promise<number> {
         "key-env": { type: "string" },
         "test-id": { type: "string" },
         ci: { type: "string" },
+        "runner-tags": { type: "string" },
         pages: { type: "boolean" },
         repo: { type: "string", multiple: true },
         "deploy-from": { type: "string" },

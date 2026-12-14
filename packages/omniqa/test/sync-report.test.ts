@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ChangeSet, PlanCase, SyncSummary } from "@omniqa/core";
-import { jobUrl, notifyText, renderSyncReport, renderSyncSummary, type CaseResult, type SyncOutcome } from "../src/sync.ts";
+import { jobUrl } from "../src/jobs.ts";
+import { notifyText, renderSyncReport, renderSyncSummary, type CaseResult, type SyncOutcome } from "../src/sync.ts";
 
 const changeSet: ChangeSet = { host: "github", repo: "o/shop", kind: "push", before: "a".repeat(40), after: "b".repeat(40), title: "feat(cart): a new checkout", url: "https://github.com/o/shop/compare/aaa...bbb", files: [{ path: "src/cart.tsx", status: "modified" }], commits: [{ sha: "b".repeat(40), title: "feat(cart): a new checkout" }] } as ChangeSet;
 

@@ -253,7 +253,7 @@ test("omniqa add api where the scope was set by hand still writes the CI files, 
   assert.equal(r.code, 0, r.stdout + r.stderr);
   const want = ciOf({ ...answers, api: true });
   for (const rel of [DEV, PROD]) assert.equal(await readFile(join(dir, rel), "utf8"), want[rel], rel);
-  assert.match(want[PROD] as string, /\n {6}- run: omniqa test prod e2e --pass-with-no-tests\n/, "the e2e job beside it names its tier and its type, as it did");
+  assert.match(want[PROD] as string, /\n {6}- run: omniqa test prod e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n/, "the e2e job beside it names its tier and its type, as it did");
   assert.ok(r.stdout.includes("\n  Changed\n    .github/workflows/omniqa-dev.yml   an api job\n    .github/workflows/omniqa-prod.yml  an api job\n"), r.stdout);
   assert.doesNotMatch(r.stdout, /omniqa\.config\.ts/, "the file said so already");
 });
@@ -469,14 +469,14 @@ const LOCAL_FIRST: Answers["environments"] = [
 test("the CI files are written for the environments of product.yaml as they are now: an environment a tier's jobs name, renamed since init, is named by its new name in the e2e job and in the api job, the stored answers keep theirs, and a second run has nothing to do", async () => {
   const { dir, answers } = await doneProject({ environments: LOCAL_FIRST });
   await apiPlanned(dir);
-  assert.match(await readFile(join(dir, DEV), "utf8"), /\n {6}- run: omniqa test dev e2e --env staging --pass-with-no-tests\n/, "the fixture's dev jobs name the deployed environment");
+  assert.match(await readFile(join(dir, DEV), "utf8"), /\n {6}- run: omniqa test dev e2e --group "\$OMNIQA_GROUP" --env staging --pass-with-no-tests\n/, "the fixture's dev jobs name the deployed environment");
   const yaml = join(dir, ".omniqa", "product.yaml");
   await writeFile(yaml, (await readFile(yaml, "utf8")).replace("\n  staging:\n", "\n  stage:\n"));
   const r = await runCliWith(["add", "api"], dir, []);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   const dev = await readFile(join(dir, DEV), "utf8");
   assert.match(jobOf(dev), /\n {6}- run: omniqa test dev api --env stage --pass-with-no-tests\n/);
-  assert.match(dev, /\n {6}- run: omniqa test dev e2e --env stage --pass-with-no-tests\n/);
+  assert.match(dev, /\n {8}run: omniqa test dev e2e --env stage --groups\n[^]*\n {6}- run: omniqa test dev e2e --group "\$OMNIQA_GROUP" --env stage --pass-with-no-tests\n/, "the job that lists the groups and the job of each group");
   const environments = LOCAL_FIRST.map((e) => (e.name === "staging" ? { ...e, name: "stage" } : e));
   assert.equal(dev, ciOf({ ...answers, environments, api: true })[DEV]);
   assert.doesNotMatch(r.stdout, /environments of/);
@@ -526,6 +526,64 @@ test("the CI files follow the environments as they are now: a dev environment ad
   assert.ok(deployed.stdout.includes("    omniqa.config.ts                   scope: api: true\n    .github/workflows/omniqa.yml       a job per tier, which starts the tier's file\n    .github/workflows/omniqa-dev.yml   an api job\n    .github/workflows/omniqa-prod.yml  the prod tier's jobs: e2e, api\n"), deployed.stdout);
   const again = await runCliWith(["add", "api"], moved.dir, []);
   assert.deepEqual([again.code, again.stdout], [0, NOTHING], again.stderr);
+});
+
+test("on GitLab the file of what a group's job runs is its tier's: omniqa add api writes it where a project has none (one of before the groups), since the tier's file leads to it, and not where nothing starts the tier", async () => {
+  const GROUPS = [".omniqa/ci/dev-e2e.yml", ".omniqa/ci/prod-e2e.yml"];
+  const { dir, answers } = await doneProject({ ci: "gitlab" });
+  await apiPlanned(dir);
+  await gitIn(dir, "rm", "-q", ...GROUPS);
+  await commit(dir);
+  const r = await runCliWith(["add", "api"], dir, []);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const want = ciOf({ ...answers, api: true });
+  assert.deepEqual(Object.keys(want), [".omniqa/ci/gitlab-ci.yml", ".omniqa/ci/dev.yml", GROUPS[0], ".omniqa/ci/prod.yml", GROUPS[1]]);
+  for (const rel of Object.keys(want)) assert.equal(await readFile(join(dir, rel), "utf8"), want[rel], rel);
+  assert.ok(flat(r.stdout).includes(" .omniqa/ci/dev.yml an api job .omniqa/ci/dev-e2e.yml what the job of a group of the dev tier's e2e tests runs .omniqa/ci/prod.yml an api job .omniqa/ci/prod-e2e.yml what the job of a group of the prod tier's e2e tests runs "), r.stdout);
+  assert.doesNotMatch(r.stdout, /was changed since/);
+  await commit(dir);
+  const again = await runCliWith(["add", "api"], dir, []);
+  assert.deepEqual([again.code, again.stdout], [0, NOTHING], again.stderr);
+
+  // The file that starts the tiers is gone: the project moved off this CI, and no file of a tier is written back.
+  const moved = await doneProject({ ci: "gitlab" });
+  await apiPlanned(moved.dir);
+  await gitIn(moved.dir, "rm", "-q", ".omniqa/ci/gitlab-ci.yml", ".omniqa/ci/dev.yml", ".omniqa/ci/prod.yml", ...GROUPS);
+  await commit(moved.dir);
+  const left = await runCliWith(["add", "api"], moved.dir, []);
+  assert.equal(left.code, 0, left.stdout + left.stderr);
+  assert.ok(!existsSync(join(moved.dir, ".omniqa", "ci")), left.stdout);
+});
+
+/** A GitLab tier's file as an earlier version wrote it: one job for all of the tier's e2e tests. */
+const oneJobTier = (tier: string): string => `e2e:\n  image: buildpack-deps:resolute-scm\n  rules:\n    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"\n  script:\n    - omniqa test ${tier} e2e --pass-with-no-tests\n`;
+
+test("a GitLab tier's file of before the groups: left as it is at the question, it gets no file of a group's job beside it, which nothing in it would lead to; replaced, it gets one", async () => {
+  const GROUPS = [".omniqa/ci/dev-e2e.yml", ".omniqa/ci/prod-e2e.yml"];
+  const TIERS = [".omniqa/ci/dev.yml", ".omniqa/ci/prod.yml"];
+  const old = async (): Promise<{ dir: string; answers: Answers }> => {
+    const p = await doneProject({ ci: "gitlab" });
+    await apiPlanned(p.dir);
+    await gitIn(p.dir, "rm", "-q", ...GROUPS);
+    await writeFile(join(p.dir, TIERS[0] as string), oneJobTier("dev"));
+    await writeFile(join(p.dir, TIERS[1] as string), oneJobTier("prod"));
+    await commit(p.dir);
+    return p;
+  };
+  const left = await old();
+  const kept = await runCliWith(["add", "api"], left.dir, []);
+  assert.equal(kept.code, 0, kept.stdout + kept.stderr);
+  assert.ok(kept.stdout.includes("\n  .omniqa/ci/dev.yml was changed since OmniQA wrote it.\n") && kept.stdout.includes("\n  .omniqa/ci/prod.yml was changed since OmniQA wrote it.\n"), kept.stdout);
+  assert.deepEqual([await readFile(join(left.dir, TIERS[0] as string), "utf8"), await readFile(join(left.dir, TIERS[1] as string), "utf8")], [oneJobTier("dev"), oneJobTier("prod")]);
+  for (const rel of GROUPS) assert.equal(existsSync(join(left.dir, rel)), false, `${rel}: the tier's file lists no groups, so nothing leads to it`);
+  assert.doesNotMatch(kept.stdout, /-e2e\.yml/, kept.stdout);
+
+  const replaced = await old();
+  const one = await runCliWith(["add", "api"], replaced.dir, ["1", "1"]);
+  assert.equal(one.code, 0, one.stdout + one.stderr);
+  const want = ciOf({ ...replaced.answers, api: true });
+  for (const rel of [...TIERS, ...GROUPS]) assert.equal(await readFile(join(replaced.dir, rel), "utf8"), want[rel], rel);
+  assert.ok(flat(one.stdout).includes(" .omniqa/ci/dev-e2e.yml what the job of a group of the dev tier's e2e tests runs ") && flat(one.stdout).includes(" .omniqa/ci/prod-e2e.yml what the job of a group of the prod tier's e2e tests runs "), one.stdout);
 });
 
 test("a run that only records the stored answers changed state.json, which git keeps: with the scope and the CI files set by hand, omniqa add api ends with the To do, and a second run has nothing to do", async () => {

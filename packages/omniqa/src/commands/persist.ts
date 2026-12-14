@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { stderr, stdout } from "node:process";
-import { changedPaths, git, hasRemote, isScheduled, loadConfig, parseRemote, persist, remoteUrl, type GitHost, type OmniqaConfig, type PersistResult } from "@omniqa/core";
+import { changedPaths, git, hasRemote, isScheduled, loadConfig, parseRemote, persist, remoteUrl, type GitHost, type OmniqaConfig, type PersistOptions, type PersistResult } from "@omniqa/core";
 import { createGitHub } from "@omniqa/github";
-import { createGitLab } from "@omniqa/gitlab";
+import { createGitLab, gitlabUrl } from "@omniqa/gitlab";
 
 export interface PersistChangesOptions {
   cwd: string;
@@ -23,17 +23,27 @@ export interface PersistChangesOptions {
   prPrefix?: string;
   /** One pull request for the branch under test that every run adds to until it is merged (core's `persist`). */
   collect?: { branch: string; title?: string; body?: (earlier: string) => string };
+  /** One pull request for the jobs of one CI run that each push what they changed (core's `persist`). */
+  shared?: PersistOptions["shared"];
+  /** The kept files the run wrote from the others (by their path in the repository), and what writes them again where the commit is made again on a branch that moved (core's `commitAndPush`). */
+  rewrite?: PersistOptions["rewrite"];
   /** Where the lines go (default: stdout, errors on stderr). */
   out?: (line: string) => void;
 }
 
-/** The git host behind the origin remote, else the one configured; undefined when there is neither. */
+/**
+ * The git host behind the origin remote, else the one configured; undefined when there is neither. A GitLab job's remote is
+ * on GitLab whatever its host is called, and a GitLab the config gives no address (`gitHosts.gitlab.url`) is the one the
+ * remote is on (`gitlabUrl`).
+ */
 export async function selectGitHost(config: OmniqaConfig, cwd: string, env: NodeJS.ProcessEnv): Promise<GitHost | undefined> {
-  const host = parseRemote((await remoteUrl(cwd)) ?? "")?.host ?? "";
+  const remote = (await remoteUrl(cwd)) ?? "";
+  const host = parseRemote(remote)?.host ?? "";
   const { github, gitlab } = config.gitHosts;
   if (host.includes("github") || (github !== undefined && gitlab === undefined)) return createGitHub(github ?? {}, env);
-  if (host.includes("gitlab") || gitlab !== undefined) return createGitLab(gitlab ?? {}, env);
-  return undefined;
+  if (!host.includes("gitlab") && gitlab === undefined && env.GITLAB_CI !== "true") return undefined;
+  const given = { ...(gitlab as Record<string, unknown> | undefined) };
+  return createGitLab({ ...given, url: given.url ?? gitlabUrl(env, remote) }, env);
 }
 
 /** Commit, or open a pull request for, what changed under `paths`; one line says what happened. The exit code and the result, or the error's message. */
@@ -75,14 +85,20 @@ export async function persistOutcome(o: PersistChangesOptions): Promise<{ code: 
       env: o.env,
       ...(o.prPrefix === undefined ? {} : { prPrefix: o.prPrefix }),
       ...(o.collect === undefined ? {} : { collect: o.collect }),
+      ...(o.shared === undefined ? {} : { shared: o.shared }),
+      ...(o.rewrite === undefined ? {} : { rewrite: o.rewrite }),
     });
     if (result.kind === "commit") out(`omniqa persist: committed ${result.sha.slice(0, 7)} on ${result.branch}`);
     else if (result.kind === "pull-request") out(result.added === true ? `omniqa persist: added ${result.sha.slice(0, 7)} to ${result.url} (from ${result.branch} into ${result.base})` : `omniqa persist: opened ${result.url} from ${result.branch} into ${result.base}`);
     else out("omniqa persist: nothing to commit");
     return { code: 0, result };
   } catch (e) {
-    err(`omniqa persist: ${(e as Error).message}`);
-    return { code: 1, error: (e as Error).message };
+    // A GitLab job's push signs in with GITLAB_TOKEN (the CI files' helper answers it). Without it GitLab says "Access
+    // denied", which reads as a wrong token where the token is right and only did not reach the job.
+    const unset = o.env.GITLAB_CI === "true" && !o.env.GITLAB_TOKEN && (e as Error).message.startsWith("git push failed");
+    const error = `${(e as Error).message}${unset ? "; GITLAB_TOKEN is not set in this job (Settings → CI/CD → Variables): a variable marked Protected reaches only the pipelines of protected branches and tags" : ""}`;
+    err(`omniqa persist: ${error}`);
+    return { code: 1, error };
   }
 }
 

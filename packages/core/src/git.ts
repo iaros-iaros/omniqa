@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { OmniqaConfig } from "./config.ts";
+import { mergeRecordings, RECORDINGS_DIR } from "./recording.ts";
 
 /** Run git in `repoDir`; stdout without trailing whitespace, or an Error carrying git's stderr. `timeoutMs` ends a git that waits on a remote for longer. */
 export function git(repoDir: string, args: string[], env: NodeJS.ProcessEnv = process.env, timeoutMs?: number): Promise<string> {
@@ -90,6 +91,12 @@ export async function changedPaths(repoDir: string, paths: string[]): Promise<st
   return [...changed].toSorted();
 }
 
+/** A recording file, by its path in the repository. */
+const recording = (path: string): boolean => path.includes(`${RECORDINGS_DIR}/`) && path.endsWith(".json");
+
+/** How often a commit is made again on a branch that moved under its push. Each time, another job's push went through. */
+const PUSH_TRIES = 20;
+
 const OMNIQA_IDENTITY = { GIT_AUTHOR_NAME: "OmniQA", GIT_AUTHOR_EMAIL: "omniqa@users.noreply.github.com", GIT_COMMITTER_NAME: "OmniQA", GIT_COMMITTER_EMAIL: "omniqa@users.noreply.github.com" };
 
 export interface CommitOptions {
@@ -108,6 +115,13 @@ export interface CommitOptions {
   onto?: string;
   /** The commit `branch` was read at on the remote, which this push replaces: a branch that starts over. Without it a push only adds. */
   lease?: string;
+  /**
+   * The files among `paths` this run wrote from the others (the coverage, from the tests and their recordings), by their
+   * path in the repository, and what writes them again. Where the commit is made again on a branch that moved (CI), they
+   * are not put together from both: the work tree gets what the branch changed among the recordings and these files,
+   * `again` writes them from that, and the commit holds them as it leaves them.
+   */
+  rewrite?: { is: (path: string) => boolean; again: () => Promise<void> };
 }
 
 /**
@@ -116,6 +130,14 @@ export interface CommitOptions {
  * ponytail: the paths that changed are told against HEAD, so with `onto` a path the work tree brought back to exactly what
  * HEAD holds stays as the branch has it, and so does a file only that branch has which the work tree removed; compare
  * with `onto` itself when that matters.
+ *
+ * In CI the jobs of one pipeline push side by side: a job per group of tests, each with what it healed, all from the commit
+ * the pipeline started on. So there a push the remote refuses because the branch moved meanwhile is made again on the branch's
+ * new head: the files as that head has them, with the ones this commit changed. A recording both changed holds the tests of
+ * both (`mergeRecordings`), and a file the run wrote from the others is written again from the branch's files (`rewrite`).
+ * The answer is the commit the remote took.
+ * ponytail: only a recording is put together from both; another file both changed (a test) stops it with git's error, as
+ * does a push outside CI, where the branch is the user's to pull. A three-way merge of text if that bites.
  */
 export async function commitAndPush(o: CommitOptions): Promise<string> {
   const env = o.env ?? process.env;
@@ -124,16 +146,21 @@ export async function commitAndPush(o: CommitOptions): Promise<string> {
   // Status paths are relative to the repository root, so the rest runs there.
   const root = await git(o.repoDir, ["rev-parse", "--show-toplevel"], env);
   const g = (args: string[], extra: NodeJS.ProcessEnv = {}) => git(root, args, { ...env, ...extra });
-  const scratch = { GIT_INDEX_FILE: join(resolve(root, await g(["rev-parse", "--git-dir"])), "omniqa-index") };
+  const gitDir = resolve(root, await g(["rev-parse", "--git-dir"]));
+  const scratch = { GIT_INDEX_FILE: join(gitDir, "omniqa-index") };
   let tree: string;
-  try {
-    await g(["read-tree", o.onto ?? "HEAD"], scratch);
-    // A path as it is named, never as a pattern. One the work tree no longer has is taken out of the tree, and one that
-    // tree never had (HEAD gained it since the branch left) is none of this commit's.
-    const named = (paths: string[]): string[] => paths.map((path) => `:(literal)${path}`);
-    const [there, gone] = [changed.filter((path) => existsSync(join(root, path))), changed.filter((path) => !existsSync(join(root, path)))];
+  // A path as it is named, never as a pattern. One the work tree no longer has is taken out of the tree, and one that
+  // tree never had (HEAD gained it since the branch left) is none of this commit's.
+  const named = (paths: string[]): string[] => paths.map((path) => `:(literal)${path}`);
+  /** The scratch index takes `paths` as the work tree has them. */
+  const take = async (paths: string[]): Promise<void> => {
+    const [there, gone] = [paths.filter((path) => existsSync(join(root, path))), paths.filter((path) => !existsSync(join(root, path)))];
     if (there.length > 0) await g(["add", "-A", "--", ...named(there)], scratch);
     if (gone.length > 0) await g(["rm", "-q", "--cached", "--ignore-unmatch", "--", ...named(gone)], scratch);
+  };
+  try {
+    await g(["read-tree", o.onto ?? "HEAD"], scratch);
+    await take(changed);
     tree = await g(["write-tree"], scratch);
   } finally {
     await rm(scratch.GIT_INDEX_FILE, { force: true });
@@ -149,9 +176,59 @@ export async function commitAndPush(o: CommitOptions): Promise<string> {
     await g(["update-ref", "-m", o.message.split("\n")[0] as string, `refs/heads/${branch}`, sha, head]);
     await g(["add", "-A", "--", ...changed]); // the real index now agrees with the new HEAD for these paths
   }
-  // ponytail: one remote, one push; a rejected push (someone pushed meanwhile) surfaces as the git error. Rebase-and-retry if CI races itself.
-  await g(["push", "-q", ...(o.lease === undefined ? [] : [`--force-with-lease=refs/heads/${branch}:${o.lease}`]), o.remote ?? "origin", `${sha}:refs/heads/${branch}`]);
-  return sha;
+  // ponytail: one remote.
+  const push = (commit: string): Promise<string> => g(["push", "-q", ...(o.lease === undefined ? [] : [`--force-with-lease=refs/heads/${branch}:${o.lease}`]), o.remote ?? "origin", `${commit}:refs/heads/${branch}`]);
+  /** What `rev` holds at `path`. */
+  const at = async (rev: string, path: string): Promise<{ mode: string; blob: string } | undefined> => {
+    const entry = /^(\d+) blob ([0-9a-f]+)\t/.exec(await g(["ls-tree", rev, "--", path]));
+    return entry === null ? undefined : { mode: entry[1] as string, blob: entry[2] as string };
+  };
+  let [commit, stands] = [sha, parent];
+  for (let tries = 1; ; tries++) {
+    const refused = await push(commit).then(() => undefined, (e: Error) => e);
+    if (refused === undefined) return commit;
+    if (o.lease !== undefined || !inCi(env) || tries >= PUSH_TRIES) throw refused;
+    // Asked of the remote, not read in git's words: a branch that stands where this commit was made was refused for another reason.
+    const theirs = await remoteBranch(root, branch, env).catch(() => undefined);
+    if (theirs === undefined || theirs === stands) throw refused;
+    // The same commit again, on their head: from the three commits and never from the work tree, which an earlier try may no longer match.
+    const both = join(gitDir, "omniqa-merged");
+    let next: string;
+    try {
+      await g(["read-tree", theirs], scratch);
+      const written = o.rewrite === undefined ? [] : changed.filter(o.rewrite.is);
+      for (const path of changed) {
+        if (written.includes(path)) continue;
+        const [was, there, mine] = await Promise.all([parent, theirs, sha].map((rev) => at(rev, path)));
+        if (there?.blob === mine?.blob) continue;
+        let entry = mine;
+        if (there?.blob !== was?.blob) {
+          if (mine === undefined || !recording(path)) throw new Error(`${refused.message}\n${branch} moved while this ran, and ${path} changed there too: only a recording is put together from both, so the commit was not made again`);
+          const [base, their, our] = await Promise.all([was, there, mine].map((held) => (held === undefined ? undefined : g(["cat-file", "blob", held.blob]))));
+          await writeFile(both, mergeRecordings(base, their, our));
+          entry = { mode: mine.mode, blob: await g(["hash-object", "-w", "--no-filters", "--", both]) };
+        }
+        await g(entry === undefined ? ["update-index", "--force-remove", "--", path] : ["update-index", "--add", "--cacheinfo", `${entry.mode},${entry.blob},${path}`], scratch);
+      }
+      if (o.rewrite !== undefined && written.length > 0) {
+        // What the run wrote from the others is written again: the work tree first gets what the branch changed since this
+        // commit's last try among the recordings and these files, each as the commit above holds it (a recording both
+        // changed, put together), so they are written from both jobs' recordings and from the file the branch has now.
+        const moved = (await g(["diff", "--name-only", "--no-renames", "-z", stands, theirs])).split("\0").filter((path) => path !== "" && (recording(path) || o.rewrite?.is(path) === true));
+        const held = new Set((await g(["ls-files", "-z", "--", ...named(moved)], scratch)).split("\0"));
+        if (moved.some((path) => held.has(path))) await g(["checkout-index", "-f", "-q", "--", ...moved.filter((path) => held.has(path))], scratch);
+        await Promise.all(moved.filter((path) => !held.has(path)).map((path) => rm(join(root, path), { force: true })));
+        await o.rewrite.again();
+        await take([...new Set([...written, ...moved.filter(o.rewrite.is)])]);
+      }
+      next = await g(["write-tree"], scratch);
+    } finally {
+      await Promise.all([scratch.GIT_INDEX_FILE, both].map((file) => rm(file, { force: true })));
+    }
+    // What this run changed is on the branch already (the same job, run twice).
+    if (next === (await g(["rev-parse", `${theirs}^{tree}`]))) return theirs;
+    [commit, stands] = [await g(["commit-tree", next, "-p", theirs, "-m", o.message], identity), theirs];
+  }
 }
 
 /** Whether the repository has a remote of that name. */

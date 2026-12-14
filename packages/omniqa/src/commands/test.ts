@@ -1,14 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
-import { appendFile, readFile, rm } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
-import { COVERAGE_FILE, fileTier, git, inCi, onPublicGitHub, loadConfig, loadProduct, README_FILE, readState, recordRun, redactor, secretValues, SCHEME_IMAGE, SCHEME_PAGE, selectEnvironment, TIERS, tierOf, writeCoverageFile, type Environment, type RunSummary, type ScopeConfig, type Tier, productSecrets } from "@omniqa/core";
+import { COVERAGE_FILE, fileTier, git, inCi, onPublicGitHub, loadConfig, loadProduct, README_FILE, readState, recordRun, redactor, secretValues, SCHEME_IMAGE, SCHEME_PAGE, selectEnvironment, TIERS, tierOf, UNTAGGED, writeCoverageFile, type Environment, type RunSummary, type ScopeConfig, type Tier, productSecrets } from "@omniqa/core";
 import { accountsOwed, addedLine } from "../accounts.ts";
 import { failedSpecs, type ReportTest, type Suite } from "./generate.ts";
 import { persistOutcome } from "./persist.ts";
 import { hasKnowledge, indexProject } from "./reindex.ts";
-import { drawer, readFilms, removeReport, REPORT_DIR, REPORT_ENTRY, writeReport } from "../report.ts";
-import { parseRunFlags, runSuite, SUPPORTED as SUPPORTED_FLAGS, VALUED_FLAGS } from "../runner.ts";
+import { healRequest, stepOf, type HealedTest } from "../heals.ts";
+import { groupSlug, groupsPipeline, groupsPipelineFile, jobUrl, runRequest } from "../jobs.ts";
+import { drawer, jobFolder, pageAddresses, readFilms, removeReport, REPORT_DIR, REPORT_ENTRY, writeReport } from "../report.ts";
+import { parseRunFlags, runSuite, SUPPORTED as SUPPORTED_FLAGS, VALUED_FLAGS, type TestGroup } from "../runner.ts";
 import { bad, bold, dim, good, key as pathPaint, section, todo, width, wrap } from "../ui.ts";
 import { runVisual } from "../visual.ts";
 
@@ -65,6 +67,34 @@ export function testModelCalls(t: ReportTest): number {
     const total = annotations.find((a) => a.type === "omniqa-calls");
     return n + (total !== undefined ? Number(total.description) : annotations.reduce((m, a) => m + Number(CALLS.exec(a.description ?? "")?.[1] ?? 0), 0));
   }, 0);
+}
+
+/**
+ * The tests of a report that healed, for a person: each with its healed steps (a check verified again among them) by
+ * number, the step's words in the test and the reviewer's reason. A step healed in two attempts on a device is the last
+ * attempt's.
+ */
+export function healedTests(report: Suite): HealedTest[] {
+  const out: HealedTest[] = [];
+  const visit = (suite: Suite) => {
+    for (const spec of suite.specs ?? []) {
+      const steps = new Map<string, HealedTest["steps"][number]>();
+      for (const t of spec.tests ?? []) {
+        for (const a of attempts(t).flat()) {
+          const line = (a.description ?? "").split("\n")[0] as string;
+          const at = /^omniqa: (healed|re-verified) /.test(line) ? stepOf(line) : undefined;
+          if (at === undefined) continue;
+          // A check verified again says its evidence as it was and as it is, then the reason and what it cost.
+          const why = /^evidence "(?:[^"\\]|\\.)*" -> "(?:[^"\\]|\\.)*" \((.*); [^;]*\)$/.exec(at.says)?.[1] ?? at.says;
+          steps.set(`${t.projectName ?? ""} ${at.n}`, { n: at.n, words: at.words, why, ...(t.projectName === undefined ? {} : { project: t.projectName }) });
+        }
+      }
+      if (steps.size > 0) out.push({ title: spec.title, steps: [...steps.values()] });
+    }
+    for (const child of suite.suites ?? []) visit(child);
+  };
+  visit(report);
+  return out;
 }
 
 /** The run summary state.json keeps: counts from stats, files and projects from the specs, each failure's first error line, the fixture's heal lines, the steps it explored on production, the model calls per test and in all (every attempt), the flaky tests and what a --max-calls limit left unrun. */
@@ -290,7 +320,7 @@ export function parseTestArgs(args: string[]): TestFlags {
 /**
  * What a run takes: the runner's tests unless `visual` is the only kind it names (or, naming nothing, its project has neither
  * e2e nor api tests), and the visual tests where it names them or, naming nothing at all (no kind, file, tag, pattern, shard or
- * --list), where its project has them. A flag the runner refuses takes the runner alone, which says why.
+ * --list, --group or --groups), where its project has them. A flag the runner refuses takes the runner alone, which says why.
  */
 export function runParts(flags: Pick<TestFlags, "visual" | "rest">, scope: ScopeConfig | undefined): { tests: boolean; visual: boolean } {
   let run: ReturnType<typeof parseRunFlags>;
@@ -300,7 +330,7 @@ export function runParts(flags: Pick<TestFlags, "visual" | "rest">, scope: Scope
     return { tests: true, visual: false };
   }
   const named = run.kinds.length + run.files.length + run.tags.length > 0;
-  const plain = !named && !flags.visual && run.grep === undefined && run.grepInvert === undefined && run.shard === undefined && !run.list;
+  const plain = !named && !flags.visual && run.grep === undefined && run.grepInvert === undefined && run.shard === undefined && !run.list && run.group === undefined && run.groups !== true;
   return { tests: flags.visual ? named : !(plain && scope !== undefined && !scope.e2e && !scope.api), visual: flags.visual || (plain && scope?.visual === true) };
 }
 
@@ -336,12 +366,22 @@ export async function environmentTier(cwd: string, env: NodeJS.ProcessEnv): Prom
 /** The recordings among the files a persisting run changed (the rest: the refreshed coverage, README, its picture and the scheme page). */
 const recordings = (files: string[]): number => files.filter((f) => f.includes("__recordings__/")).length;
 
+/** What a run writes from the tests, their recordings and its results, by its path in the repository: the coverage, the README, its picture and the scheme page. */
+const written = (path: string): boolean => path.endsWith(`/${COVERAGE_FILE}`) || path === README_FILE || path.endsWith(SCHEME_IMAGE) || path.endsWith(SCHEME_PAGE);
+
 /**
  * After a persisting run that healed or recorded a step: the changed recordings, and with them the refreshed coverage and README with its picture and the scheme page;
  * the run's outcome and the heal lines as the message, the failures counted in the title. A run that changed no recording commits nothing: the last results in
  * the coverage are the run's, not a change of the tests. The line says what happened, for the job summary.
+ * A run of one group (`group`) names the group in its title. In CI each group has a job and the jobs push side by side, each with the
+ * coverage as it knows it: one whose push the branch refuses because another's went first has its commit made again on that one, the
+ * coverage written again there (`rewrite`), where it keeps the results the other job wrote into it (`shown`, core's coverage).
+ * Where the branch takes no push, the groups' jobs of one CI run share a pull request (`runRequest`): the first to heal
+ * opens it, and each other adds its commit and its rows.
+ * A request's description says what was healed and why, a row a step (`healRequest`, from the run's report); the commit's
+ * message keeps the run's own lines.
  */
-async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: boolean, run?: RunSummary): Promise<{ code: number; line?: string }> {
+async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: boolean, run?: RunSummary, group?: string, reportFile?: string): Promise<{ code: number; line?: string }> {
   let testDir: string;
   try {
     testDir = (await loadConfig(cwd)).testDir;
@@ -352,27 +392,38 @@ async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: bool
   const heals = (await readFile(join(cwd, HEAL_LOG), "utf8").catch(() => "")).trim();
   const healed = heals.split("\n").filter((l) => /^omniqa: (healed|re-verified) /.test(l)).length;
   const failed = run !== undefined && run.failed > 0 ? ` (${plural(run.failed, "failed test")})` : "";
+  const shared = group === undefined ? undefined : runRequest(env, await environmentTier(cwd, env));
+  const healedIn = reportFile === undefined ? [] : await readFile(reportFile, "utf8").then((text) => healedTests(JSON.parse(text) as JsonReport), () => []);
+  const job = jobUrl(env);
+  // ponytail: the tab's name by the CI the run is in; a run on a person's machine says GitLab's. The git host's own word if that reads wrong.
+  const request = healedIn.length === 0 ? undefined : healRequest(healedIn, { ...(group === undefined ? {} : { group }), ...(job === undefined ? {} : { job }), tab: env.GITHUB_ACTIONS === "true" ? "Files changed" : "Changes" });
+  const says = runBody(run, heals);
   const r = await persistOutcome({
     cwd,
     paths: [testDir, README_FILE, SCHEME_IMAGE, SCHEME_PAGE],
-    only: (p) => p.includes("__recordings__/") || p.endsWith(`/${COVERAGE_FILE}`) || p === README_FILE || p.endsWith(SCHEME_IMAGE) || p.endsWith(SCHEME_PAGE),
+    only: (p) => p.includes("__recordings__/") || written(p),
+    rewrite: { is: written, again: async () => void (await writeCoverageFile(cwd)) },
     needs: (p) => p.includes("__recordings__/"),
-    title: (files) => `${healed > 0 ? `test: heal ${healed} step${healed === 1 ? "" : "s"}` : `test: record ${recordings(files)} recording${recordings(files) === 1 ? "" : "s"}`}${failed}`,
-    body: runBody(run, heals),
+    title: (files) => `${healed > 0 ? `test: heal ${healed} step${healed === 1 ? "" : "s"}` : `test: record ${recordings(files)} recording${recordings(files) === 1 ? "" : "s"}`}${group === undefined ? "" : ` of ${group}`}${failed}`,
+    body: says,
+    ...(request === undefined ? {} : { prBody: request.body }),
     scheduled,
     env,
+    // A group that only recorded adds what its run says, under its name as code.
+    ...(shared === undefined ? {} : { shared: { ...shared, body: request?.add ?? ((earlier: string) => `${earlier}\n\n\`${group}\`: ${says}`) } }),
   });
-  const line = r.result === undefined ? r.error : r.result.kind === "commit" ? `committed ${r.result.sha.slice(0, 7)} on ${r.result.branch}` : r.result.kind === "pull-request" ? `opened ${r.result.url} from ${r.result.branch} into ${r.result.base}` : "nothing to commit";
+  const line = r.result === undefined ? r.error : r.result.kind === "commit" ? `committed ${r.result.sha.slice(0, 7)} on ${r.result.branch}` : r.result.kind === "pull-request" ? `${r.result.added === true ? `added ${r.result.sha.slice(0, 7)} to` : "opened"} ${r.result.url} from ${r.result.branch} into ${r.result.base}` : "nothing to commit";
   return { code: r.code, ...(line === undefined ? {} : { line }) };
 }
 
 /**
  * The report of a run in which a test failed or passed only on a retry (report/): its pages from the JSON
  * report and the films the failed attempts wrote, the pictures drawn in the pinned Chrome where it is installed. In GitHub
- * Actions each kind's page is also written as one file, `<oneFile>-<kind>-report.html`, which the job keeps as an artifact
- * that opens in the browser. Never the run's failure: a report that cannot be written is said in the summary's row.
+ * Actions and in a GitLab job each kind's page is also written as one file, `<oneFile>-<kind>-report.html`, which the job
+ * keeps (an artifact that opens in the browser on GitHub, a file among its artifacts on GitLab). Never the run's failure: a report that cannot be written is said in the
+ * summary's row.
  */
-export async function failureReport(cwd: string, env: NodeJS.ProcessEnv, summary: RunSummary, reportFile: string, filmDir: string, oneFile: string): Promise<{ page: string; oneFiles: string[] } | { none: string }> {
+export async function failureReport(cwd: string, env: NodeJS.ProcessEnv, summary: RunSummary, reportFile: string, filmDir: string, oneFile: string, group?: string): Promise<{ page: string; oneFiles: string[] } | { none: string }> {
   let draws: Awaited<ReturnType<typeof drawer>>;
   try {
     const films = await readFilms(filmDir);
@@ -389,7 +440,7 @@ export async function failureReport(cwd: string, env: NodeJS.ProcessEnv, summary
       ms: summary.durationMs,
       testDir: config.testDir,
       ...(draws === undefined ? {} : { draw: draws.draw }),
-      ...(env.GITHUB_ACTIONS === "true" ? { oneFile } : {}),
+      ...(env.GITHUB_ACTIONS === "true" || env.GITLAB_CI === "true" ? { oneFile, ...(group === undefined ? {} : { group: groupSlug(group) }) } : {}),
     });
     return { page: REPORT_ENTRY, oneFiles };
   } catch (err) {
@@ -421,6 +472,9 @@ const USAGE = `omniqa test [dev|prod] [e2e|api|visual]... [@tag]... [files or di
                           baseline; a changed page fails, its report in .omniqa/visual/ (omniqa visual report opens it
                           with Accept)
   @name                   Only the tests tagged so; several: any of them. A folder called like a word is ./dev
+  --group <name>          Only the tests of this group. A test's group is its first tag (untagged where it carries none), so a
+                          test is in one group, and the groups' runs together are the suite's, each test once
+  --groups                The groups of the run's tests and how many tests each has; nothing runs
   --env <name>            The environment to run on
   --replay, --no-replay   Cached (recordings alone) or agentic (every step through the models) for this run; default:
                           the environment's replay in product.yaml
@@ -484,7 +538,26 @@ export async function runTests(args: string[], cwd: string): Promise<number> {
   const tests = parts.tests ? await runKinds(cwd, flags, env) : 0;
   // The visual tests after the others: their own lines, their own summary and report.
   const visual = parts.visual ? (await runVisual({ cwd, env, projects: parseRunFlags(flags.rest).projects })).code : 0;
-  return tests !== 0 ? tests : visual;
+  const code = tests !== 0 ? tests : visual;
+  // A GitLab job that failed keeps the report among its artifacts: the run's last line is where the page in one file opens.
+  if (code !== 0) for (const url of await pageAddresses(cwd, env)) process.stdout.write(`omniqa test: the report in one file: ${url}\n`);
+  return code;
+}
+
+/**
+ * In CI the groups a run listed (--groups) go where the host starts a job for each from: a line of JSON in the file a GitHub
+ * step's outputs are read from (the matrix of the tier's e2e job), the pipeline of the groups' jobs in a GitLab job's
+ * test-results (the artifact the tier's e2e job starts it from). A run without a test has the one group of the tests
+ * without a tag: neither host starts jobs from an empty list, and that job passes with no test.
+ */
+async function handGroups(cwd: string, env: NodeJS.ProcessEnv, found: string[]): Promise<void> {
+  const groups = found.length === 0 ? [UNTAGGED] : found;
+  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `groups=${JSON.stringify(groups.map((name) => ({ name, slug: groupSlug(name) })))}\n`);
+  if (env.GITLAB_CI !== "true") return;
+  const tier = await environmentTier(cwd, env);
+  const file = join(cwd, groupsPipelineFile(tier));
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, groupsPipeline(tier, ((await jobFolder(cwd, env)) ?? []).map((part) => `${part}/`).join(""), groups));
 }
 
 /** The runner's part of a run: the e2e and api tests, their summary, report, coverage and persistence. */
@@ -517,11 +590,17 @@ async function runKinds(cwd: string, flags: TestFlags, env: NodeJS.ProcessEnv): 
   const anyones = artifactsArePublic(env);
   const filmDir = join(cwd, "test-results", `.film-${process.pid}`);
   if (!anyones) env.OMNIQA_FILM = filmDir;
-  const ran = await runSuite(flags.rest, cwd, env);
-  // No report: the runner refused before anything ran (a flag, the config, the environment, a device name) and said why.
-  if (!existsSync(reportFile)) return ran;
+  const listed: { groups?: TestGroup[] } = {};
+  const ran = await runSuite(flags.rest, cwd, env, undefined, listed);
+  // No report: the runner refused before anything ran (a flag, the config, the environment, a device name) and said why, or listed and ran nothing.
+  if (!existsSync(reportFile)) {
+    if (listed.groups !== undefined) await handGroups(cwd, env, listed.groups.map((g) => g.name));
+    return ran;
+  }
+  // The run took one group's tests (--group): its page in one file and its commit are the group's.
+  const { group } = parseRunFlags(flags.rest);
   const summary = await recordRunSummary(cwd, env, flags.env ?? env.OMNIQA_ENV, ran, reportFile);
-  const report = summary === undefined || summary.failed + summary.flaky === 0 ? undefined : anyones ? { none: "not written on a public repository's CI, where a job's artifact is anyone's to download" } : await failureReport(cwd, env, summary, reportFile, filmDir, `omniqa-${await environmentTier(cwd, env)}`);
+  const report = summary === undefined || summary.failed + summary.flaky === 0 ? undefined : anyones ? { none: "not written on a public repository's CI, where a job's artifact is anyone's to download" } : await failureReport(cwd, env, summary, reportFile, filmDir, `omniqa-${await environmentTier(cwd, env)}`, group);
   await rm(filmDir, { recursive: true, force: true });
   if (summary !== undefined) process.stdout.write(`${runLines(summary, undefined, report).join("\n")}\n`);
   // In GitHub Actions a failure is also an annotation on its test file, so the Checks tab and the pull request show it without the log.
@@ -533,7 +612,7 @@ async function runKinds(cwd: string, flags: TestFlags, env: NodeJS.ProcessEnv): 
   // tests/coverage.md and the README block carry the last results and the tests on disk: a run, and a test edited by hand that CI runs, keep them current.
   await writeCoverageFile(cwd).catch((err: Error) => process.stderr.write(`omniqa test: coverage: ${err.message.split("\n")[0]}\n`));
   const code = summary?.exitCode ?? ran;
-  const persisted = persistOn ? await persistHeals(cwd, env, flags.scheduled || (await environmentTier(cwd, env)) === "prod", summary) : undefined;
+  const persisted = persistOn ? await persistHeals(cwd, env, flags.scheduled || (await environmentTier(cwd, env)) === "prod", summary, group, reportFile) : undefined;
   // The job summary GitHub Actions shows on the run's page: the outcome without opening the log.
   if (summary !== undefined && env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, runReport(summary, persisted?.line, report !== undefined && "page" in report ? report : undefined)).catch((err: Error) => process.stderr.write(`omniqa test: job summary: ${err.message.split("\n")[0]}\n`));
   return code !== 0 ? code : persisted?.code ?? 0;

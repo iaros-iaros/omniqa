@@ -70,6 +70,9 @@ test('hand-written: the footer says "shop"', { tag: "@smoke" }, async ({ page })
 const PLAIN = 'import { test } from "omniqa/test";\n\ntest("plain home loads", { tag: "@P1" }, async ({ page }) => {\n  await page.goto("/");\n});\n';
 const API = 'import { test, expect } from "omniqa/test";\n\ntest("api-x-1: A guest GET /api/items lists the items", { tag: ["@items"] }, async ({ api }) => {\n  const response = await api.get("/api/items");\n  expect(response.status()).toBe(200);\n});\n';
 
+/** A test of the fixture's home file as state.json's results name it. */
+const key = (title: string): string => `dev/e2e/home.e2e.ts › ${title}`;
+
 async function fixture(): Promise<{ cwd: string; testDir: string; knowledgeDir: string; state: State }> {
   const cwd = await mkdtemp(join(tmpdir(), "omniqa-coverage-"));
   const testDir = join(cwd, "tests");
@@ -153,6 +156,37 @@ test("a test's last result is its own, not its file's: one the run filtered out,
   // A test that failed, one that was skipped, and a fixme whose last run passed nothing.
   const outcomes: State = { ...own, results: { ...own.results, "dev/e2e/home.e2e.ts › home-2: A guest reads about": { result: "failed", at: "2026-10-22T10:00:00.000Z" }, "dev/e2e/home.e2e.ts › home-3: A member sees the cart": { result: "skipped", at: "2026-10-22T10:00:00.000Z" } } };
   assert.deepEqual((await last(outcomes)).slice(1, 3).map((t) => t[1]), ["failed", "skipped"]);
+});
+
+test("a test's last result is the newer of the state's and the one the coverage file on disk shows: a file another run wrote (a CI job of another group of tests, a branch that was pulled) keeps its results where this state knows none or an older one", async () => {
+  const f = await fixture();
+  const at = (shown: string | undefined, state: State) => collectCoverage({ cwd: f.cwd, testDir: f.testDir, knowledgeDir: f.knowledgeDir, plan: makePlan(), state, ...(shown === undefined ? {} : { shown }) });
+  const none: State = { version: 1, pendingChanges: [], lastRuns: [] };
+  // The file as another run left it on 2026-10-22: home-1 passed, home-2 failed, the hand-written test passed.
+  const theirs: State = { ...none, results: { [key("home-1: A guest sees the shop")]: { result: "passed", at: "2026-10-22T09:00:00.000Z" }, [key("home-2: A guest reads about")]: { result: "failed", at: "2026-10-22T09:00:00.000Z" }, [key('hand-written: the footer says "shop"')]: { result: "passed", at: "2026-10-22T09:00:00.000Z" } } };
+  const shown = renderCoverageMarkdown(await at(undefined, theirs), new Date("2026-10-22T12:00:00.000Z"));
+  // This state: home-1 failed the day before, home-2 passed the day after, the hand-written test never ran.
+  const own: State = { ...none, results: { [key("home-1: A guest sees the shop")]: { result: "failed", at: "2026-10-21T10:00:00.000Z", environment: "production" }, [key("home-2: A guest reads about")]: { result: "passed", at: "2026-10-23T08:00:00.000Z" } } };
+  const c = await at(shown, own);
+  assert.deepEqual(c.features[0]!.suites[0]!.tests.map((t) => [t.id, t.lastRun?.result, t.lastRun?.at]), [
+    ["home-1", "passed", "2026-10-22"], // the file's, a day newer
+    ["home-2", "passed", "2026-10-23T08:00:00.000Z"], // the state's, a day newer
+    ["home-3", undefined, undefined],
+    ["home-4", undefined, undefined],
+    [undefined, "passed", "2026-10-22"], // the file's: this state never ran it
+  ]);
+  assert.deepEqual(c.counts.lastRun, { passed: 3, failed: 0, skipped: 0, none: 5 }, "the counts are of the results shown");
+  // On the same day the state's stands: it knows the hour and the environment.
+  const sameDay = await at(shown, { ...none, results: { [key("home-1: A guest sees the shop")]: { result: "failed", at: "2026-10-22T23:00:00.000Z" } } });
+  assert.deepEqual([sameDay.features[0]!.suites[0]!.tests[0]!.lastRun?.result, sameDay.features[0]!.suites[0]!.tests[0]!.lastRun?.at], ["failed", "2026-10-22T23:00:00.000Z"]);
+  // What is read is what was written: a state that knows nothing gives the file back, every test of it, whatever its title holds.
+  const all = renderCoverageMarkdown(await at(undefined, f.state), new Date("2026-10-22T12:00:00.000Z"));
+  assert.match(all, /last: skipped 2026-10-21/);
+  assert.equal(renderCoverageMarkdown(await at(all, none), new Date("2026-10-22T12:00:00.000Z")), all);
+  // A case whose test is gone from disk shows no result, whatever the file said of it.
+  const gone = shown.replace(/(`home-4` [^\n]* · )never ran/, "$1last: passed 2026-10-22");
+  assert.notEqual(gone, shown);
+  assert.equal((await at(gone, none)).features[0]!.suites[0]!.tests[3]!.lastRun, undefined);
 });
 
 test("a feature whose routes belong to two parts, or to none, stays flat; without a scheme nothing is grouped; without a plan every file is unplanned", async () => {

@@ -334,14 +334,16 @@ test("every sync posts one message to notify.webhookEnv once it has ended: the r
   // In a CI job the same summary a pull request would carry is the job's own page, opened or not, with the link to the job on it.
   const jobSummary = join(dir, "test-results", "job-summary.md");
   await rm(jobSummary, { force: true });
-  const unset = await runCli(["sync", "--to", c2, "--env", "live", "--suite", "--no-persist"], dir, { GITHUB_STEP_SUMMARY: jobSummary, CI_JOB_URL: "https://ci.test/jobs/9" });
+  const unset = await runCli(["sync", "--to", c2, "--env", "live", "--suite", "--no-persist"], dir, { GITHUB_STEP_SUMMARY: jobSummary, GITLAB_CI: "true", CI_JOB_URL: "https://ci.test/jobs/9", CI_PROJECT_DIR: dir });
   assert.equal(unset.code, 1, unset.stdout + unset.stderr);
   const shown = await readFile(jobSummary, "utf8");
   assert.match(shown, new RegExp(`^## ❌ 1 regression on live after ${name} \`${c2.slice(0, 7)}\`\\n`));
   assert.match(shown, /\n### ❌ Regression: the product is broken\n\nThe fix belongs in \*\*[^*]+\*\*: the test is unchanged and passes again once the product does\.\n\n- `shop-2` \*\*A guest checks out\*\*\n  - \*\*Step 1\*\*, \*click "Checkout"\*: [^\n]+\n  - \*\*Why:\*\* nothing in the change set accounts for it\n/);
   assert.match(shown, /\n<sub>\d+ model calls · \[the job's log and failure page\]\(https:\/\/ci\.test\/jobs\/9\)<\/sub>\n$/);
   assert.ok(!shown.includes("## Log"), "no log on the job's page: the job has its own");
-  assert.match(unset.stdout, /\nomniqa sync: failed: 1 regression \(shop-2\)\n$/);
+  // A GitLab job that failed keeps the report among its artifacts: the run's last line is where the page in one file opens.
+  assert.match(unset.stdout, /\nomniqa sync: failed: 1 regression \(shop-2\)\nomniqa sync: the report in one file: https:\/\/ci\.test\/jobs\/9\/artifacts\/file\/report\/omniqa-sync-e2e-report\.html\n$/);
+  assert.equal(existsSync(join(dir, "report", "omniqa-sync-e2e-report.html")), true);
   assert.match(unset.stderr, /omniqa sync: notify: TEAM_WEBHOOK is not set; nothing sent\n/);
   assert.equal(posted.length, 0);
 });

@@ -504,6 +504,14 @@ export function markedDevices(said: string[]): string[] | undefined {
   return devices.length === 0 ? undefined : devices;
 }
 
+/** The group of the tests that carry no tag: hand-written ones, since a planned case always has one. */
+export const UNTAGGED = "untagged";
+/**
+ * The group of a test, from its tag list (a describe block's tags first): its first tag, which is where the plan's page and the
+ * coverage's page show it, and the one job of a CI run that takes it. A device's mark is no tag.
+ */
+export const testGroup = (said: string[]): string => said.find((t) => !t.startsWith("*")) ?? UNTAGGED;
+
 /**
  * The options of a case's `test()` as its file is written: `{ tag: ["@auth", "*desktop"] }, `, its row's tags and then a mark
  * for each device of its row, and nothing where the row has neither. A tag is a group of the user's tests: none says a kind

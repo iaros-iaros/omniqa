@@ -83,6 +83,111 @@ test("commitAndPush commits the paths on the checked-out branch and pushes it", 
   assert.equal(await f.git(f.work, "status", "--porcelain"), "?? unrelated.txt");
 });
 
+const recordings = (dir: string): string => join(dir, "tests", "__recordings__");
+const coverage = (dir: string): string => join(dir, "tests", "coverage.md");
+/** A test's steps in a recording file, and the file as OmniQA writes it. */
+const step = (text: string) => ({ "0:aaaaaaaa": { intent: text, actions: [] } });
+const fileOf = (tests: Record<string, unknown>): string => `${JSON.stringify(tests, null, 2)}\n`;
+
+test("in CI a push the remote refuses because the branch moved meanwhile is made again on the branch's new head: a recording both changed holds both runs' tests; a file that is no recording stops it, as does a push outside CI", async () => {
+  const f = await bareRemote();
+  const ci = { ...f.env, CI: "true" };
+  await mkdir(recordings(f.work), { recursive: true });
+  await writeFile(join(recordings(f.work), "shop.json"), fileOf({ "a-1: signs in": step("a-1"), "b-1: pays": step("b-1") }));
+  await writeFile(join(f.work, "tests", "coverage.md"), "# coverage\n");
+  await f.git(f.work, "add", "-A");
+  await f.git(f.work, "commit", "-q", "-m", "test: write");
+  await f.git(f.work, "push", "-q", "origin", "feature");
+  const base = await f.git(f.work, "rev-parse", "HEAD");
+  // Another job of the same pipeline: the same commit checked out, the tests of another group.
+  const other = join(dirname(f.work), "other");
+  await f.git(dirname(f.work), "clone", "-q", "-b", "feature", f.remote, other);
+  await f.git(other, "config", "user.name", "Tester");
+  await f.git(other, "config", "user.email", "tester@example.test");
+  await writeFile(join(recordings(other), "shop.json"), fileOf({ "a-1: signs in": step("a-1"), "b-1: pays": step("b-1, healed") }));
+  await writeFile(join(recordings(other), "b.json"), fileOf({ "b-9: only theirs": step("b-9") }));
+  const theirs = await commitAndPush({ repoDir: other, branch: "feature", paths: ["tests"], message: "test: heal 1 step of @b", env: ci });
+  assert.equal(await f.git(f.remote, "rev-parse", "feature"), theirs, "the first push of the two is no different from before");
+  // This job healed a test of its own group in the same file, and recorded a file of its own.
+  await writeFile(join(recordings(f.work), "shop.json"), fileOf({ "a-1: signs in": step("a-1, healed"), "b-1: pays": step("b-1") }));
+  await writeFile(join(recordings(f.work), "a.json"), fileOf({ "a-9: only ours": step("a-9") }));
+  await assert.rejects(commitAndPush({ repoDir: f.work, branch: "feature", paths: ["tests"], message: "test: heal 1 step of @a", env: f.env }), /git push failed: [^]*\[rejected\]/, "outside CI the push fails as it did: the branch here is the user's to pull");
+  assert.equal(await f.git(f.remote, "rev-parse", "feature"), theirs);
+  // The failed try left its commit on the branch here; a job's checkout is at the commit the pipeline started on.
+  await f.git(f.work, "reset", "-q", "--soft", base);
+  const ours = await commitAndPush({ repoDir: f.work, branch: "feature", paths: ["tests"], message: "test: heal 1 step of @a", env: ci });
+  assert.equal(await f.git(f.remote, "rev-parse", "feature"), ours, "what the function answers is the commit the remote took");
+  assert.equal(await f.git(f.remote, "rev-parse", `${ours}^`), theirs, "on the other job's commit");
+  assert.equal(await f.git(f.remote, "log", "-1", "--format=%s", "feature"), "test: heal 1 step of @a");
+  assert.equal(await f.git(f.remote, "ls-tree", "-r", "--name-only", "feature"), "README.md\ntests/__recordings__/a.json\ntests/__recordings__/b.json\ntests/__recordings__/shop.json\ntests/coverage.md");
+  assert.equal(await f.git(f.remote, "show", "feature:tests/__recordings__/shop.json"), fileOf({ "a-1: signs in": step("a-1, healed"), "b-1: pays": step("b-1, healed") }).trimEnd(), "one file, each job's test as that job left it");
+  assert.equal(await f.git(f.remote, "diff", "--name-only", theirs, ours), "tests/__recordings__/a.json\ntests/__recordings__/shop.json", "the commit holds what this job changed, and nothing of the other's is undone");
+  // A file that is no recording, changed by both: nothing says how the two go together.
+  const third = join(dirname(f.work), "third");
+  await f.git(dirname(f.work), "clone", "-q", "-b", "feature", f.remote, third);
+  await writeFile(join(third, "tests", "coverage.md"), "# coverage, theirs\n");
+  await f.git(third, "add", "-A");
+  await f.git(third, "-c", "user.name=T", "-c", "user.email=t@t.test", "commit", "-q", "-m", "docs: coverage");
+  await f.git(third, "push", "-q", "origin", "feature");
+  const moved = await f.git(third, "rev-parse", "HEAD");
+  await f.git(f.work, "fetch", "-q", "origin", "feature");
+  await f.git(f.work, "reset", "-q", "--soft", ours);
+  await writeFile(join(f.work, "tests", "coverage.md"), "# coverage, ours\n");
+  await assert.rejects(
+    commitAndPush({ repoDir: f.work, branch: "feature", paths: ["tests/coverage.md"], message: "docs: coverage here", env: ci }),
+    /^Error: git push failed: [^]*\[rejected\][^]*\nfeature moved while this ran, and tests\/coverage\.md changed there too: only a recording is put together from both, so the commit was not made again$/,
+  );
+  assert.equal(await f.git(f.remote, "rev-parse", "feature"), moved, "the remote keeps what it had");
+});
+
+test("in CI a file the run wrote from the others (rewrite) is written again where the branch moved, from the branch's files with this run's: the work tree gets what the branch changed among the recordings and these files, and the commit holds what `again` leaves", async () => {
+  const f = await bareRemote();
+  const ci = { ...f.env, CI: "true" };
+  await mkdir(recordings(f.work), { recursive: true });
+  await writeFile(join(recordings(f.work), "shop.json"), fileOf({ "a-1: signs in": step("a-1"), "b-1: pays": step("b-1") }));
+  await writeFile(join(recordings(f.work), "old.json"), fileOf({ "b-8: goes": step("b-8") }));
+  await writeFile(coverage(f.work), "coverage of the base\n");
+  await writeFile(join(f.work, "tests", "notes.md"), "notes of the base\n");
+  await f.git(f.work, "add", "-A");
+  await f.git(f.work, "commit", "-q", "-m", "test: write");
+  await f.git(f.work, "push", "-q", "origin", "feature");
+  // Another job of the pipeline pushed first: a test healed in the file both have, a file of its own, one removed, its coverage, and a file that is neither.
+  const other = join(dirname(f.work), "other");
+  await f.git(dirname(f.work), "clone", "-q", "-b", "feature", f.remote, other);
+  await f.git(other, "config", "user.name", "Tester");
+  await f.git(other, "config", "user.email", "tester@example.test");
+  await writeFile(join(recordings(other), "shop.json"), fileOf({ "a-1: signs in": step("a-1"), "b-1: pays": step("b-1, healed") }));
+  await writeFile(join(recordings(other), "b.json"), fileOf({ "b-9: only theirs": step("b-9") }));
+  await rm(join(recordings(other), "old.json"));
+  await writeFile(coverage(other), "coverage of @b\n");
+  await writeFile(join(other, "tests", "notes.md"), "notes of @b\n");
+  const theirs = await commitAndPush({ repoDir: other, branch: "feature", paths: ["tests"], message: "test: heal 1 step of @b", env: ci });
+  // This job: a test of its own group healed in the same file, and its coverage. What it writes again says what it was written from.
+  await writeFile(join(recordings(f.work), "shop.json"), fileOf({ "a-1: signs in": step("a-1, healed"), "b-1: pays": step("b-1") }));
+  await writeFile(coverage(f.work), "coverage of @a\n");
+  const seen: string[] = [];
+  const again = async (): Promise<void> => {
+    const held = async (name: string): Promise<string> => readFile(join(recordings(f.work), name), "utf8").then((text) => Object.values(JSON.parse(text) as Record<string, Record<string, { intent: string }>>).map((steps) => steps["0:aaaaaaaa"]!.intent).join("; "), () => "none");
+    seen.push(`${(await readFile(coverage(f.work), "utf8")).trim()} | ${(await readFile(join(f.work, "tests", "notes.md"), "utf8")).trim()}`);
+    await writeFile(coverage(f.work), `coverage of @a after ${seen.at(-1)!.split(" | ")[0]}: shop ${await held("shop.json")}; b ${await held("b.json")}; old ${await held("old.json")}\n`);
+  };
+  const ours = await commitAndPush({ repoDir: f.work, branch: "feature", paths: ["tests/__recordings__/shop.json", "tests/coverage.md"], message: "test: heal 1 step of @a", env: ci, rewrite: { is: (path) => path === "tests/coverage.md", again } });
+  assert.equal(await f.git(f.remote, "rev-parse", "feature"), ours);
+  assert.equal(await f.git(f.remote, "rev-parse", `${ours}^`), theirs, "on the other job's commit");
+  assert.deepEqual(seen, ["coverage of @b | notes of the base"], "written again once, from the coverage the branch had; a file that is neither a recording nor written by the run stays as this checkout has it");
+  assert.equal(await f.git(f.remote, "show", "feature:tests/coverage.md"), "coverage of @a after coverage of @b: shop a-1, healed; b-1, healed; b b-9; old none", "from both jobs' recordings: the file both changed put together, the other's own file there, the one it removed gone");
+  assert.equal(await f.git(f.remote, "show", "feature:tests/__recordings__/shop.json"), fileOf({ "a-1: signs in": step("a-1, healed"), "b-1: pays": step("b-1, healed") }).trimEnd());
+  assert.equal(await f.git(f.remote, "diff", "--name-only", theirs, ours), "tests/__recordings__/shop.json\ntests/coverage.md", "the commit holds what this job changed, and nothing of the other's is undone");
+  assert.equal(await f.git(f.remote, "show", "feature:tests/notes.md"), "notes of @b");
+  // A push that is taken at once writes nothing again.
+  await f.git(f.work, "fetch", "-q", "origin", "feature");
+  await f.git(f.work, "reset", "-q", "--soft", ours);
+  await writeFile(coverage(f.work), "coverage of @a, later\n");
+  await commitAndPush({ repoDir: f.work, branch: "feature", paths: ["tests/coverage.md"], message: "docs: coverage", env: ci, rewrite: { is: (path) => path === "tests/coverage.md", again } });
+  assert.equal(seen.length, 1);
+  assert.equal(await f.git(f.remote, "show", "feature:tests/coverage.md"), "coverage of @a, later");
+});
+
 test("commitAndPush on another branch pushes a new branch and leaves the checked-out one and the index alone", async () => {
   const f = await bareRemote();
   const before = await f.git(f.work, "rev-parse", "HEAD");

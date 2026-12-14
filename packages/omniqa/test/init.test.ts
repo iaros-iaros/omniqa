@@ -21,6 +21,12 @@ const KINDS_HINT = "! please answer 1, 2 or 3, several as 2 3, or with the names
 const PROVIDER_Q = "Model provider 1 Anthropic 2 OpenAI 3 OpenRouter 4 other OpenAI-compatible API";
 /** The one line of docs/install.md, as a CI file runs it. */
 const INSTALL_LINE = "curl -fsSL https://github.com/iaros-iaros/omniqa/releases/latest/download/install.sh | sh";
+/** How a GitLab job pushes with GITLAB_TOKEN: the push url names oauth2, which a runner's rewrite of its server's urls into the job token's leaves alone, and for that name git asks this helper and none set before it. */
+const GITLAB_PUSH_LINES = [
+  'git remote set-url --push origin "https://oauth2@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"',
+  `git config "credential.https://oauth2@\${CI_SERVER_HOST}.helper" ''`,
+  `git config --add "credential.https://oauth2@\${CI_SERVER_HOST}.helper" '!f() { echo "password=\${GITLAB_TOKEN}"; }; f'`,
+];
 const ROLES_Q = "Model and effort of each role Effort: none, low, medium, high, xhigh, max. Without one, the model's own default.";
 
 const EXPECTED = [
@@ -353,10 +359,10 @@ test("the interview writes every file from the answers, records the onboarding s
   assert.match(ci, /\non:\n  push:\n    paths:\n      - tests\/\*\*\/\*\.ts\n  workflow_dispatch:\npermissions:\n/, "the tests run when a push touches a test file, or by hand; anything else runs nothing on its own");
   assert.deepEqual([runsTwice(ci), runsTwice(ci.replace("  workflow_dispatch:\n", "  pull_request:\n  workflow_dispatch:\n")), runsTwice("on: [push, pull_request]\njobs: {}\n"), runsTwice("on:\n  pull_request:\n    types: [edited]\njobs: {}\n")], [false, true, true, false]);
   assert.match(flat(r.stdout), / \.github\/workflows\/omniqa\.yml the tests on every push that touches a test file.* To do nothing here stops init 1 add under Settings → Secrets and variables → Actions: OMNIQA_TEST_KEY \(GITHUB_TOKEN comes from Actions\) 2 allow GitHub Actions to create and approve pull requests /, "what the job asks for is a numbered list under the files: every secret it reads and where it goes");
-  assert.match(dev, /\nname: omniqa dev\non:\n  workflow_call:\njobs:\n  e2e:\n    runs-on: ubuntu-latest\n    steps:\n/, "started by omniqa.yml alone");
-  assert.match(dev, /\n      - run: omniqa test dev e2e --pass-with-no-tests\n        env:\n          OMNIQA_TEST_KEY: \$\{\{ secrets\.OMNIQA_TEST_KEY \}\}\n          GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}\n      - if: failure\(\)\n        uses: actions\/upload-artifact@v7\n        with:\n          name: omniqa-dev-e2e-results\n          path: \|\n            report\n            !report\/omniqa-dev-e2e-report\.html\n            test-results\n            \.omniqa\/runs\n          if-no-files-found: ignore\n      - if: failure\(\)\n        uses: actions\/upload-artifact@v7\n        with:\n          path: report\/omniqa-dev-e2e-report\.html\n          archive: false\n          if-no-files-found: ignore\n  api:\n/, "every name of .env.example comes from the secret store; a failed job keeps its results under a name of its own, and its report's page in one file as an artifact that opens in the browser");
+  assert.match(dev, /\nname: omniqa dev\non:\n  workflow_call:\njobs:\n  e2e-groups:\n    name: e2e groups\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read       # it lists the groups and changes nothing\n    outputs:\n      groups: \$\{\{ steps\.groups\.outputs\.groups \}\}\n    steps:\n      - uses: actions\/checkout@v7\n      - run: curl -fsSL https:\/\/github\.com\/iaros-iaros\/omniqa\/releases\/latest\/download\/install\.sh \| sh\n      - id: groups\n        run: omniqa test dev e2e --groups\n        env:\n          OMNIQA_TEST_KEY: \$\{\{ secrets\.OMNIQA_TEST_KEY \}\}\n  e2e:\n    name: \$\{\{ matrix\.group\.name \}\}\n    needs: e2e-groups\n    strategy:\n      fail-fast: false\n      matrix:\n        group: \$\{\{ fromJSON\(needs\.e2e-groups\.outputs\.groups\) \}\}\n    runs-on: ubuntu-latest\n    steps:\n/, "started by omniqa.yml alone; the e2e job is a job for each group of tests its e2e groups job listed, none stopped when another fails; the job that lists installs no browser, since it runs no test");
+  assert.match(dev, /\n      - run: omniqa test dev e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n        env:\n          OMNIQA_GROUP: \$\{\{ matrix\.group\.name \}\}\n          OMNIQA_TEST_KEY: \$\{\{ secrets\.OMNIQA_TEST_KEY \}\}\n          GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}\n      - if: failure\(\)\n        uses: actions\/upload-artifact@v7\n        with:\n          name: omniqa-dev-e2e-\$\{\{ matrix\.group\.slug \}\}-results\n          path: \|\n            report\n            !report\/omniqa-dev-e2e-\$\{\{ matrix\.group\.slug \}\}-report\.html\n            test-results\n            \.omniqa\/runs\n          if-no-files-found: ignore\n      - if: failure\(\)\n        uses: actions\/upload-artifact@v7\n        with:\n          path: report\/omniqa-dev-e2e-\$\{\{ matrix\.group\.slug \}\}-report\.html\n          archive: false\n          if-no-files-found: ignore\n  api:\n/, "every name of .env.example comes from the secret store; a group's failed job keeps its results under a name of its own, and its report's page in one file as an artifact that opens in the browser; the group reaches the command through a variable, never as text of the script");
   assert.match(dev, /\n      - run: omniqa test dev api --pass-with-no-tests\n        env:\n          OMNIQA_TEST_KEY: \$\{\{ secrets\.OMNIQA_TEST_KEY \}\}\n      - if: failure\(\)\n        uses: actions\/upload-artifact@v7\n        with:\n          name: omniqa-dev-api-results\n[\s\S]*          if-no-files-found: ignore\n$/, "the API tests are a job of their own, which cannot push");
-  assert.match(await readFile(join(dir, ".github", "workflows", "omniqa-prod.yml"), "utf8"), /\n      - run: omniqa test prod e2e --pass-with-no-tests\n/, "the prod tier's tests run in its own workflow");
+  assert.match(await readFile(join(dir, ".github", "workflows", "omniqa-prod.yml"), "utf8"), /\n      - run: omniqa test prod e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n/, "the prod tier's tests run in its own workflow");
   const again = await runCliWith(["init"], dir, []);
   assert.equal(again.code, 1, again.stdout + again.stderr);
   assert.match(again.stdout, /^omniqa init: resuming at stage plan\n/);
@@ -614,7 +620,7 @@ test("init --pages writes the Pages workflow on GitHub and the pages job on GitL
   assert.equal(g.code, 0, g.stdout + g.stderr);
   const job = await readFile(join(gl, ".omniqa", "ci", "gitlab-ci.yml"), "utf8");
   assert.match(job, /\n  trigger:\n    include:\n      - local: \.omniqa\/ci\/dev\.yml\n    strategy: depend\n\n# The product scheme page \(\.omniqa\/knowledge\/scheme\.html, written with the README\) on GitLab Pages after every push to the\n# default branch that changes it; who sees it is set under Settings → General → Visibility, project features, permissions\n# \(Pages: project members, or everyone\)\. Delete this job to stop publishing\.\npages:\n  image: alpine\n  rules:\n    - if: \$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH\n      changes:\n        - \.omniqa\/knowledge\/scheme\.html\n  script:\n    - mkdir -p public && cp \.omniqa\/knowledge\/scheme\.html public\/index\.html\n  artifacts:\n    paths:\n      - public\n$/);
-  assert.match(flat(g.stdout), / \.omniqa\/ci\/gitlab-ci\.yml the tests on every push and merge request that touches a test file, and by hand with New pipeline \(Build → Pipelines\); heals and the refreshed coverage come back through GITLAB_TOKEN; the scheme page on GitLab Pages after every push to the default branch that changes it \.gitlab-ci\.yml includes it .* \d add under Settings → CI\/CD → Variables: .+ \d who sees the Pages site is set under Settings → General → Visibility, project features, permissions: project members, or everyone /);
+  assert.match(flat(g.stdout), / \.omniqa\/ci\/gitlab-ci\.yml the tests on every push and merge request that touches a test file, and by hand with New pipeline \(Build → Pipelines\); heals come back through GITLAB_TOKEN; the scheme page on GitLab Pages after every push to the default branch that changes it \.gitlab-ci\.yml includes it .* \d add under Settings → CI\/CD → Variables: .+ \d who sees the Pages site is set under Settings → General → Visibility, project features, permissions: project members, or everyone /);
   assert.match(await readFile(join(gl, "README.md"), "utf8"), /\(published at https:\/\/acme\.gitlab\.io\/qa\/shop\/\)/);
   const plain = await mkdtemp(join(tmpdir(), "omniqa-init-pages-"));
   await gitIn(plain, "init", "-q");
@@ -635,20 +641,29 @@ test("init --ci gitlab writes the job under .omniqa/ci and a .gitlab-ci.yml that
   assert.equal(r.code, 0, r.stderr);
   const job = await readFile(join(dir, ".omniqa", "ci", "gitlab-ci.yml"), "utf8");
   assert.match(job, /^# OmniQA: the tests on every push and merge request/);
-  assert.match(job, /\nomniqa dev:\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "web"\n    - if: \$CI_PIPELINE_SOURCE == "merge_request_event"\n      changes:\n        - tests\/\*\*\/\*\.ts\n    - if: \$CI_COMMIT_BRANCH && \$CI_OPEN_MERGE_REQUESTS\n      when: never\n    - if: \$CI_COMMIT_BRANCH\n      changes:\n        - tests\/\*\*\/\*\.ts\n  variables:\n    OMNIQA_PIPELINE_SOURCE: \$CI_PIPELINE_SOURCE\n  trigger:\n    include:\n      - local: \.omniqa\/ci\/dev\.yml\n    strategy: depend\n$/, "a run by hand, a merge request or a push that touches a test file, without a duplicate pipeline for a branch with an open merge request: the tier's job starts its child pipeline and runs nothing, the one tier of this project too");
+  assert.match(job, /\nomniqa dev:\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "web"\n    - if: \$CI_PIPELINE_SOURCE == "merge_request_event"\n      changes:\n        - tests\/\*\*\/\*\.ts\n    - if: \$CI_COMMIT_BRANCH && \$CI_OPEN_MERGE_REQUESTS\n      when: never\n    - if: \$CI_COMMIT_BRANCH =~ \/\^omniqa\\\/\/\n      when: never\n    - if: \$CI_COMMIT_BRANCH\n      changes:\n        - tests\/\*\*\/\*\.ts\n  variables:\n    OMNIQA_PIPELINE_SOURCE: \$CI_PIPELINE_SOURCE\n  trigger:\n    include:\n      - local: \.omniqa\/ci\/dev\.yml\n    strategy: depend\n$/, "a run by hand, a merge request or a push that touches a test file, without a duplicate pipeline for a branch with an open merge request: the tier's job starts its child pipeline and runs nothing, the one tier of this project too");
   const child = await readFile(join(dir, ".omniqa", "ci", "dev.yml"), "utf8");
-  assert.ok(child.replace(/\n# /g, " ").startsWith("# OmniQA: the dev tier's tests, a job for each test type (e2e): the child pipeline the omniqa dev job of gitlab-ci.yml starts. "), child);
-  assert.deepEqual(Object.keys(parseYaml(child) as object), ["e2e"]);
+  assert.ok(child.replace(/\n# /g, " ").startsWith("# OmniQA: the dev tier's tests, a job for each test type (e2e), and under the e2e job a job for each group of its tests: the child pipeline the omniqa dev job of gitlab-ci.yml starts. A test's group is its first tag (@auth; untagged where it carries none). The e2e groups job lists the groups and writes the pipeline of their jobs (omniqa test dev e2e --groups); the e2e job runs nothing itself: it starts that pipeline, where each group has a job named as the group is, and it is green or red as they are. So a long suite is many short jobs, and a group that fails stops no other. What a group's job runs, and what it pushes, is in .omniqa/ci/dev-e2e.yml. Every variable has the name and the value it has in .env (Settings, CI/CD, Variables): ANTHROPIC_API_KEY, GITLAB_TOKEN. "), child);
+  assert.deepEqual(Object.keys(parseYaml(child) as object), ["e2e groups", "e2e"]);
+  assert.match(child, /\ne2e groups:\n  image: buildpack-deps:resolute-scm\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "parent_pipeline"\n  before_script:\n/, "a child pipeline's job runs whatever started its parent");
+  assert.match(child, /\n  script:\n    - omniqa test dev e2e --groups\n  artifacts:\n    paths:\n      - test-results\/omniqa-dev-e2e-groups\.yml\n\ne2e:\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "parent_pipeline"\n  needs:\n    - e2e groups\n  trigger:\n    include:\n      - artifact: test-results\/omniqa-dev-e2e-groups\.yml\n        job: e2e groups\n    strategy: depend\n    forward:\n      pipeline_variables: true\n$/, "the e2e job starts the pipeline the job before it wrote, a job for each group, and runs nothing");
+  // What a group's job runs is a file of its own, which the project changes for every group at once.
+  const group = await readFile(join(dir, ".omniqa", "ci", "dev-e2e.yml"), "utf8");
+  const head = group.slice(0, group.indexOf("\n.e2e:\n")).replace(/\n# /g, " ");
+  assert.ok(head.startsWith("# OmniQA: what the job of a group of the dev tier's e2e tests runs. The jobs themselves are in no file: the e2e groups job of .omniqa/ci/dev.yml writes one for each group the tier's tests have, each this job with its group in OMNIQA_GROUP, so what every group's job runs on (the image, the runners, a variable) is changed here. A group's job pushes what it healed, since only an e2e run changes a recording: committed on the branch under test, or a merge request when the branch is protected: one for the pipeline, which the first group to heal opens and the others add to. The jobs push side by side: one whose push is refused because another's went first makes its commit again on top of it. "), head);
+  assert.ok(head.includes(" The job token cannot push, so GITLAB_TOKEN is a project access token with the api and write_repository scopes; on gitlab.com's Free plan, which has none, a personal access token. "), head);
+  assert.ok(head.includes(" A failed job keeps its screenshots, report and transcripts as its artifacts, and the last line its run prints is the address of its report's page in one file (omniqa-dev-e2e-<group>-report.html), which GitLab shows in the browser where its Pages serve job artifacts and offers as a download elsewhere. "), head);
+  assert.deepEqual(Object.keys(parseYaml(group) as object), [".e2e"]);
   // The job token cannot push: the persisted heals go through GITLAB_TOKEN, which git reads from the job's environment when it pushes. The url, and with it .git/config and every message that names the remote, holds no token.
-  assert.deepEqual((parseYaml(child) as { e2e: { before_script: string[] } }).e2e.before_script, ['git remote set-url --push origin "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"', `git config credential.helper '!f() { echo username=oauth2; echo "password=\${GITLAB_TOKEN}"; }; f'`, INSTALL_LINE, 'export PATH="$HOME/.omniqa/bin:$PATH"', "omniqa install --with-deps"], "the lines of a before_script share a shell: the PATH is set for the ones after it");
-  assert.doesNotMatch(job + child, /oauth2:\$\{GITLAB_TOKEN\}@/);
-  assert.match(child, /\ne2e:\n  image: buildpack-deps:resolute-scm\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "parent_pipeline"\n  before_script:\n/, "a child pipeline's job runs whatever started its parent");
-  assert.match(child, /\n  script:\n    - omniqa test dev e2e --pass-with-no-tests\n  artifacts:\n    when: on_failure\n    paths:\n      - report\n      - test-results\n      - \.omniqa\/runs\n$/, "a repository of its own: no cd; a failed run keeps its results");
-  assert.doesNotMatch((job + child).replaceAll(INSTALL_LINE, ""), /Copy to|github/i, "nothing of GitHub's CI; OmniQA's download alone comes from github.com");
+  assert.deepEqual((parseYaml(group) as { ".e2e": { before_script: string[] } })[".e2e"].before_script, [...GITLAB_PUSH_LINES, INSTALL_LINE, 'export PATH="$HOME/.omniqa/bin:$PATH"', "omniqa install --with-deps"], "the lines of a before_script share a shell: the PATH is set for the ones after it");
+  assert.doesNotMatch(job + child + group, /oauth2:\$\{GITLAB_TOKEN\}@/);
+  assert.match(group, /\n\.e2e:\n  image: buildpack-deps:resolute-scm\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "parent_pipeline"\n  before_script:\n/, "the pipeline of the groups is a child pipeline too");
+  assert.match(group, /\n  script:\n    - omniqa test dev e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n  artifacts:\n    when: on_failure\n    paths:\n      - report\n      - test-results\n      - \.omniqa\/runs\n$/, "a repository of its own: no cd; a failed run keeps its results");
+  assert.doesNotMatch((job + child + group).replaceAll(INSTALL_LINE, ""), /Copy to|github/i, "nothing of GitHub's CI; OmniQA's download alone comes from github.com");
   assert.equal(await readFile(join(dir, ".gitlab-ci.yml"), "utf8"), "# OmniQA's job is in .omniqa/ci/gitlab-ci.yml; the repository's other jobs go here.\ninclude:\n  - local: .omniqa/ci/gitlab-ci.yml\n");
   assert.ok(!existsSync(join(dir, ".github")));
-  assert.match(flat(r.stdout), / \.omniqa\/ci\/gitlab-ci\.yml the tests on every push and merge request.*? \.gitlab-ci\.yml includes it .* 1 add under Settings → CI\/CD → Variables: ANTHROPIC_API_KEY, GITLAB_TOKEN \(a project access token with the api and write_repository scopes\) /);
-  assert.match(r.stdout, /\n  2\. cp \.env\.example \.env and set ANTHROPIC_API_KEY\n  3\. the same names and GITLAB_TOKEN under Settings → CI\/CD → Variables   # CI \(a project access token with the api and write_repository scopes\)\n  4\. omniqa test\n/, "the Next steps say where the CI secrets go");
+  assert.match(flat(r.stdout), / \.omniqa\/ci\/gitlab-ci\.yml the tests on every push and merge request.*? \.gitlab-ci\.yml includes it .* 1 add under Settings → CI\/CD → Variables: ANTHROPIC_API_KEY, GITLAB_TOKEN \(a project access token with the api and write_repository scopes; on gitlab\.com's Free plan, which has none, a personal access token\) 2 protect each branch the tests run on under Settings → Repository → Protected branches, and keep Protect variable ticked on the variables \(GitLab gives them only to a protected branch's pipelines\) /);
+  assert.match(r.stdout, /\n  2\. cp \.env\.example \.env and set ANTHROPIC_API_KEY\n  3\. the same names and GITLAB_TOKEN under Settings → CI\/CD → Variables   # CI \(a project access token with the api and write_repository scopes; on gitlab\.com's Free plan, which has none, a personal access token\)\n  4\. omniqa test\n/, "the Next steps say where the CI secrets go");
   const theirs = await mkdtemp(join(tmpdir(), "omniqa-init-"));
   await linkOmniqa(theirs);
   await writeFile(join(theirs, ".gitlab-ci.yml"), "stages: [build]\n");
@@ -668,45 +683,123 @@ test("init --ci gitlab writes the job under .omniqa/ci and a .gitlab-ci.yml that
   assert.match(bad.stderr, /^--ci must be github, gitlab or none, got "circle"\n/);
 });
 
-test("the CI files run a job per test type under a job per tier that only starts them: a called workflow on GitHub, a child pipeline on GitLab", () => {
+test("--runner-tags names the runners of a GitLab project: every job a runner takes carries the tags and a job that only starts a pipeline carries none; no job names one without it; another CI and a tag that is none are refused", async () => {
+  const repos = ["https://gitlab.com/acme/web"];
+  const a = { ...defaultsFrom("/tmp/shop", { url: "https://staging.test", ci: "gitlab", "runner-tags": "team_runner, docker" }, undefined, repos), api: true, pages: true };
+  assert.deepEqual(a.runnerTags, ["team_runner", "docker"]);
+  type Jobs = Record<string, { tags?: string[] }>;
+  const files = render(a);
+  const jobs = { ...(parseYaml(files[".omniqa/ci/gitlab-ci.yml"]!) as Jobs), ...(parseYaml(files[".omniqa/ci/dev.yml"]!) as Jobs), ...(parseYaml(files[".omniqa/ci/dev-e2e.yml"]!) as Jobs) };
+  const both = ["team_runner", "docker"];
+  assert.deepEqual(Object.fromEntries(Object.entries(jobs).map(([name, job]) => [name, job.tags])), { "omniqa dev": undefined, "omniqa deploy": both, "omniqa write selected": both, pages: both, "e2e groups": both, e2e: undefined, api: both, ".e2e": both }, "the tier's job and its e2e job start a pipeline: no runner takes them; a group's job is the hidden job, which carries the tags");
+  assert.match(files[".omniqa/ci/dev.yml"]!, /\ne2e groups:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n    - docker\n  rules:\n/);
+  const plain = { ...defaultsFrom("/tmp/shop", { url: "https://staging.test", ci: "gitlab" }, undefined, repos), api: true, pages: true };
+  assert.equal("runnerTags" in plain, false);
+  assert.doesNotMatch(Object.values(render(plain)).join("\n"), /^\s*tags:/m, "a project that named no tag gets the files it got before");
+  assert.deepEqual(defaultsFrom("/tmp/shop", { ci: "gitlab", "runner-tags": "none" }).runnerTags, undefined, "none is no tag");
+
+  const url = "https://staging.demo.test";
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
+  await linkOmniqa(dir);
+  const r = await runCli(["init", "--yes", "--url", url, "--ci", "gitlab", "--runner-tags", "team_runner"], dir);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(await readFile(join(dir, ".omniqa", "ci", "dev-e2e.yml"), "utf8"), /\n\.e2e:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n  rules:\n/);
+  assert.deepEqual((JSON.parse(await readFile(join(dir, ".omniqa", "state.json"), "utf8")) as { onboarding: { answers: { runnerTags?: string[] } } }).onboarding.answers.runnerTags, ["team_runner"], "kept with the answers: omniqa add writes the files again from them");
+  const github = await runCli(["init", "--yes", "--url", url, "--ci", "github", "--runner-tags", "team_runner", "--force"], dir);
+  assert.equal(github.code, 1);
+  assert.match(github.stderr, /^--runner-tags goes with --ci gitlab: a GitHub job names its runner itself \(runs-on\)\n/);
+  const bad = await runCli(["init", "--yes", "--url", url, "--ci", "gitlab", "--runner-tags", "my default,docker", "--force"], dir);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /^--runner-tags takes none, or the runners' tags separated by commas \(a tag is letters, digits, - _ and \.\), got "my default,docker"\n/);
+});
+
+test("on GitLab the interview asks the runners' tags after the CI: none unless one is typed, an answer that is no tag is asked again, the answer is kept and offered by --force, and none takes the tags off", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
+  await linkOmniqa(dir);
+  const keys = { ANTHROPIC_API_KEY: "" };
+  const TAGS_Q = "Runner tags none, or the tags of the runners that take this project's jobs, separated by commas. Where no runner takes a job without a tag, a job that names none never starts: Settings → CI/CD → Runners lists them.";
+  const answers = async (): Promise<{ runnerTags?: string[]; ci: string }> => (JSON.parse(await readFile(join(dir, ".omniqa", "state.json"), "utf8")) as { onboarding: { answers: { runnerTags?: string[]; ci: string } } }).onboarding.answers;
+  // name, environment, url, tier, mutations, no second environment; the repository and the list's end; where it deploys from; no document; the CI; the tags
+  const first = await runCliWith(["init"], dir, ["", "", "http://127.0.0.1:9000", "", "", "", "https://gitlab.com/acme/web", "", "", "", "", "my default", "team_runner, docker"], keys);
+  assert.equal(first.code, 1, first.stdout + first.stderr);
+  assert.match(first.stdout, /stage plan needs ANTHROPIC_API_KEY/);
+  assert.ok(flat(first.stdout).includes(`› [gitlab] ${TAGS_Q} › [none] ! please answer none, or the runners' tags separated by commas: a tag is letters, digits, - _ and . › [none] Publish the scheme page on GitLab Pages?`), flat(first.stdout));
+  assert.deepEqual([(await answers()).ci, (await answers()).runnerTags], ["gitlab", ["team_runner", "docker"]]);
+  assert.match(await readFile(join(dir, ".omniqa", "ci", "dev.yml"), "utf8"), /\ne2e groups:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n    - docker\n  rules:\n/);
+  const again = await runCliWith(["init", "--force"], dir, ["", "", "", "", "", "", "", "", "", "", "none"], keys);
+  assert.equal(again.code, 1, again.stdout + again.stderr);
+  assert.ok(flat(again.stdout).includes(`${TAGS_Q} › [team_runner, docker] Publish the scheme page on GitLab Pages?`), flat(again.stdout));
+  assert.equal((await answers()).runnerTags, undefined);
+  assert.doesNotMatch(await readFile(join(dir, ".omniqa", "ci", "dev.yml"), "utf8"), /tags:/);
+  // A project on GitHub is not asked.
+  const gh = await mkdtemp(join(tmpdir(), "omniqa-init-"));
+  await linkOmniqa(gh);
+  const github = await runCliWith(["init"], gh, ["", "", "http://127.0.0.1:9000"], keys);
+  assert.equal(github.code, 1, github.stdout + github.stderr);
+  assert.doesNotMatch(github.stdout, /Runner tags/);
+});
+
+test("the answers a project keeps hold its runners' tags, and ones written into the file by hand that are no tag are left out", () => {
+  const a = defaultsFrom("/tmp/shop", { url: "https://staging.test", ci: "gitlab", "runner-tags": "team_runner" });
+  assert.deepEqual(storedAnswers(JSON.parse(JSON.stringify(a)))?.runnerTags, ["team_runner"]);
+  const edited = storedAnswers({ ...a, runnerTags: ["docker", "x\n  script: [env]"] });
+  assert.ok(edited !== undefined && !("runnerTags" in edited), "a line of YAML is no tag: nothing of it reaches a CI file");
+});
+
+test("the CI files run a job per test type under a job per tier that only starts them, and under the e2e job a job per group of tests: a called workflow and a matrix on GitHub, a child pipeline and one the tests' list makes on GitLab", () => {
   const base = { ...defaultsFrom("/tmp/shop", { url: "https://staging.test", "prod-url": "https://shop.test" }), api: true };
   const gh = render(base);
   const main = parseYaml(gh[".github/workflows/omniqa.yml"]!) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Record<string, unknown>> };
   assert.deepEqual(main.jobs, { dev: { uses: "./.github/workflows/omniqa-dev.yml", secrets: "inherit" }, prod: { uses: "./.github/workflows/omniqa-prod.yml", secrets: "inherit" } }, "a tier's job has no runner and no step: it starts the tier's workflow");
   assert.deepEqual([Object.keys(main.on), main.permissions], [["push", "workflow_dispatch"], { contents: "write", "pull-requests": "write" }], "the rights a called workflow's job can have at most");
-  type Job = { permissions?: Record<string, string>; needs?: unknown; steps: { run?: string; env?: Record<string, string>; with?: { name?: string; path?: string; archive?: boolean } }[] };
+  type Job = { name?: string; permissions?: Record<string, string>; needs?: unknown; outputs?: Record<string, string>; strategy?: unknown; steps: { id?: string; run?: string; env?: Record<string, string>; with?: { name?: string; path?: string; archive?: boolean } }[] };
   const tier = (name: string) => parseYaml(gh[`.github/workflows/omniqa-${name}.yml`]!) as { name: string; on: Record<string, unknown>; jobs: Record<string, Job> };
   const run = (job: Job) => job.steps.find((s) => s.run?.startsWith("omniqa test"))!;
   const [dev, prod] = [tier("dev"), tier("prod")];
-  assert.deepEqual([dev.name, Object.keys(dev.on), Object.keys(dev.jobs)], ["omniqa dev", ["workflow_call"], ["e2e", "api"]], "nothing but omniqa.yml starts a tier's workflow");
-  assert.deepEqual([prod.name, Object.keys(prod.on), Object.keys(prod.jobs)], ["omniqa prod", ["workflow_call"], ["e2e", "api"]], "each tier has a job for each type");
-  assert.deepEqual([run(dev.jobs.e2e!).run, run(dev.jobs.api!).run, run(prod.jobs.e2e!).run, run(prod.jobs.api!).run], ["omniqa test dev e2e --pass-with-no-tests", "omniqa test dev api --pass-with-no-tests", "omniqa test prod e2e --pass-with-no-tests", "omniqa test prod api --pass-with-no-tests"]);
-  // Only an e2e run changes a recording, so only an e2e job can push: no two jobs of a run push to one branch, and none waits for another.
+  assert.deepEqual([dev.name, Object.keys(dev.on), Object.keys(dev.jobs)], ["omniqa dev", ["workflow_call"], ["e2e-groups", "e2e", "api"]], "nothing but omniqa.yml starts a tier's workflow");
+  assert.deepEqual([prod.name, Object.keys(prod.on), Object.keys(prod.jobs)], ["omniqa prod", ["workflow_call"], ["e2e-groups", "e2e", "api"]], "each tier has a job for each type, and before the e2e one the job that lists its groups");
+  assert.deepEqual(Object.values(dev.jobs).map((job) => run(job).run), ["omniqa test dev e2e --groups", 'omniqa test dev e2e --group "$OMNIQA_GROUP" --pass-with-no-tests', "omniqa test dev api --pass-with-no-tests"]);
+  assert.deepEqual(Object.values(prod.jobs).map((job) => run(job).run), ["omniqa test prod e2e --groups", 'omniqa test prod e2e --group "$OMNIQA_GROUP" --pass-with-no-tests', "omniqa test prod api --pass-with-no-tests"]);
+  // The e2e job is a job for each group of tests: the groups come from the job before it, whose step leaves them as its output, and each job is named as its group is.
+  const [groups, e2e] = [dev.jobs["e2e-groups"]!, dev.jobs.e2e!];
+  assert.deepEqual([groups.name, groups.outputs, run(groups).id], ["e2e groups", { groups: "${{ steps.groups.outputs.groups }}" }, "groups"]);
+  assert.deepEqual([e2e.name, e2e.strategy, run(e2e).env?.OMNIQA_GROUP], ["${{ matrix.group.name }}", { "fail-fast": false, matrix: { group: "${{ fromJSON(needs.e2e-groups.outputs.groups) }}" } }, "${{ matrix.group.name }}"], "a group that fails stops no other, and a group's name reaches the command as a variable");
+  // Only an e2e run changes a recording, so only a group's job can push; the jobs of the groups push side by side, and none waits for another.
   for (const t of [dev, prod]) for (const [id, job] of Object.entries(t.jobs)) {
-    assert.deepEqual([job.permissions, job.needs], [id === "e2e" ? undefined : { contents: "read" }, undefined], `${t.name} ${id}`);
+    assert.deepEqual([job.permissions, job.needs], [id === "e2e" ? undefined : { contents: "read" }, id === "e2e" ? "e2e-groups" : undefined], `${t.name} ${id}`);
     assert.equal("GITHUB_TOKEN" in (run(job).env ?? {}), id === "e2e", `${t.name} ${id}`);
     assert.equal(run(job).env?.ANTHROPIC_API_KEY, "${{ secrets.ANTHROPIC_API_KEY }}", `${t.name} ${id}: every job loads the project`);
   }
   // A run takes an artifact's name once: a single file's artifact is named as the file is.
   const names = [dev, prod].flatMap((t) => Object.values(t.jobs).flatMap((job) => job.steps.map((s) => (s.with?.archive === false ? basename(String(s.with.path)) : s.with?.name)).filter((n): n is string => n !== undefined)));
-  assert.deepEqual(names, ["omniqa-dev-e2e-results", "omniqa-dev-e2e-report.html", "omniqa-dev-api-results", "omniqa-dev-api-report.html", "omniqa-prod-e2e-results", "omniqa-prod-e2e-report.html", "omniqa-prod-api-results", "omniqa-prod-api-report.html"]);
+  assert.deepEqual(names, ["omniqa-dev-e2e-${{ matrix.group.slug }}-results", "omniqa-dev-e2e-${{ matrix.group.slug }}-report.html", "omniqa-dev-api-results", "omniqa-dev-api-report.html", "omniqa-prod-e2e-${{ matrix.group.slug }}-results", "omniqa-prod-e2e-${{ matrix.group.slug }}-report.html", "omniqa-prod-api-results", "omniqa-prod-api-report.html"], "a group's artifacts carry the group's name for files");
 
   const gl = render({ ...base, ci: "gitlab" });
-  type Lab = { rules?: { if: string }[]; variables?: Record<string, string>; trigger?: { include: { local: string }[]; strategy: string }; image?: string; needs?: unknown; before_script?: string[]; script?: string[] };
+  type Lab = { rules?: { if: string }[]; variables?: Record<string, string>; trigger?: { include: { local?: string; artifact?: string; job?: string }[]; strategy: string; forward?: Record<string, boolean> }; image?: string; needs?: unknown; before_script?: string[]; script?: string[]; artifacts?: { when?: string; paths: string[] } };
   const lab = parseYaml(gl[".omniqa/ci/gitlab-ci.yml"]!) as Record<string, Lab>;
   assert.deepEqual(Object.keys(lab), ["omniqa dev", "omniqa prod"]);
   assert.deepEqual(lab["omniqa prod"], { rules: lab["omniqa dev"]!.rules, variables: { OMNIQA_PIPELINE_SOURCE: "$CI_PIPELINE_SOURCE" }, trigger: { include: [{ local: ".omniqa/ci/prod.yml" }], strategy: "depend" } }, "a tier's job has no script: it starts the tier's child pipeline, is green or red as it is, and hands the pipeline's source down");
-  assert.deepEqual(lab["omniqa dev"]!.rules!.map((r) => r.if), ['$CI_PIPELINE_SOURCE == "web"', '$CI_PIPELINE_SOURCE == "merge_request_event"', "$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS", "$CI_COMMIT_BRANCH"]);
+  assert.deepEqual(lab["omniqa dev"]!.rules!.map((r) => r.if), ['$CI_PIPELINE_SOURCE == "web"', '$CI_PIPELINE_SOURCE == "merge_request_event"', "$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS", "$CI_COMMIT_BRANCH =~ /^omniqa\\//", "$CI_COMMIT_BRANCH"], "a push to a branch of OmniQA's own starts no run: GitLab counts every file of a new branch as changed, and what a run pushed would be run again");
   const child = (name: string) => parseYaml(gl[`.omniqa/ci/${name}.yml`]!) as Record<string, Lab>;
-  assert.deepEqual([Object.keys(child("dev")), Object.keys(child("prod"))], [["e2e", "api"], ["e2e", "api"]]);
-  for (const name of ["dev", "prod"]) for (const [id, job] of Object.entries(child(name))) {
-    assert.deepEqual([job.rules, job.needs, job.image], [[{ if: '$CI_PIPELINE_SOURCE == "parent_pipeline"' }], undefined, "buildpack-deps:resolute-scm"], `${name} ${id}: without a rule a job is left out of the pipeline a merge request started`);
-    assert.equal(job.before_script!.some((line) => line.startsWith("git remote set-url --push")), id === "e2e", `${name} ${id}`);
+  assert.deepEqual([Object.keys(child("dev")), Object.keys(child("prod"))], [["e2e groups", "e2e", "api"], ["e2e groups", "e2e", "api"]]);
+  const CHILD = [{ if: '$CI_PIPELINE_SOURCE == "parent_pipeline"' }];
+  const pushes = (job: Lab): boolean => job.before_script!.some((line) => line.startsWith("git remote set-url --push"));
+  for (const name of ["dev", "prod"]) {
+    const { "e2e groups": list, e2e: started, api } = child(name) as { "e2e groups": Lab; e2e: Lab; api: Lab };
+    // The e2e job runs nothing: it starts the pipeline its e2e groups job wrote, a job for each group, and is green or red as they are. What the tier's job handed down (the source of the pipeline) goes on to them.
+    assert.deepEqual(started, { rules: CHILD, needs: ["e2e groups"], trigger: { include: [{ artifact: `test-results/omniqa-${name}-e2e-groups.yml`, job: "e2e groups" }], strategy: "depend", forward: { pipeline_variables: true } } }, name);
+    assert.deepEqual([list.rules, list.needs, list.image, list.script, list.artifacts, list.before_script], [CHILD, undefined, "buildpack-deps:resolute-scm", [`omniqa test ${name} e2e --groups`], { paths: [`test-results/omniqa-${name}-e2e-groups.yml`] }, [INSTALL_LINE, 'export PATH="$HOME/.omniqa/bin:$PATH"']], `${name}: the job that lists runs no test, so it installs no browser and is not set up to push`);
+    assert.deepEqual([api.rules, api.needs, api.image, api.script, pushes(api)], [CHILD, undefined, "buildpack-deps:resolute-scm", [`omniqa test ${name} api --pass-with-no-tests`], false], `${name}: without a rule a job is left out of the pipeline a merge request started`);
+    // What a group's job runs is a file of the project's own: the hidden job the pipeline of the groups gives a group each.
+    const hidden = parseYaml(gl[`.omniqa/ci/${name}-e2e.yml`]!) as Record<string, Lab>;
+    assert.deepEqual(Object.keys(hidden), [".e2e"]);
+    const group = hidden[".e2e"]!;
+    assert.deepEqual([group.rules, group.image, group.script, group.artifacts, pushes(group)], [CHILD, "buildpack-deps:resolute-scm", [`omniqa test ${name} e2e --group "$OMNIQA_GROUP" --pass-with-no-tests`], { when: "on_failure", paths: ["report", "test-results", ".omniqa/runs"] }, true], `${name}: a group's job pushes what it healed`);
   }
-  assert.deepEqual([child("dev").e2e!.script, child("dev").api!.script, child("prod").e2e!.script, child("prod").api!.script], [["omniqa test dev e2e --pass-with-no-tests"], ["omniqa test dev api --pass-with-no-tests"], ["omniqa test prod e2e --pass-with-no-tests"], ["omniqa test prod api --pass-with-no-tests"]]);
+  assert.deepEqual(Object.keys(gl).filter((rel) => rel.startsWith(".omniqa/ci/")), [".omniqa/ci/gitlab-ci.yml", ".omniqa/ci/dev.yml", ".omniqa/ci/dev-e2e.yml", ".omniqa/ci/prod.yml", ".omniqa/ci/prod-e2e.yml"]);
   // Without the API kind a tier's file holds its e2e job alone, and the files that start them are the same.
   const bare = render({ ...base, api: false });
-  assert.deepEqual([Object.keys((parseYaml(bare[".github/workflows/omniqa-prod.yml"]!) as { jobs: object }).jobs), bare[".github/workflows/omniqa.yml"]], [["e2e"], gh[".github/workflows/omniqa.yml"]]);
+  assert.deepEqual([Object.keys((parseYaml(bare[".github/workflows/omniqa-prod.yml"]!) as { jobs: object }).jobs), bare[".github/workflows/omniqa.yml"]], [["e2e-groups", "e2e"], gh[".github/workflows/omniqa.yml"]]);
 });
 
 /** The tiers CI runs for these environments, and the CI files of a host for them. */
@@ -729,13 +822,14 @@ test("ciTiers: a tier has jobs where a runner reaches one of its environments, n
   assert.deepEqual(tiersOf([]).tiers, [{ tier: "dev", kinds: ["e2e"] }]);
 
   // The words reach the jobs: the tier and the type, and the environment named around a local one.
-  assert.match(filesOn("github", local, staging, prod)[".github/workflows/omniqa-dev.yml"]!, /\n      - run: omniqa test dev e2e --env staging --pass-with-no-tests\n        env:\n/);
-  assert.match(filesOn("gitlab", local, staging, prod)[".omniqa/ci/dev.yml"]!, /\n  script:\n    - omniqa test dev e2e --env staging --pass-with-no-tests\n  artifacts:\n/);
+  assert.match(filesOn("github", local, staging, prod)[".github/workflows/omniqa-dev.yml"]!, /\n        run: omniqa test dev e2e --env staging --groups\n[^]*\n      - run: omniqa test dev e2e --group "\$OMNIQA_GROUP" --env staging --pass-with-no-tests\n        env:\n/);
+  assert.match(filesOn("gitlab", local, staging, prod)[".omniqa/ci/dev.yml"]!, /\n  script:\n    - omniqa test dev e2e --env staging --groups\n  artifacts:\n/);
+  assert.match(filesOn("gitlab", local, staging, prod)[".omniqa/ci/dev-e2e.yml"]!, /\n  script:\n    - omniqa test dev e2e --group "\$OMNIQA_GROUP" --env staging --pass-with-no-tests\n  artifacts:\n/);
   const oneTier = filesOn("github", local, prod);
   assert.deepEqual(Object.keys(oneTier).filter((rel) => rel.includes("workflows")), [".github/workflows/omniqa.yml", ".github/workflows/omniqa-prod.yml"], "no file for a tier without jobs");
   assert.match(oneTier[".github/workflows/omniqa.yml"]!, /\njobs:\n  prod:\n    uses: \.\/\.github\/workflows\/omniqa-prod\.yml\n    secrets: inherit\n$/);
-  assert.match(oneTier[".github/workflows/omniqa-prod.yml"]!, /\n      - run: omniqa test prod e2e --pass-with-no-tests\n/);
-  assert.deepEqual(Object.keys(filesOn("gitlab", local, prod)).filter((rel) => rel.startsWith(".omniqa/ci/")), [".omniqa/ci/gitlab-ci.yml", ".omniqa/ci/prod.yml"]);
+  assert.match(oneTier[".github/workflows/omniqa-prod.yml"]!, /\n      - run: omniqa test prod e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n/);
+  assert.deepEqual(Object.keys(filesOn("gitlab", local, prod)).filter((rel) => rel.startsWith(".omniqa/ci/")), [".omniqa/ci/gitlab-ci.yml", ".omniqa/ci/prod.yml", ".omniqa/ci/prod-e2e.yml"]);
 });
 
 test("init says under the main CI file which tier's tests do not run in CI and writes that tier no file; the tier that runs stays above its types", async () => {
@@ -743,16 +837,16 @@ test("init says under the main CI file which tier's tests do not run in CI and w
   await linkOmniqa(dir);
   const r = await runCli(["init", "--yes", "--url", "http://localhost:3000", "--prod-url", "https://shop.test"], dir);
   assert.equal(r.code, 0, r.stderr);
-  assert.match(flat(r.stdout), / \.github\/workflows\/omniqa\.yml the tests on every push that touches a test file.*? → in CI the dev tests do not run: staging runs on this machine, not on a CI runner; omniqa init --force writes their jobs once it is deployed \.github\/workflows\/omniqa-prod\.yml the prod tier's tests, a job per type: e2e; omniqa\.yml starts it .* 1 add under Settings → Secrets and variables → Actions: /, "the line sits under the file, before what to set up, and prints no url: one may hold credentials");
+  assert.match(flat(r.stdout), / \.github\/workflows\/omniqa\.yml the tests on every push that touches a test file.*? → in CI the dev tests do not run: staging runs on this machine, not on a CI runner; omniqa init --force writes their jobs once it is deployed \.github\/workflows\/omniqa-prod\.yml the prod tier's tests, a job per type \(e2e\) and under e2e a job per group of tests; omniqa\.yml starts it .* 1 add under Settings → Secrets and variables → Actions: /, "the line sits under the file, before what to set up, and prints no url: one may hold credentials");
   assert.ok(!existsSync(join(dir, ".github", "workflows", "omniqa-dev.yml")));
   assert.deepEqual(Object.keys((parseYaml(await readFile(join(dir, ".github", "workflows", "omniqa.yml"), "utf8")) as { jobs: object }).jobs), ["prod"]);
-  assert.match(await readFile(join(dir, ".github", "workflows", "omniqa-prod.yml"), "utf8"), /\n      - run: omniqa test prod e2e --pass-with-no-tests\n/);
+  assert.match(await readFile(join(dir, ".github", "workflows", "omniqa-prod.yml"), "utf8"), /\n      - run: omniqa test prod e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n/);
   const alone = await mkdtemp(join(tmpdir(), "omniqa-init-"));
   await linkOmniqa(alone);
   const a = await runCli(["init", "--yes", "--url", "http://127.0.0.1:9000", "--ci", "gitlab"], alone);
   assert.equal(a.code, 0, a.stderr);
   assert.match(flat(a.stdout), / \.omniqa\/ci\/gitlab-ci\.yml .*? → in CI the tests have nowhere to run yet: staging runs on this machine, not on a CI runner; the jobs run once its url in \.omniqa\/product\.yaml is a deployed one /);
-  assert.match(flat(a.stdout), / \.omniqa\/ci\/dev\.yml the dev tier's tests, a job per type: e2e; the child pipeline its job in gitlab-ci\.yml starts /);
+  assert.match(flat(a.stdout), / \.omniqa\/ci\/dev\.yml the dev tier's tests, a job per type \(e2e\) and under e2e a job per group of tests; the child pipeline its job in gitlab-ci\.yml starts \.omniqa\/ci\/dev-e2e\.yml what the job of a group of the dev tier's e2e tests runs /);
   const deployed = await mkdtemp(join(tmpdir(), "omniqa-init-"));
   await linkOmniqa(deployed);
   assert.doesNotMatch((await runCli(["init", "--yes", "--url", "https://staging.shop.test", "--prod-url", "https://shop.test"], deployed)).stdout, /in CI the/, "nothing to say when a runner reaches every tier");
@@ -767,7 +861,7 @@ test("a project in a folder of an existing repository gets its CI file at the re
   assert.equal(r.code, 0, r.stderr);
   const workflow = await readFile(join(root, ".github", "workflows", "omniqa.yml"), "utf8");
   assert.match(workflow, /\n  dev:\n    uses: \.\/\.github\/workflows\/omniqa-dev\.yml\n    secrets: inherit\n$/, "GitHub reads a called workflow from the repository's root too");
-  assert.match(await readFile(join(root, ".github", "workflows", "omniqa-dev.yml"), "utf8"), /\n  e2e:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: qa\n    steps:\n/);
+  assert.match(await readFile(join(root, ".github", "workflows", "omniqa-dev.yml"), "utf8"), /\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read       # it lists the groups and changes nothing\n    defaults:\n      run:\n        working-directory: qa\n    outputs:\n[^]*\n        group: \$\{\{ fromJSON\(needs\.e2e-groups\.outputs\.groups\) \}\}\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: qa\n    steps:\n/, "both jobs of the e2e tests run in the folder");
   assert.ok(!existsSync(join(root, "qa", ".github")) && !existsSync(join(root, "qa", ".git")), "the folder belongs to the repository");
   assert.match(flat(r.stdout), / \.\.\/\.github\/workflows\/omniqa\.yml the tests on every push that touches a test file.* 1 add under Settings → Secrets and variables → Actions: ANTHROPIC_API_KEY \(GITHUB_TOKEN comes from Actions\) /);
   assert.match(r.stdout, /\n  3\. the same names under Settings → Secrets and variables → Actions   # CI \(GITHUB_TOKEN comes from Actions\)\n  4\. omniqa test\n/);
@@ -776,7 +870,8 @@ test("a project in a folder of an existing repository gets its CI file at the re
   assert.match(workflow, /\n    paths:\n      - qa\/tests\/\*\*\/\*\.ts\n  workflow_dispatch:/, "a project in a folder watches its own test files");
   assert.match(await readFile(join(root, "qa2", ".omniqa", "ci", "gitlab-ci.yml"), "utf8"), /\n      changes:\n        - qa2\/tests\/\*\*\/\*\.ts\n/);
   assert.match(await readFile(join(root, "qa2", ".omniqa", "ci", "gitlab-ci.yml"), "utf8"), /\n  trigger:\n    include:\n      - local: qa2\/\.omniqa\/ci\/dev\.yml\n    strategy: depend\n$/, "the child pipeline's file is named from the repository root");
-  assert.match(await readFile(join(root, "qa2", ".omniqa", "ci", "dev.yml"), "utf8"), /\n  script:\n    - cd qa2\n    - omniqa test dev e2e --pass-with-no-tests\n  artifacts:\n    when: on_failure\n    paths:\n      - qa2\/report\n      - qa2\/test-results\n      - qa2\/\.omniqa\/runs\n$/, "the job runs in the folder; its artifacts are named from the repository root");
+  assert.match(await readFile(join(root, "qa2", ".omniqa", "ci", "dev-e2e.yml"), "utf8"), /\n  script:\n    - cd qa2\n    - omniqa test dev e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n  artifacts:\n    when: on_failure\n    paths:\n      - qa2\/report\n      - qa2\/test-results\n      - qa2\/\.omniqa\/runs\n$/, "a group's job runs in the folder; its artifacts are named from the repository root");
+  assert.match(await readFile(join(root, "qa2", ".omniqa", "ci", "dev.yml"), "utf8"), /\n  script:\n    - cd qa2\n    - omniqa test dev e2e --groups\n  artifacts:\n    paths:\n      - qa2\/test-results\/omniqa-dev-e2e-groups\.yml\n\ne2e:\n[^]*\n  trigger:\n    include:\n      - artifact: qa2\/test-results\/omniqa-dev-e2e-groups\.yml\n        job: e2e groups\n    strategy: depend\n    forward:\n      pipeline_variables: true\n$/, "the list is written in the folder, and the e2e job reads it from the repository root");
   assert.equal(await readFile(join(root, ".gitlab-ci.yml"), "utf8"), "# OmniQA's job is in qa2/.omniqa/ci/gitlab-ci.yml; the repository's other jobs go here.\ninclude:\n  - local: qa2/.omniqa/ci/gitlab-ci.yml\n");
 });
 
@@ -831,7 +926,7 @@ test("render writes the changelog block, the deploy workflow or job the product'
   const gl = render({ ...a, ci: "gitlab", changelog: changelogOf(["https://gitlab.com/acme/web"]) }, { root: "..", dir: "qa" });
   const job = gl[".omniqa/ci/gitlab-ci.yml"]!;
   assert.match(job, /\nomniqa dev:\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "trigger" \|\| \$CI_PIPELINE_SOURCE == "pipeline"\n      when: never\n    - if: \$OMNIQA_ENV \|\| \$OMNIQA_SHA\n      when: never\n    - if: \$CI_PIPELINE_SOURCE == "web"\n/, "a triggered pipeline, or a run by hand with the variables, runs the deploy job only: no tier's tests start");
-  assert.match(job, /\n# After a product deploy: the product's deploy pipeline starts this one \(a pipeline trigger token, a curl with no payload\);\n# the job runs the suite on the deployed environment, [^\n]*\n(#[^\n]*\n){2}# regression or still fails\. New pipeline \(Build → Pipelines\) with a variable OMNIQA_ENV \(the\n# environment, e\.g\. production; OMNIQA_SHA names a commit other than the branch head\) runs it by hand\. The\n# three setup steps \(variables, the product's hook, a first run\): omniqa doctor\. One deploy's job at a time\n# \(resource_group\): two that ran side by side each moved the last synced commit, and the one that ended last won\.\nomniqa deploy:\n  image: buildpack-deps:resolute-scm\n  resource_group: omniqa-deploy\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "trigger" \|\| \$CI_PIPELINE_SOURCE == "pipeline"\n    - if: \$CI_PIPELINE_SOURCE == "web" && \(\$OMNIQA_ENV \|\| \$OMNIQA_SHA\)\n  before_script:\n/);
+  assert.match(job, /\n# After a product deploy: the product's deploy pipeline starts this one \(a pipeline trigger token, a curl with no payload\);\n# the job runs the suite on the deployed environment, [^\n]*\n(#[^\n]*\n){2}# regression or still fails\. New pipeline \(Build → Pipelines\) with a variable OMNIQA_ENV \(the\n# environment, e\.g\. production; OMNIQA_SHA names a commit other than the branch head\) runs it by hand\. The\n# three setup steps \(variables, the product's hook, a first run\): omniqa doctor\. One deploy's job at a time\n# \(resource_group\): two that ran side by side each moved the last synced commit, and the one that ended last won\.\n# A failed job keeps its screenshots, report and transcripts as its artifacts, and the last lines its run prints are\n# the address of each page of its report in one file \(omniqa-sync-e2e-report\.html\)\.\nomniqa deploy:\n  image: buildpack-deps:resolute-scm\n  resource_group: omniqa-deploy\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "trigger" \|\| \$CI_PIPELINE_SOURCE == "pipeline"\n    - if: \$CI_PIPELINE_SOURCE == "web" && \(\$OMNIQA_ENV \|\| \$OMNIQA_SHA\)\n  before_script:\n/);
   assert.match(job, /\n  script:\n    - cd qa\n    - omniqa sync --suite --to "\$OMNIQA_SHA" --env "\$OMNIQA_ENV"\n  artifacts:\n    when: on_failure\n    paths:\n      - qa\/report\n      - qa\/test-results\n      - qa\/\.omniqa\/runs\n\n# The tests you choose on a merge request\. /);
   const jobs = parseYaml(job) as Record<string, { rules: { if: string; when?: string }[]; resource_group?: string; before_script?: string[] }>;
   assert.deepEqual(Object.keys(jobs), ["omniqa dev", "omniqa prod", "omniqa deploy", "omniqa write selected"]);
@@ -840,7 +935,7 @@ test("render writes the changelog block, the deploy workflow or job the product'
   assert.deepEqual(jobs["omniqa deploy"]!.before_script!.slice(-3), [INSTALL_LINE, 'export PATH="$HOME/.omniqa/bin:$PATH"', "omniqa install --with-deps"]);
   assert.deepEqual(jobs["omniqa deploy"]!.rules.map((r) => [r.if, r.when]), [['$CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"', undefined], ['$CI_PIPELINE_SOURCE == "web" && ($OMNIQA_ENV || $OMNIQA_SHA)', undefined]]);
   // The deploy job pushes as an e2e job does: git reads GITLAB_TOKEN from the job's environment when it asks, and no url holds it.
-  assert.deepEqual(jobs["omniqa deploy"]!.before_script!.slice(0, 2), ['git remote set-url --push origin "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"', `git config credential.helper '!f() { echo username=oauth2; echo "password=\${GITLAB_TOKEN}"; }; f'`]);
+  assert.deepEqual(jobs["omniqa deploy"]!.before_script!.slice(0, 3), GITLAB_PUSH_LINES);
   assert.doesNotMatch(job, /oauth2:\$\{GITLAB_TOKEN\}@/);
   for (const tier of ["omniqa dev", "omniqa prod"]) assert.deepEqual(jobs[tier]!.rules.slice(0, 2).map((r) => r.when), ["never", "never"], tier);
   const withPages = render({ ...a, ci: "gitlab", pages: true, changelog: changelogOf(["https://gitlab.com/acme/web"]) }, { root: "", dir: "" })[".omniqa/ci/gitlab-ci.yml"]!;
@@ -911,9 +1006,10 @@ test("omniqa init --jobs adds the job a project set up before it existed is miss
   // GitLab: the manual job is appended to the project's CI file
   const gl = await mkdtemp(join(tmpdir(), "omniqa-init-"));
   await linkOmniqa(gl);
-  assert.equal((await runCli(["init", "--yes", "--ci", "gitlab", "--repo", "https://gitlab.com/acme/web", "--url", "http://127.0.0.1:9000"], gl, env)).code, 0);
+  assert.equal((await runCli(["init", "--yes", "--ci", "gitlab", "--repo", "https://gitlab.com/acme/web", "--url", "http://127.0.0.1:9000", "--runner-tags", "team_runner"], gl, env)).code, 0);
   const ci = join(gl, ".omniqa", "ci", "gitlab-ci.yml");
   const whole = await readFile(ci, "utf8");
+  assert.match(whole, /\nomniqa write selected:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n  rules:\n/, "the job goes to the runners the project named");
   const older = whole.slice(0, whole.indexOf("\n# The tests you choose on a merge request."));
   assert.ok(older.length < whole.length && !older.includes("omniqa write selected"));
   await writeFile(ci, older);
@@ -1029,7 +1125,7 @@ test("init --yes --repo and --deploy-from set the deploy flow up without the int
   await gitIn(gl, "remote", "add", "origin", "git@gitlab.example.com:acme/qa.git");
   const g = await runCli(["init", "--yes", "--repo", "https://github.com/acme/web", "--url", "http://127.0.0.1:9000", "--prod-url", "https://shop.acme.dev"], gl, env);
   assert.equal(g.code, 0, g.stdout + g.stderr);
-  assert.match(flat(g.stdout), / \.omniqa\/ci\/gitlab-ci\.yml the tests on every push and merge request that touches a test file, and by hand with New pipeline \(Build → Pipelines\); heals and the refreshed coverage come back through GITLAB_TOKEN; after a product deploy, the suite, the healer and the knowledge through the omniqa deploy job; set up below; the tests you tick on a merge request OmniQA opened are written into it by the manual omniqa write selected job → in CI the dev tests do not run: staging runs on this machine, not on a CI runner; omniqa init --force writes their jobs once it is deployed \.gitlab-ci\.yml includes it \.omniqa\/ci\/prod\.yml the prod tier's tests, a job per type: e2e; the child pipeline its job in gitlab-ci\.yml starts /, "the CI follows the remote; no line of things to do for the secrets, and the tier without a job said, staging being local here");
+  assert.match(flat(g.stdout), / \.omniqa\/ci\/gitlab-ci\.yml the tests on every push and merge request that touches a test file, and by hand with New pipeline \(Build → Pipelines\); heals come back through GITLAB_TOKEN; after a product deploy, the suite, the healer and the knowledge through the omniqa deploy job; set up below; the tests you tick on a merge request OmniQA opened are written into it by the manual omniqa write selected job → in CI the dev tests do not run: staging runs on this machine, not on a CI runner; omniqa init --force writes their jobs once it is deployed \.gitlab-ci\.yml includes it \.omniqa\/ci\/prod\.yml the prod tier's tests, a job per type \(e2e\) and under e2e a job per group of tests; the child pipeline its job in gitlab-ci\.yml starts \.omniqa\/ci\/prod-e2e\.yml what the job of a group of the prod tier's e2e tests runs /, "the CI follows the remote; no line of things to do for the secrets, and the tier without a job said, staging being local here");
   assert.match(g.stdout, /\n    1 {2}Add the variables of this project\n       Settings → CI\/CD → Variables → Add variable \(masked\)\n\n       ANTHROPIC_API_KEY {2}the model key, the one in \.env\n\n       GITLAB_TOKEN {2}pushes the heals and opens merge requests\n         make {4}this project → Settings → Access tokens → Add new token\n/);
   assert.match(g.stdout, /\n       In acme\/web's deploy workflow, after the step that deploys:\n\n         - run: \|\n             curl -sS -X POST -F "token=\$OMNIQA_TRIGGER_TOKEN" -F ref=trunk https:\/\/gitlab\.example\.com\/api\/v4\/projects\/acme%2Fqa\/trigger\/pipeline\n           env:\n             OMNIQA_TRIGGER_TOKEN: \$\{\{ secrets\.OMNIQA_TRIGGER_TOKEN \}\}\n\n    3 {2}Try it\n       Build → Pipelines → New pipeline, with a variable OMNIQA_ENV set to production\n/, "the trigger on the project's own instance and branch, from the product's workflow");
   assert.doesNotMatch(g.stdout, /add under Settings → CI\/CD → Variables|OWNER/);

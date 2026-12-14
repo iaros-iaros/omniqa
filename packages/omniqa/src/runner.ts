@@ -5,7 +5,7 @@ import { availableParallelism } from "node:os";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { fileKind, fileTier, loadConfig, scanTestSource, SPEC_FILE, type CaseType, type OmniqaConfig, type Tier } from "@omniqa/core";
+import { fileKind, fileTier, loadConfig, scanTestSource, SPEC_FILE, UNTAGGED, type CaseType, type OmniqaConfig, type Tier } from "@omniqa/core";
 import type { ReportTest } from "./commands/generate.ts";
 import type { JsonReport } from "./commands/test.ts";
 import { defaultRetries, grepPattern, posix, projectOptions, runtimeOptions, type AndroidUse, type DeviceDescriptor, type OmniqaUse, type Viewport } from "./devices.ts";
@@ -39,6 +39,10 @@ export interface RunOptions {
   headed: boolean;
   /** --list: tests print their titles and register nothing. */
   list: boolean;
+  /** --group: only the tests of this group, a test's first tag (`untagged` where it has none). */
+  group?: string;
+  /** --groups, with `list`: a test tells the runner its group in place of printing its title. */
+  groups?: true;
   /** A test.only( is somewhere in the run: only the tests marked so run, in every file. */
   only: boolean;
   screenshot: "off" | "on" | "only-on-failure";
@@ -57,6 +61,10 @@ export interface RunFlags {
   kinds: CaseType[];
   /** The tag words (`@cart`): only the tests that carry one of them; none: every test. */
   tags: string[];
+  /** --group: only the tests whose first tag this is, so each test is in one group's run; `untagged` for the tests without a tag. */
+  group?: string;
+  /** --groups: the groups of the run's tests are listed, and nothing runs. */
+  groups?: true;
   workers?: number;
   retries?: number;
   repeatEach: number;
@@ -72,10 +80,16 @@ export interface RunFlags {
   screenshot?: RunOptions["screenshot"];
 }
 
+/** A group of a run's tests, as --groups lists it: its name (a test's first tag, or `untagged`) and how many tests are in it. */
+export interface TestGroup {
+  name: string;
+  tests: number;
+}
+
 /** How a line of a test process's stdout starts when it is a message to the runner and not something a test printed. */
 export const MESSAGE = "\x1eomniqa ";
 /** What a test process tells the runner: a test that starts, a step it notes, an attempt that ended. `test` is the test's place in its file. */
-export type Message = { type: "test"; name: string } | { type: "step"; name: string; text: string } | { type: "attempt"; test: number; record: AttemptRecord };
+export type Message = { type: "test"; name: string } | { type: "step"; name: string; text: string } | { type: "attempt"; test: number; record: AttemptRecord } | { type: "group"; name: string; test: string };
 /** The entry of a test process, beside this module: built where this runs built, the source where it runs from source. */
 const SPEC_ENTRY = fileURLToPath(new URL(`./spec${extname(import.meta.url)}`, import.meta.url));
 
@@ -105,8 +119,8 @@ export interface TestRecord {
 /** The words of `omniqa test` that name a kind of test: a file is of the kind its suffix says. */
 export const KIND_WORDS: Record<string, CaseType> = { e2e: "e2e", api: "api" };
 /** The runner's flags that take a value: the word after one is its value, whatever it reads like. */
-export const VALUED_FLAGS = new Set(["--project", "--grep", "-g", "--grep-invert", "--workers", "-j", "--retries", "--repeat-each", "--timeout", "--reporter", "--shard", "--max-failures", "--screenshot"]);
-export const SUPPORTED = "--project, --grep, --grep-invert, --workers, --retries, --repeat-each, --timeout, --reporter, --shard, --max-failures, -x, --screenshot, --headed, --debug, --list, --pass-with-no-tests";
+export const VALUED_FLAGS = new Set(["--project", "--grep", "-g", "--grep-invert", "--workers", "-j", "--retries", "--repeat-each", "--timeout", "--reporter", "--shard", "--max-failures", "--screenshot", "--group"]);
+export const SUPPORTED = "--project, --grep, --grep-invert, --workers, --retries, --repeat-each, --timeout, --reporter, --shard, --max-failures, -x, --screenshot, --headed, --debug, --list, --group, --groups, --pass-with-no-tests";
 const REFUSED: Record<string, string> = {
   "--ui": "UI mode is Playwright's; author with omniqa chat or the MCP session",
   "--last-failed": "rerun the failures with --grep",
@@ -205,6 +219,12 @@ export function parseRunFlags(args: string[]): RunFlags {
         break;
       case "--list":
         flags.list = true;
+        break;
+      case "--group":
+        flags.group = value();
+        break;
+      case "--groups":
+        flags.groups = true;
         break;
       case "--pass-with-no-tests":
         flags.passWithNoTests = true;
@@ -457,7 +477,7 @@ export function fileGroups(out: (lines: string[]) => void, name: (file: string) 
 }
 
 /** Run the suite, or the given files, on every project (or the --project ones), one process per file and as many side by side as there are workers, print each test under its file as it ends, and leave the JSON report where OMNIQA_JSON_OUTPUT_FILE says (default test-results/omniqa-run.json): the counts are the caller's to print from it. Resolves to the exit code. With `capture`, every line of output goes to that function instead of the terminal. */
-export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessEnv, capture?: (line: string) => void): Promise<number> {
+export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessEnv, capture?: (line: string) => void, out?: { groups?: TestGroup[] }): Promise<number> {
   const started = Date.now();
   // A refusal goes where the run's output goes: the terminal, or the writer's progress.
   const refuse = (message: string): number => {
@@ -506,6 +526,9 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
   let failures = 0;
   let stopped = false;
   let listed = 0;
+  // --groups: each group's tests, a test once whatever the projects it runs on; and the files that did not load, whose tests are in none.
+  const grouped = new Map<string, Set<string>>();
+  let unread = 0;
   for (const project of projects) {
     if (files.length === 0) break;
     const options: RunOptions = {
@@ -516,16 +539,18 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
       ...(flags.grep === undefined ? {} : { grep: flags.grep }),
       ...(flags.grepInvert === undefined ? {} : { grepInvert: flags.grepInvert }),
       ...(flags.tags.length === 0 ? {} : { tags: flags.tags }),
+      ...(flags.group === undefined ? {} : { group: flags.group }),
+      ...(flags.groups === true ? { groups: true as const } : {}),
       repeatEach: flags.repeatEach,
       retries: flags.retries ?? defaultRetries(env, shared.environment, project.name),
       // A first-run step is a handful of model calls at a few seconds each; Playwright's 30 s default cut flows short.
       timeout: flags.debug ? 0 : flags.timeout ?? 120_000,
       headed: flags.headed || flags.debug,
-      list: flags.list,
+      list: flags.list || flags.groups === true,
       only,
       screenshot: flags.screenshot ?? "only-on-failure",
       // omniqa test names the folder (OMNIQA_FILM): the writer's own first runs and omniqa generate film nothing.
-      ...(env.OMNIQA_FILM === undefined || flags.list ? {} : { film: env.OMNIQA_FILM }),
+      ...(env.OMNIQA_FILM === undefined || flags.list || flags.groups === true ? {} : { film: env.OMNIQA_FILM }),
     };
     // A file, not an environment string: product.yaml and instructions.md ride in the options, and Linux caps one variable at 128 KiB. One per run: another run in the same project (omniqa serve, the MCP server) has its own.
     const optionsFile = join(cwd, "test-results", `.omniqa-run-${process.pid}-${encodeURIComponent(project.name)}.json`);
@@ -546,7 +571,7 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
     const running = new Set<string>();
     let said = "";
     const status = (): void => {
-      if (!print.quiet && !flags.list) print.status([`${running.size} running`, said].filter((part) => part !== "").join(" · "));
+      if (!print.quiet && !flags.list && flags.groups !== true) print.status([`${running.size} running`, said].filter((part) => part !== "").join(" · "));
     };
     // -x / --max-failures: at the limit no file starts and the ones that run are ended; what they were doing neither failed nor ran.
     const children = new Set<ChildProcess>();
@@ -570,6 +595,8 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
           print.err(chunk);
         });
         const printed = (line: string): void => {
+          // The list of the groups is the whole output: what a file prints while it loads is none of it.
+          if (flags.groups === true) return;
           if (flags.list) {
             // The titles, as the tests print them.
             if (line.startsWith(`[${project.name}] › `)) listed++;
@@ -587,6 +614,11 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
             message = JSON.parse(line.slice(at + MESSAGE.length)) as Message;
           } catch {
             // The process died while it wrote this: its end says so.
+            return;
+          }
+          if (message.type === "group") {
+            const tests = grouped.get(message.name) ?? new Set<string>();
+            grouped.set(message.name, tests.add(`${file}\n${message.test}`));
             return;
           }
           if (message.type !== "attempt") {
@@ -618,6 +650,13 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
           // The file's own failure, which is no test's: it threw at load, or its process died mid-way. The error line is on its stderr (`Error: …`, `Error [ERR_MODULE_NOT_FOUND]: …`, `TypeError: …`).
           if (!stopped && (code !== 0 || signal !== null)) {
             const error = stderr.split("\n").find((l) => /^\w*Error(?: \[\w+\])?: /.test(l)) ?? (stderr.trim() || `the test process ${signal === null ? `exited with code ${code}` : `was ended by ${signal}`}`);
+            if (flags.groups === true) {
+              // No list that leaves a file's tests out: a job per group would run every test but these, and be green.
+              say(`${posix(relative(testDir, file))} did not load, so its tests are in no group: ${error}`);
+              unread++;
+              groups.end(file);
+              return done();
+            }
             const title = records.some((r) => r.file === file && r.project === project.name) ? "(crashed)" : "(load)";
             const attempt: AttemptRecord = { file, title, titlePath: [title], project: project.name, retry: 0, status: "failed", durationMs: Date.now() - since, error, annotations: [], attachments: [] };
             records.push({ file, title, project: project.name, attempts: [attempt] });
@@ -657,6 +696,16 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
     // -x / --max-failures: the projects after the one that hit the limit do not run.
     if (stopped) break;
   }
+  if (flags.groups === true) {
+    if (unread > 0) return 1;
+    // By name, the tests without a tag last.
+    const names = [...grouped.keys()].toSorted((a, b) => Number(a === UNTAGGED) - Number(b === UNTAGGED) || (a < b ? -1 : a > b ? 1 : 0));
+    const column = Math.max(0, ...names.map((name) => name.length)) + 3;
+    const of = names.map((name) => ({ name, tests: (grouped.get(name) as Set<string>).size }));
+    print.lines(of.map((g) => `${g.name.padEnd(column)}${g.tests} test${g.tests === 1 ? "" : "s"}`));
+    if (out !== undefined) out.groups = of;
+    return 0;
+  }
   if (flags.list) {
     // The titles came through the children's stdout; no report, so omniqa test records no run.
     print.lines([`Total: ${listed} test${listed === 1 ? "" : "s"} in ${files.length} file${files.length === 1 ? "" : "s"}`]);
@@ -671,10 +720,10 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
   // is fine: a CI job whose tier may have no test yet says so.
   const s = report.stats;
   if (s.expected + s.unexpected + s.flaky + s.skipped === 0) {
-    const narrowed = [...flags.tags, ...[flags.grep ?? []].flat().map((g) => `--grep ${g}`), ...(flags.grepInvert === undefined ? [] : [`--grep-invert ${flags.grepInvert}`]), ...(only ? ["test.only("] : [])];
+    const narrowed = [...flags.tags, ...(flags.group === undefined ? [] : [`--group ${flags.group}`]), ...[flags.grep ?? []].flat().map((g) => `--grep ${g}`), ...(flags.grepInvert === undefined ? [] : [`--grep-invert ${flags.grepInvert}`]), ...(only ? ["test.only("] : [])];
     // What was named: the kind words as they were typed, and the files.
     const named = [...Object.keys(KIND_WORDS).filter((word) => flags.kinds.includes(KIND_WORDS[word] as CaseType)), ...flags.files];
-    const fails = flags.passWithNoTests !== true && (named.length > 0 || flags.tags.length > 0 || flags.grep !== undefined || flags.grepInvert !== undefined);
+    const fails = flags.passWithNoTests !== true && (named.length > 0 || flags.tags.length > 0 || flags.group !== undefined || flags.grep !== undefined || flags.grepInvert !== undefined);
     say(`no test ran: ${files.length > 0 ? `no test of the ${files.length === 1 ? "file" : `${files.length} files`} matches ${narrowed.join(" and ") || "this run's projects"}` : named.length > 0 ? `no test file matches ${named.join(", ")}` : `there is no test file under ${posix(relative(cwd, testDir))}/ yet (omniqa write writes the planned cases)`}${fails ? " (a file or a pattern that was named and matched nothing fails the run; --pass-with-no-tests lets it pass)" : ""}`);
     if (fails) return 1;
   }

@@ -40,13 +40,14 @@ const LABEL = 6;
 /** A longer name (the list of other names) keeps its lines, what it is under it. */
 const NAME_MAX = 34;
 
-/** A secret: its name and what it is, then where it is made, what it may do and where it goes, as far as each applies. */
+/** A secret: its name and what it is, then where it is made, what it may do and where it goes, as far as each applies, and a line on where it is made instead. */
 interface Secret {
   name: string;
   what: string;
   make?: string;
   allow?: string;
   putIn?: string;
+  note?: string;
 }
 
 interface Step {
@@ -65,7 +66,7 @@ interface Host {
   place: string;
   /** A secret of step 1 after the model keys (GitLab's GITLAB_TOKEN). */
   token?: Secret;
-  /** The last line of step 1 (GitHub's workflow permission). */
+  /** The last line of step 1 (GitHub's workflow permission, GitLab's protected branches). */
   closing?: string;
   /** What the trigger token starts a run in. */
   here: string;
@@ -82,6 +83,8 @@ interface Origin {
   hook: (curl: string) => string[];
 }
 
+/** gitlab.com's Free plan has no project access tokens: where a token with the same scopes is made there. */
+const GITLAB_FREE = "on gitlab.com's Free plan: avatar → Edit profile → Access → Personal access tokens → Generate token → Legacy token, same scopes";
 const FINE_GRAINED = "github.com → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token";
 
 const CI: Record<DeploySetup["ci"], Host> = {
@@ -98,11 +101,13 @@ const CI: Record<DeploySetup["ci"], Host> = {
   gitlab: {
     title: "Add the variables of this project",
     place: "Settings → CI/CD → Variables → Add variable (masked)",
+    closing: "Then Settings → Repository → Protected branches: protect each branch the tests run on. Keep Protect variable ticked on the variables: GitLab gives them only to a protected branch's pipelines",
     token: {
       name: "GITLAB_TOKEN",
       what: "pushes the heals and opens merge requests",
       make: "this project → Settings → Access tokens → Add new token",
       allow: "role Maintainer; scopes api and write_repository",
+      note: GITLAB_FREE,
     },
     here: "this project",
     trigger: () => ({ make: "this project → Settings → CI/CD → Pipeline trigger tokens → Add new token" }),
@@ -131,9 +136,9 @@ const FROM: Record<DeployFrom, Origin> = {
 };
 
 /** How the product repository's read token is made, by the product's host. */
-const PRODUCT_TOKEN: Record<DeploySetup["product"]["host"], (repo: string) => Pick<Secret, "make" | "allow">> = {
+const PRODUCT_TOKEN: Record<DeploySetup["product"]["host"], (repo: string) => Pick<Secret, "make" | "allow" | "note">> = {
   github: (repo) => ({ make: FINE_GRAINED, allow: `Repository access: only ${repo}; Permissions: Contents: read-only` }),
-  gitlab: () => ({ make: "the product project → Settings → Access tokens → Add new token", allow: "role Reporter; scopes read_api and read_repository" }),
+  gitlab: () => ({ make: "the product project → Settings → Access tokens → Add new token", allow: "role Reporter; scopes read_api and read_repository", note: GITLAB_FREE }),
 };
 
 const pad = (n: number): string => " ".repeat(n);
@@ -148,6 +153,7 @@ function secretLines(s: Secret, w: number): string[] {
   return [
     ...head,
     ...rows.flatMap(([label, text]) => wrap(text ?? "", w - AT - 2 - LABEL - 2).map((line, i) => `${pad(AT + 2)}${i === 0 ? dim(label.padEnd(LABEL)) : pad(LABEL)}  ${line}`)),
+    ...wrap(s.note ?? "", w - AT - 2).map((line) => `${pad(AT + 2)}${dim(line)}`),
   ];
 }
 
