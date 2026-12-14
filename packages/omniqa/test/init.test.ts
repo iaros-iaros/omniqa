@@ -21,6 +21,12 @@ const KINDS_HINT = "! please answer 1, 2 or 3, several as 2 3, or with the names
 const PROVIDER_Q = "Model provider 1 Anthropic 2 OpenAI 3 OpenRouter 4 other OpenAI-compatible API";
 /** The one line of docs/install.md, as a CI file runs it. */
 const INSTALL_LINE = "curl -fsSL https://github.com/iaros-iaros/omniqa/releases/latest/download/install.sh | sh";
+/** How a GitLab job pushes with GITLAB_TOKEN: the push url names oauth2, which a runner's rewrite of its server's urls into the job token's leaves alone, and for that name git asks this helper and none set before it. */
+const GITLAB_PUSH_LINES = [
+  'git remote set-url --push origin "https://oauth2@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"',
+  `git config "credential.https://oauth2@\${CI_SERVER_HOST}.helper" ''`,
+  `git config --add "credential.https://oauth2@\${CI_SERVER_HOST}.helper" '!f() { echo "password=\${GITLAB_TOKEN}"; }; f'`,
+];
 const ROLES_Q = "Model and effort of each role Effort: none, low, medium, high, xhigh, max. Without one, the model's own default.";
 
 const EXPECTED = [
@@ -649,7 +655,7 @@ test("init --ci gitlab writes the job under .omniqa/ci and a .gitlab-ci.yml that
   assert.ok(head.includes(" A failed job keeps its screenshots, report and transcripts as its artifacts, and the last line its run prints is the address of its report's page in one file (omniqa-dev-e2e-<group>-report.html), which GitLab shows in the browser where its Pages serve job artifacts and offers as a download elsewhere. "), head);
   assert.deepEqual(Object.keys(parseYaml(group) as object), [".e2e"]);
   // The job token cannot push: the persisted heals go through GITLAB_TOKEN, which git reads from the job's environment when it pushes. The url, and with it .git/config and every message that names the remote, holds no token.
-  assert.deepEqual((parseYaml(group) as { ".e2e": { before_script: string[] } })[".e2e"].before_script, ['git remote set-url --push origin "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"', `git config credential.helper '!f() { echo username=oauth2; echo "password=\${GITLAB_TOKEN}"; }; f'`, INSTALL_LINE, 'export PATH="$HOME/.omniqa/bin:$PATH"', "omniqa install --with-deps"], "the lines of a before_script share a shell: the PATH is set for the ones after it");
+  assert.deepEqual((parseYaml(group) as { ".e2e": { before_script: string[] } })[".e2e"].before_script, [...GITLAB_PUSH_LINES, INSTALL_LINE, 'export PATH="$HOME/.omniqa/bin:$PATH"', "omniqa install --with-deps"], "the lines of a before_script share a shell: the PATH is set for the ones after it");
   assert.doesNotMatch(job + child + group, /oauth2:\$\{GITLAB_TOKEN\}@/);
   assert.match(group, /\n\.e2e:\n  image: buildpack-deps:resolute-scm\n  rules:\n    - if: \$CI_PIPELINE_SOURCE == "parent_pipeline"\n  before_script:\n/, "the pipeline of the groups is a child pipeline too");
   assert.match(group, /\n  script:\n    - omniqa test dev e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n  artifacts:\n    when: on_failure\n    paths:\n      - report\n      - test-results\n      - \.omniqa\/runs\n$/, "a repository of its own: no cd; a failed run keeps its results");
@@ -929,7 +935,7 @@ test("render writes the changelog block, the deploy workflow or job the product'
   assert.deepEqual(jobs["omniqa deploy"]!.before_script!.slice(-3), [INSTALL_LINE, 'export PATH="$HOME/.omniqa/bin:$PATH"', "omniqa install --with-deps"]);
   assert.deepEqual(jobs["omniqa deploy"]!.rules.map((r) => [r.if, r.when]), [['$CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"', undefined], ['$CI_PIPELINE_SOURCE == "web" && ($OMNIQA_ENV || $OMNIQA_SHA)', undefined]]);
   // The deploy job pushes as an e2e job does: git reads GITLAB_TOKEN from the job's environment when it asks, and no url holds it.
-  assert.deepEqual(jobs["omniqa deploy"]!.before_script!.slice(0, 2), ['git remote set-url --push origin "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"', `git config credential.helper '!f() { echo username=oauth2; echo "password=\${GITLAB_TOKEN}"; }; f'`]);
+  assert.deepEqual(jobs["omniqa deploy"]!.before_script!.slice(0, 3), GITLAB_PUSH_LINES);
   assert.doesNotMatch(job, /oauth2:\$\{GITLAB_TOKEN\}@/);
   for (const tier of ["omniqa dev", "omniqa prod"]) assert.deepEqual(jobs[tier]!.rules.slice(0, 2).map((r) => r.when), ["never", "never"], tier);
   const withPages = render({ ...a, ci: "gitlab", pages: true, changelog: changelogOf(["https://gitlab.com/acme/web"]) }, { root: "", dir: "" })[".omniqa/ci/gitlab-ci.yml"]!;

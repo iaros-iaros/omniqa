@@ -5,13 +5,17 @@ import { join } from "node:path";
 import { git, slugify, SUBMIT_TEXT, TAG, UNTAGGED, WRITE_JOB } from "@omniqa/core";
 
 /**
- * How a GitLab job pushes with GITLAB_TOKEN (its job token cannot): the push url carries no credential, and git asks a helper
- * that reads the token from the job's environment at the moment it pushes. Written into the url, the token sat in .git/config
- * on the runner and in every message that names the remote.
+ * How a GitLab job pushes with GITLAB_TOKEN (its job token cannot): the push url names a user, oauth2, and no password, and
+ * for that name git asks a helper that reads the token from the job's environment at the moment it pushes. Written into
+ * the url, the token sat in .git/config on the runner and in every message that names the remote. The name is what keeps the
+ * push the token's: a runner rewrites a url of its server that names no one into the job token's (the git config it
+ * includes, as runner 19 does), so a push url without it went out with the job token and was refused. The helpers set
+ * before this one are dropped for that name, a runner's own for the job token among them.
  */
 export const GITLAB_PUSH = [
-  '    - git remote set-url --push origin "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"',
-  "    - git config credential.helper '!f() { echo username=oauth2; echo \"password=${GITLAB_TOKEN}\"; }; f'",
+  '    - git remote set-url --push origin "https://oauth2@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"',
+  `    - git config "credential.https://oauth2@\${CI_SERVER_HOST}.helper" ''`,
+  `    - git config --add "credential.https://oauth2@\${CI_SERVER_HOST}.helper" '!f() { echo "password=\${GITLAB_TOKEN}"; }; f'`,
 ].join("\n");
 
 /** The one line of docs/install.md, the newest release's installer: OmniQA with its Bun, on a machine that has neither. */
