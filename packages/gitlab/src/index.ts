@@ -90,7 +90,7 @@ const project = (repo: string) => `/projects/${encodeURIComponent(repo)}`;
 interface MergeRow { iid: number; title?: string; web_url?: string; merged_at?: string | null; merge_commit_sha?: string | null; sha?: string; target_branch?: string }
 
 /** The GitLab git host: merge requests over the v4 API with global fetch, commits through core's git layer; the change source of the product project (compare, releases, merged merge requests, the branch head). */
-export function createGitLab(raw: unknown, env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = globalThis.fetch): GitHost & ChangeSource {
+export function createGitLab(raw: unknown, env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = globalThis.fetch, wait: (ms: number) => Promise<unknown> = (ms) => new Promise((done) => setTimeout(done, ms))): GitHost & ChangeSource {
   const call = client(options(raw, "gitHosts.gitlab", env), "git host", env, fetchImpl);
   return {
     name: "gitlab",
@@ -104,7 +104,18 @@ export function createGitLab(raw: unknown, env: NodeJS.ProcessEnv = process.env,
     },
     commit: (o) => commitAndPush({ ...o, env }),
     async openPullRequest(o) {
-      const data = await call<{ web_url: string }>("POST", `/projects/${await projectOf(o.repoDir)}/merge_requests`, { source_branch: o.branch, target_branch: o.base, title: o.title, description: o.body });
+      const path = `/projects/${await projectOf(o.repoDir)}/merge_requests`;
+      const ask = () => call<{ web_url: string }>("POST", path, { source_branch: o.branch, target_branch: o.base, title: o.title, description: o.body }).catch((e: Error) => e);
+      // GitLab answers a push before the branch is there for its API, and refuses a merge request asked in that moment
+      // ("source_branch does not exist"): asked again, with a wait before each.
+      // ponytail: five asks over seven and a half seconds; a GitLab that takes longer refuses as before, with the branch pushed.
+      let data = await ask();
+      for (const ms of [500, 1000, 2000, 4000]) {
+        if (!(data instanceof Error) || !/HTTP 400 .*source_branch.*does not exist/.test(data.message)) break;
+        await wait(ms);
+        data = await ask();
+      }
+      if (data instanceof Error) throw data;
       return { url: data.web_url, branch: o.branch, base: o.base, diff: "" };
     },
     async findPullRequest(o) {

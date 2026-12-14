@@ -41,6 +41,30 @@ test("openPullRequest posts a merge request for the project behind the origin re
   assert.deepEqual(JSON.parse(calls[0]!.body as string), { source_branch: "omniqa/heal-1", target_branch: "main", title: "t", description: "b" });
 });
 
+/** What GitLab answers a merge request asked right after the push of its branch, before the branch is there for its API. */
+const notYet = (): Response => json({ message: { source_branch: ["does not exist"] } }, 400);
+
+test("openPullRequest asks again where GitLab does not know the pushed branch yet, a few times and then no more; any other refusal is final", async () => {
+  const f = await bareRemote();
+  await f.git(f.work, "remote", "set-url", "origin", "git@gitlab.x.dev:g/s/p.git");
+  const open = (answers: (() => Response)[]) => {
+    const waits: number[] = [];
+    const { fetchImpl, calls } = stubFetch({ [`POST ${API}`]: () => (answers.shift() ?? notYet)() });
+    const host = createGitLab({ url: "https://gitlab.x.dev" }, { GITLAB_TOKEN: "t0k" }, fetchImpl, async (ms) => void waits.push(ms));
+    return { waits, calls, pr: host.openPullRequest({ repoDir: f.work, branch: "omniqa/heal-1", base: "main", title: "t", body: "b" }) };
+  };
+  const soon = open([notYet, () => json(CREATED, 201)]);
+  assert.equal((await soon.pr).url, CREATED.web_url);
+  assert.deepEqual([soon.calls.length, soon.waits], [2, [500]]);
+  // A branch that never comes: GitLab's refusal as it gave it, after five asks.
+  const never = open([]);
+  await assert.rejects(never.pr, /gitlab answered HTTP 400 for POST .*source_branch.*does not exist/);
+  assert.deepEqual([never.calls.length, never.waits], [5, [500, 1000, 2000, 4000]]);
+  const other = open([() => json({ message: { target_branch: ["does not exist"] } }, 400)]);
+  await assert.rejects(other.pr, /target_branch/);
+  assert.deepEqual([other.calls.length, other.waits], [1, []]);
+});
+
 test("findPullRequest answers the open merge request of a branch with its description; updatePullRequest replaces the description", async () => {
   const f = await bareRemote();
   await f.git(f.work, "remote", "set-url", "origin", "git@gitlab.x.dev:g/s/p.git");
