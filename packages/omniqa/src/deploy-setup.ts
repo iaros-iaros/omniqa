@@ -66,7 +66,7 @@ interface Host {
   place: string;
   /** A secret of step 1 after the model keys (GitLab's GITLAB_TOKEN). */
   token?: Secret;
-  /** The last line of step 1 (GitHub's workflow permission). */
+  /** The last line of step 1 (GitHub's workflow permission, GitLab's protected branches). */
   closing?: string;
   /** What the trigger token starts a run in. */
   here: string;
@@ -101,6 +101,7 @@ const CI: Record<DeploySetup["ci"], Host> = {
   gitlab: {
     title: "Add the variables of this project",
     place: "Settings → CI/CD → Variables → Add variable (masked)",
+    closing: "Then Settings → Repository → Protected branches: protect each branch the tests run on. Keep Protect variable ticked on the variables: GitLab gives them only to a protected branch's pipelines",
     token: {
       name: "GITLAB_TOKEN",
       what: "pushes the heals and opens merge requests",

@@ -591,7 +591,9 @@ folder's test files. Add each name of `.env.example` with the value from your `.
 variables → Actions on GitHub, or Settings → CI/CD → Variables on GitLab, there with `GITLAB_TOKEN` too: a project access token
 with the `api` and `write_repository` scopes, since the job token cannot push (gitlab.com's Free plan has no project access
 tokens: there it is a personal access token with the same scopes, made under your avatar → Edit profile → Access → Personal
-access tokens → Generate token → Legacy token, which reaches every project of the account, so give it an expiry date); init's output lists the names under To do,
+access tokens → Generate token → Legacy token, which reaches every project of the account, so give it an expiry date), and there
+protect each branch the tests run on (Settings → Repository → Protected branches), since GitLab gives a variable with Protect
+variable ticked only to a protected branch's pipelines; init's output lists the names under To do,
 below the files it wrote, and as a step of Next (in the first of the three setup steps below once it also wrote the deploy job). In CI,
 `omniqa test`, `omniqa write` and
 `omniqa sync` persist their changes by default: heals, the refreshed `tests/coverage.md` and README block, and new tests are
@@ -659,7 +661,8 @@ has a `changelog`, with the QA repository's path read off its remote:
    role and the `api` and `write_repository` scopes, since the job's own token cannot push the heals or open merge requests
    (on gitlab.com's Free plan, which has no project access tokens, a personal access token with those scopes, from an account
    that is a Maintainer of the QA project). GitLab gives a variable marked Protected only to the pipelines of protected branches
-   and tags: on any other branch the push of a heal is refused, and the run says that `GITLAB_TOKEN` is not set in the job.
+   and tags: keep Protect variable ticked on the variables and protect each branch the tests run on (Settings → Repository →
+   Protected branches). On any other branch the push of a heal is refused, and the run says that `GITLAB_TOKEN` is not set in the job.
 2. **`OMNIQA_TRIGGER_TOKEN` and one `curl`**, the only things the product side holds. The token lets the product's deploy start the
    QA repository's deploy job: for a QA repository on GitHub, a fine-grained personal access token made on github.com (Settings →
    Developer settings → Personal access tokens → Fine-grained tokens) with Repository access limited to the QA repository and

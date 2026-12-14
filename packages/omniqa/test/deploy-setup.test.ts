@@ -100,7 +100,7 @@ test("a QA project on GitLab CI: masked variables, GITLAB_TOKEN, a pipeline trig
   assert.ok(!out.includes("OWNER/REPO"));
   assert.ok(text.includes("1 Add the variables of this project Settings → CI/CD → Variables → Add variable (masked) OPENROUTER_API_KEY the model key, the one in .env GITLAB_TOKEN pushes the heals and opens merge requests make this project → Settings → Access tokens → Add new token allow role Maintainer; scopes api and write_repository on gitlab.com's Free plan: avatar → Edit profile → Access → Personal access tokens → Generate token → Legacy token, same scopes OMNIQA_FREE_EMAIL,"));
   assert.ok(!out.includes("GITHUB") && !out.includes("Workflow permissions"), "no pull-request permission line");
-  assert.ok(text.includes("copy the URL 2 Let the product's deploy start the run here"), "step 1 ends with the webhook");
+  assert.ok(text.includes("copy the URL Then Settings → Repository → Protected branches: protect each branch the tests run on. Keep Protect variable ticked on the variables: GitLab gives them only to a protected branch's pipelines 2 Let the product's deploy start the run here"), "step 1 ends with the branches to protect, as a GitHub repository's ends with its permission");
   assert.ok(text.includes("OMNIQA_TRIGGER_TOKEN lets acme/web's deploy start the run in this project make this project → Settings → CI/CD → Pipeline trigger tokens → Add new token put in acme/web → Settings → Secrets and variables → Actions"));
   assert.ok(text.includes(`PRODUCT_REPO_TOKEN only if acme/web is private: OmniQA reads it with this token ${FINE} allow Repository access: only acme/web; Permissions: Contents: read-only`), "the product's read token follows the product's host");
   const l = lines(out);
