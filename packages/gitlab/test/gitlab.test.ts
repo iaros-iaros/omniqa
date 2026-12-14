@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { json, stubFetch, text } from "../../core/test/fetch-stub.ts";
 import { bareRemote } from "../../core/test/git-fixture.ts";
-import { createGitLab, parseChangeEvent, parseMergeRequestUrl } from "../src/index.ts";
+import { createGitLab, gitlabUrl, parseChangeEvent, parseMergeRequestUrl } from "../src/index.ts";
 
 const MR = { web_url: "https://gitlab.x.dev/g/s/p/-/merge_requests/7", iid: 7, source_branch: "feat", target_branch: "main" };
 const DIFFS = [
@@ -64,6 +64,27 @@ test("errors name the request and the status, never the token; gitlab.com is the
   assert.equal(calls.length, 1);
   await assert.rejects(createGitLab({}, {}, fetchImpl).fetchPullRequest("https://gitlab.com/g/p/-/merge_requests/1"), /GITLAB_TOKEN is not set/);
   await assert.rejects(host.fetchPullRequest("https://gitlab.com/g/p"), /not a GitLab merge request url/);
+});
+
+test("a GitLab the config names no address for is the one the project is on: a GitLab job's own server, else the host of the project's git url where its name says GitLab, and gitlab.com only then", async () => {
+  const job = { GITLAB_CI: "true", CI_SERVER_URL: "https://code.example.test:8443/" };
+  assert.equal(gitlabUrl({}), "https://gitlab.com");
+  assert.equal(gitlabUrl({}, "git@gitlab.example.test:team/qa.git"), "https://gitlab.example.test");
+  assert.equal(gitlabUrl({}, "https://GitLab.example.test/team/qa.git"), "https://gitlab.example.test");
+  assert.equal(gitlabUrl({}, "git@gitlab.com:team/qa.git"), "https://gitlab.com");
+  assert.equal(gitlabUrl({}, "../web"), "https://gitlab.com", "a folder");
+  // A host whose name does not say GitLab is known inside its own job alone, and a job's server only in a GitLab job.
+  assert.equal(gitlabUrl({}, "git@code.example.test:team/qa.git"), "https://gitlab.com");
+  assert.equal(gitlabUrl({ CI_SERVER_URL: job.CI_SERVER_URL }), "https://gitlab.com");
+  assert.equal(gitlabUrl(job), "https://code.example.test:8443");
+  assert.equal(gitlabUrl(job, "https://gitlab-ci-token:its-token@code.example.test:8443/team/qa.git"), "https://code.example.test:8443", "the job's own project: its server as the job says it");
+  // A repository on another GitLab than the job's (the product's).
+  assert.equal(gitlabUrl(job, "git@gitlab.other.test:team/web.git"), "https://gitlab.other.test");
+  // The adapter asks the job's server, and before it the address the config gives.
+  const { fetchImpl, calls } = stubFetch({});
+  await createGitLab({}, { ...job, GITLAB_TOKEN: "t0k" }, fetchImpl).branchHead("team/web", "main").catch(() => undefined);
+  await createGitLab({ url: "https://gitlab.x.dev" }, { ...job, GITLAB_TOKEN: "t0k" }, fetchImpl).branchHead("team/web", "main").catch(() => undefined);
+  assert.deepEqual(calls.map((call) => call.url), ["https://code.example.test:8443/api/v4/projects/team%2Fweb/repository/branches/main", "https://gitlab.x.dev/api/v4/projects/team%2Fweb/repository/branches/main"]);
 });
 
 // ---- Change webhooks ----

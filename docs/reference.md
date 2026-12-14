@@ -57,7 +57,11 @@ omniqa test --persist                             # commit healed recordings on 
 Persistence reads `persist.protectedBranches` (default `main`, `master`) and
 `gitHosts.github` / `gitHosts.gitlab` (`url`, `tokenEnv`) from
 `omniqa.config.ts`; tokens come from the named environment variables and are
-never logged. A folder that is no repository, a repository without a commit and one without a remote (what
+never logged. A GitLab whose `url` the config does not give is the one the project is on: a GitLab job's own server,
+else the host of the `origin` remote where its name says GitLab (for the product's repository, of its `repos:` url),
+and gitlab.com only then. So a project on a GitLab of its own needs no `gitHosts` line in CI, and its token is not sent to
+gitlab.com; a GitLab on another port, or one whose name does not say GitLab outside its own jobs, is named by
+`gitHosts: { gitlab: { url: "https://code.example.com:8443" } }`. A folder that is no repository, a repository without a commit and one without a remote (what
 `omniqa init` makes, before its first push) persist nothing: one line says so, what changed stays in the work tree, and
 the run's exit is its tests'.
 

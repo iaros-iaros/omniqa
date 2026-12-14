@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { stderr, stdout } from "node:process";
 import { changedPaths, git, hasRemote, isScheduled, loadConfig, parseRemote, persist, remoteUrl, type GitHost, type OmniqaConfig, type PersistOptions, type PersistResult } from "@omniqa/core";
 import { createGitHub } from "@omniqa/github";
-import { createGitLab } from "@omniqa/gitlab";
+import { createGitLab, gitlabUrl } from "@omniqa/gitlab";
 
 export interface PersistChangesOptions {
   cwd: string;
@@ -29,13 +29,19 @@ export interface PersistChangesOptions {
   out?: (line: string) => void;
 }
 
-/** The git host behind the origin remote, else the one configured; undefined when there is neither. */
+/**
+ * The git host behind the origin remote, else the one configured; undefined when there is neither. A GitLab job's remote is
+ * on GitLab whatever its host is called, and a GitLab the config gives no address (`gitHosts.gitlab.url`) is the one the
+ * remote is on (`gitlabUrl`).
+ */
 export async function selectGitHost(config: OmniqaConfig, cwd: string, env: NodeJS.ProcessEnv): Promise<GitHost | undefined> {
-  const host = parseRemote((await remoteUrl(cwd)) ?? "")?.host ?? "";
+  const remote = (await remoteUrl(cwd)) ?? "";
+  const host = parseRemote(remote)?.host ?? "";
   const { github, gitlab } = config.gitHosts;
   if (host.includes("github") || (github !== undefined && gitlab === undefined)) return createGitHub(github ?? {}, env);
-  if (host.includes("gitlab") || gitlab !== undefined) return createGitLab(gitlab ?? {}, env);
-  return undefined;
+  if (!host.includes("gitlab") && gitlab === undefined && env.GITLAB_CI !== "true") return undefined;
+  const given = { ...(gitlab as Record<string, unknown> | undefined) };
+  return createGitLab({ ...given, url: given.url ?? gitlabUrl(env, remote) }, env);
 }
 
 /** Commit, or open a pull request for, what changed under `paths`; one line says what happened. The exit code and the result, or the error's message. */

@@ -6,7 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { type ChangelogState, type ProposalsSection, type MarkerPush, type Synced, type Waiting, budgeted, caseTier, carriedProposals, BudgetExceeded, changedPaths, changelogGitEnv, changeSetLines, createModels, currentBranch, defaultBranch, describeChangeSet, git, ingest, HOSTS_FILE, KNOWLEDGE_DIR, KNOWLEDGE_STAMP, knowledgeCommit, localChangeSet, loadConfig, loadProduct, mapImpact, mergeEndpoints, openTranscript, parseEndpoints, parseRemote, parseStaticSections, planPath, postText, pushSynced, readCrawl, readPlan, readState, readSynced, README_FILE, RECORDINGS_DIR, readmeHasBlock, recordKnowledge, recordLastSeen, recordOwedCrawl, recordRun, recordSync, redactor, updateSync, removePendingChange, renderImpact, renderProposals, remoteBranch, renderReview, repoDirsOf, repoNameOf, resolveEnvironmentUrl, RUNS_DIR, selectEnvironment, schemeCounts, secretValues, SPEC_FILE, stampKnowledge, stampMaps, STATE_FILE, syncedRef, takeBranch, tierEnvironment, transcriptName, withReview, writeCoverageFile, writePlan, type Budgeted, type ChangeEvent, type ChangeSet, type ChangeSource, type Environment, type Impact, type KnowledgeCounts, type OmniqaConfig, type Plan, type PlanCase, type Product, type ReviewVerdict, type Scheme, type SchemeState, type State, type SyncSummary, type Transcript, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, createNetMap, launchBrowser, writeNetMap, type BrowserLike, type CrawlResult } from "@omniqa/web";
 import { createGitHub } from "@omniqa/github";
-import { createGitLab } from "@omniqa/gitlab";
+import { createGitLab, gitlabUrl } from "@omniqa/gitlab";
 import { gatherHosts, staticLine } from "./commands/knowledge.ts";
 import { persistOutcome, selectGitHost } from "./commands/persist.ts";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
@@ -99,7 +99,12 @@ export function changeSource(ctx: SyncContext, host?: ChangeEvent["host"]): Chan
   // the product token belongs to the changelog host only: a webhook from the other host keeps that host's own token, and so does the changelog host while the product token is unset
   const tokenEnv = which === ctx.config.changelog?.host && ctx.env[ctx.config.changelog.tokenEnv] ? ctx.config.changelog.tokenEnv : undefined;
   const withToken = (raw: unknown): unknown => (tokenEnv === undefined ? raw : { ...(raw as Record<string, unknown>), tokenEnv });
-  return which === "gitlab" ? createGitLab(withToken(ctx.config.gitHosts.gitlab ?? {}), ctx.env) : createGitHub(withToken(ctx.config.gitHosts.github ?? {}), ctx.env);
+  if (which !== "gitlab") return createGitHub(withToken(ctx.config.gitHosts.github ?? {}), ctx.env);
+  // A GitLab the config gives no address is the one the product's repository is on, never gitlab.com for a repository elsewhere.
+  // ponytail: the first repos: url on a GitLab; a product on two of them says its url in the config.
+  const given = { ...(ctx.config.gitHosts.gitlab as Record<string, unknown> | undefined) };
+  const remote = (ctx.product.repos ?? []).find((entry) => parseRemote(entry)?.host.toLowerCase().includes("gitlab") === true);
+  return createGitLab(withToken({ ...given, url: given.url ?? gitlabUrl(ctx.env, remote) }), ctx.env);
 }
 
 const knows = async (repoDir: string, sha: string): Promise<boolean> => git(repoDir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
