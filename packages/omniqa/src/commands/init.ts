@@ -973,11 +973,18 @@ jobs:
     const cd = place.dir === "" ? "" : `    - cd ${place.dir}\n`;
     /** The runners that take a job, where the project named their tags: on every job but a tier's, which starts a pipeline and runs on none. */
     const tags = gitlabTags(a.runnerTags);
-    /** When the tests run: by hand, for a merge request or a push that touches a test file, once for a branch with an open merge request; never in a pipeline the deploy job runs in. */
+    /**
+     * When the tests run: by hand, for a merge request or a push that touches a test file, once for a branch with an open
+     * merge request; never in a pipeline the deploy job runs in, and never for a push to a branch of OmniQA's own
+     * (omniqa/…): GitLab counts every file of a new branch as changed, so the branch a run pushed what it healed to would
+     * start the tests again, on the first job's commit, while the run's other jobs are still adding theirs.
+     */
     const rules = `${a.changelog === undefined ? "" : `    - if: $CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"\n      when: never\n    - if: $OMNIQA_ENV || $OMNIQA_SHA\n      when: never\n`}    - if: $CI_PIPELINE_SOURCE == "web"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
 ${RUN_ON(dir).map((p) => `        - ${p}\n`).join("")}    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH =~ /^omniqa\\//
       when: never
     - if: $CI_COMMIT_BRANCH
       changes:
@@ -1037,7 +1044,7 @@ ${results}`;
     const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}), and under the e2e job a job for each group of its tests: the child pipeline the omniqa ${t.tier} job of gitlab-ci.yml starts. A test's group is its first tag (@auth; untagged where it carries none). The e2e groups job lists the groups and writes the pipeline of their jobs (omniqa test ${t.tier} e2e --groups); the e2e job runs nothing itself: it starts that pipeline, where each group has a job named as the group is, and it is green or red as they are. So a long suite is many short jobs, and a group that fails stops no other. What a group's job runs, and what it pushes, is in ${dir}${groupJobsFile(t.tier)}.${t.kinds.includes("api") ? ` The api job starts beside them and pushes nothing; where it fails it keeps its report as its artifacts, and the last line its run prints is the address of its report's page in one file (omniqa-${t.tier}-api-report.html).` : ""} Every variable has the name and the value it has in .env (Settings, CI/CD, Variables): ${[...secretNames, "GITLAB_TOKEN"].join(", ")}. ${INSTALL_COMMENT}`)}
 ${[e2eJobs(t), ...(t.kinds.includes("api") ? [apiJob(t)] : [])].join("\n")}`;
     return {
-      [GITLAB_CI]: `${comment(`OmniQA: the tests on every push and merge request that touches a test file (tests/**/*.ts), and by hand with New pipeline (Build → Pipelines); anything else, a README, the recordings, the config or the knowledge, runs nothing on its own. Included from .gitlab-ci.yml at the repository root. A tier's job below runs nothing itself: it starts the tier's child pipeline (${tiers.map((t) => tierCi(t.tier)).join(", ")}), whose jobs are the test types, and it is green or red as they are (strategy: depend, the word every GitLab takes; mirror came with 18.2). Its card beside the pipeline's graph opens to them.`)}
+      [GITLAB_CI]: `${comment(`OmniQA: the tests on every push and merge request that touches a test file (tests/**/*.ts), and by hand with New pipeline (Build → Pipelines); anything else, a README, the recordings, the config or the knowledge, runs nothing on its own, and neither does a push to a branch of OmniQA's own (omniqa/…), which holds what a run wrote. Included from .gitlab-ci.yml at the repository root. A tier's job below runs nothing itself: it starts the tier's child pipeline (${tiers.map((t) => tierCi(t.tier)).join(", ")}), whose jobs are the test types, and it is green or red as they are (strategy: depend, the word every GitLab takes; mirror came with 18.2). Its card beside the pipeline's graph opens to them.`)}
 ${tiers.map(trigger).join("\n")}${a.changelog === undefined ? "" : `
 # After a product deploy: the product's deploy pipeline starts this one (a pipeline trigger token, a curl with no payload);
 # the job runs the suite on the deployed environment, posts the failures to the team channel and fixes them behind the

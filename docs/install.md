@@ -579,7 +579,8 @@ lists each runner's), a job that names none waits and never starts. Each
 job installs the newest OmniQA with the line of section 2 (`releases/download/v<version>` in place of `releases/latest/download` there holds CI on one) and runs its tier's tests of its type, a group's job its group's
 (`omniqa test dev api`, `omniqa test dev e2e --group @auth`), on every push (GitHub; a pull request is checked by its branch's push, once) or merge request (GitLab) that touches a test file (`tests/**/*.ts`); anything
 else, a README, the recordings, the config or the knowledge, runs nothing on its own (so the commits and pull requests a run
-persists do not start another), and the Actions tab's Run workflow (GitLab: New pipeline under Build → Pipelines) runs the suite by hand. Widen the
+persists do not start another; on GitLab, which counts every file of a new branch as changed, a push to a branch of OmniQA's own,
+`omniqa/…`, starts nothing by a rule of the file), and the Actions tab's Run workflow (GitLab: New pipeline under Build → Pipelines) runs the suite by hand. Widen the
 paths in the file if a project wants more. A runner cannot reach an environment on your machine (`localhost`, `127.0.0.1`): a tier
 whose environments are all there gets no job and no file, and init says so under the CI file (`omniqa init --force` writes
 them once one is deployed). Where the tier's first environment is there and another is deployed, its jobs name that one
