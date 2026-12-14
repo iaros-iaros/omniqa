@@ -1,5 +1,30 @@
 # omniqa
 
+## 0.32.0
+
+### Minor Changes
+
+- d59bd39: In CI a tier's e2e tests run as a job for each group of tests, so a long suite is many short jobs and not one that runs out of time. A test's group is its first tag (`@auth`, `@paywall`; `untagged` where it carries none). `omniqa test dev e2e --groups` lists the groups and `--group @auth` runs one. The CI files `omniqa init` writes have an `e2e groups` job that lists them and an `e2e` job that runs once for each, named as the group is: a matrix on GitHub, and on GitLab a pipeline of the groups' jobs, each running what the new `.omniqa/ci/<tier>-e2e.yml` says. A failed group's page and artifact carry its name (`omniqa-dev-e2e-auth-report.html`, `omniqa-dev-e2e-auth-results`). A group's job commits what it healed with the refreshed coverage, and in CI a push the branch refuses because another job's went first is made again on top of it, the coverage written again there. Where the branch takes no push, the groups of one run share one pull request (`test: heals of the dev e2e tests`, from `omniqa/heals-dev-e2e-<run>`): the first group that healed opens it and each other adds its commit and its rows to the description. `tests/coverage.md` keeps a result it shows for a test where that is newer than the one this checkout's state knows, so the groups' jobs, which write the file one after another, do not undo each other's. A project that has its CI files keeps its one `e2e` job until `omniqa init --force` writes them again.
+- da5f3ce: A failed GitLab job has its report's page in one file, as a GitHub job has. In a GitLab job `omniqa test` and the deploy job's `omniqa sync` also write each kind's page as one file that carries its pictures (`report/omniqa-dev-e2e-report.html`), in the `report` folder the job keeps, and the last line of a failed run is the page's address among the job's artifacts (`…/-/jobs/<job>/artifacts/file/report/omniqa-dev-e2e-report.html`). Where GitLab Pages serve job artifacts the address shows the page in the browser; elsewhere GitLab offers the file as a download. The CI files a project has need no change.
+- 8a6fa48: `omniqa init` asks a project on GitLab the tags of its runners (`--runner-tags team_runner,docker` with `--yes`; none by default) and writes them as `tags:` on every job a runner takes. On a GitLab whose runners take no job without a tag, the jobs init wrote waited and never started. `omniqa init --force` asks a project that has its CI files, and writes them again.
+
+### Patch Changes
+
+- 220892f: On GitLab a push to a branch of OmniQA's own (`omniqa/…`) starts no pipeline. GitLab counts every file of a new branch as changed, so the branch a run pushed its heals to ran the tests again, and with a merge request shared by a run's groups it ran them on the first group's commit, where the others healed a second time. An existing project gets the rule with `omniqa init --force`.
+- bbb5f3f: The pull request of a run that healed says what was healed and why in a table, a row for each healed step: the test, the step by its number and its words, and the reviewer's reason, cut past 160 characters. The lines of the replay and the action as it was and as it is are no longer in the description: the changed files show them, and the commit's message keeps them. A group's name is written as code, since `@auth` as text is a mention on GitHub and GitLab and would notify whoever carries the name; the same holds for an at sign in a sync's summary.
+- eb4b554: A project on a GitLab of its own is asked on that GitLab. Its merge requests and the product's changes were asked of gitlab.com, with the project's token, unless `omniqa.config.ts` named the address (`gitHosts.gitlab.url`). Now a GitLab job asks its own server, and outside a job OmniQA asks the host of the project's remote, or of the product's `repos:` url, where its name says GitLab. The address the config gives still stands.
+- d1263e9: A GitLab job whose push is refused while `GITLAB_TOKEN` is not set in the job says so. GitLab's own refusal ("Access denied … the password was incorrect") reads as a wrong token, where a variable marked Protected only did not reach a branch that is not protected.
+- 47b5656: `omniqa init`, the head of a tier's GitLab file and the install guide say which token `GITLAB_TOKEN` is on gitlab.com's Free plan, which has no project access tokens: a personal access token with the `api` and `write_repository` scopes. The deploy setup's steps say where it is made there, under `GITLAB_TOKEN` and under a GitLab product's read token.
+- 052060e: On GitLab a merge request asked right after the push of its branch is asked again where GitLab does not know the branch yet. GitLab answers a push before the branch is there for its API, and refused the merge request of a heal or a sync in that moment ("source_branch does not exist"), with the branch pushed and the run failed.
+- 5e2a1fa: A GitLab job's push signs in with `GITLAB_TOKEN` on every runner. A runner that rewrites the urls of its server into the job token's (GitLab Runner 19 does, through the git config it includes) sent the push of a heal, a sync or the tests `omniqa write` wrote with the job token, and GitLab refused it: "You are not allowed to push code to this project". The push url of the CI files `omniqa init` writes now names its own user, which that rewrite leaves alone. A project that has its CI files gets the lines when `omniqa init --force` writes them again.
+- aa9c744: The setup steps of a GitLab project say to protect each branch the tests run on and to keep Protect variable ticked: GitLab gives a protected variable only to a protected branch's pipelines, so on any other branch a run has neither its keys nor `GITLAB_TOKEN`. `omniqa init` lists it under To do, and the deploy setup's first step ends with it.
+- @omniqa/browser@0.32.0
+  - @omniqa/core@0.32.0
+  - @omniqa/device@0.32.0
+  - @omniqa/github@0.32.0
+  - @omniqa/gitlab@0.32.0
+  - @omniqa/web@0.32.0
+
 ## 0.31.0
 
 The first public release.
