@@ -946,7 +946,7 @@ test("omniqa add api on a finished project planned without API tests: the scope 
   assert.deepEqual(Object.keys(now), Object.keys(ci));
   for (const [name, text] of Object.entries(now)) {
     if (name !== "omniqa-dev.yml") assert.equal(text, ci[name], name);
-    else assert.match(text, /\n {6}- run: omniqa test dev e2e --pass-with-no-tests\n[\s\S]*\n {2}api:\n[\s\S]*\n {6}- run: omniqa test dev api --pass-with-no-tests\n/, "the e2e job, then the api job");
+    else assert.match(text, /\n {6}- run: omniqa test dev e2e --group "\$OMNIQA_GROUP" --pass-with-no-tests\n[\s\S]*\n {2}api:\n[\s\S]*\n {6}- run: omniqa test dev api --pass-with-no-tests\n/, "the e2e job, then the api job");
   }
   assert.equal(((await readState(own)).onboarding?.answers as { api?: boolean } | undefined)?.api, true);
 

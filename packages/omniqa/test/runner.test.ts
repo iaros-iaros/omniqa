@@ -484,7 +484,8 @@ include:
   await mkdir(join(dir, "tests", "dev", "e2e"), { recursive: true });
   await writeFile(join(dir, "tests", "dev", "e2e", "a.e2e.ts"), 'import { test } from "omniqa/test";\ntest("a-1: signs in", { tag: ["@auth"] }, async () => {});\ntest("a-2: pays", { tag: ["@cart", "@auth"] }, async () => {});\ntest("a-3: fails", async () => {\n  throw new Error("no");\n});\n');
   const output = join(dir, "github-output");
-  const hub = await runCli(["test", "dev", "e2e", "--groups"], dir, { GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output });
+  // The job that lists has OmniQA without its browser: no test runs in it.
+  const hub = await runCli(["test", "dev", "e2e", "--groups"], dir, { GITHUB_ACTIONS: "true", GITHUB_OUTPUT: output, OMNIQA_BROWSERS_PATH: join(dir, "no-browser") });
   assert.deepEqual([hub.code, hub.stdout], [0, "@auth      1 test\n@cart      1 test\nuntagged   1 test\n"], hub.stderr);
   assert.equal(await readFile(output, "utf8"), 'groups=[{"name":"@auth","slug":"auth"},{"name":"@cart","slug":"cart"},{"name":"untagged","slug":"untagged"}]\n', "what the matrix of the e2e job reads");
   assert.ok(!existsSync(join(dir, "test-results", "omniqa-dev-e2e-groups.yml")), "GitLab's file is a GitLab job's");

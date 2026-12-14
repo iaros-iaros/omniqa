@@ -14,7 +14,7 @@ import { askingReader, terminalSinks } from "../progress.ts";
 import { lineReader } from "../prompt.ts";
 import { bold, dim, key, noteLines, promptLine, questionLines, table, todo, type Question } from "../ui.ts";
 import { selectCases } from "../writer.ts";
-import { CI_TIERS, GITLAB_CI, TEST_WORKFLOW, tierCi, tierWorkflow } from "../jobs.ts";
+import { CI_TIERS, GITLAB_CI, groupJobsFile, TEST_WORKFLOW, tierCi, tierWorkflow } from "../jobs.ts";
 import { ciFiles, ciTiers, COMPOSE_FILE, COMPOSE_LINE, composeText, DEVICES_HINT, devicesOf, devicesQuestion, ENVIRONMENT_NAME, HOOKS_NOTE, machineZone, mergeGitignore, placeOf, scheduleToDos, secretNamesOf, secretsOf, storedAnswers, visualDockerOf, VISUAL_MODELS, visualModelLine, VISUAL_PAGES_QUESTION, VISUAL_WHERE_HINT, VISUAL_WHERE_QUESTION, visualPagesOf, WEB_PROJECTS, type Answers, type WebDevice } from "./init.ts";
 import { approvalStage, missingModelKeys, modelKeyLines, pageByDefault, planStage, stageHeader, type StageOptions } from "./plan.ts";
 import { runEnv } from "./test.ts";
@@ -153,8 +153,10 @@ async function setProject(cwd: string, config: OmniqaConfig, device: WebDevice):
   return false;
 }
 
-/** The tier whose jobs a CI file holds; undefined for one that is no tier's (the file that starts them, the deploy's). */
-const tierOf = (rel: string): (typeof CI_TIERS)[number] | undefined => CI_TIERS.find((tier) => rel.endsWith(tierWorkflow(tier)) || rel === tierCi(tier));
+/** The tier whose jobs a CI file holds, the GitLab file of what a group's job runs among them; undefined for one that is no tier's (the file that starts them, the deploy's). */
+const tierOf = (rel: string): (typeof CI_TIERS)[number] | undefined => CI_TIERS.find((tier) => rel.endsWith(tierWorkflow(tier)) || rel === tierCi(tier) || rel === groupJobsFile(tier));
+/** The tier of a GitLab file of what a group's job runs; undefined for any other file. */
+const groupsOf = (rel: string): (typeof CI_TIERS)[number] | undefined => CI_TIERS.find((tier) => rel === groupJobsFile(tier));
 
 /**
  * The CI files the api kind changes, each as init writes it for `next`. A file that is OmniQA's own is written again:
@@ -187,6 +189,8 @@ async function ciStep(cwd: string, stored: Answers, current: Answers, next: Answ
   /** The main file as this run leaves it: it starts a tier's file where it names the file's path from the repository's root. */
   let main = mainRel === undefined ? undefined : await read(mainRel);
   const starts = (rel: string): boolean => main !== undefined && main.includes(rel.replace(/^(\.\.\/)+/, ""));
+  /** The file of what a group's job runs is its tier's file's to lead to: the tier's file, as this run leaves it (it comes first), lists the groups. One of before the groups that its owner kept does not. */
+  const led = async (tier: (typeof CI_TIERS)[number]): Promise<boolean> => ((await read(tierCi(tier))) ?? "").includes(" --groups\n");
   /** The secrets a CI file passed before this run: a file written now names only what none of them did. */
   const passed = new Set((await Promise.all(rels.map(read))).flatMap((text) => secretsOf(text ?? "")));
   const write = async (rel: string, disk: string | undefined, content: string): Promise<void> => {
@@ -194,7 +198,8 @@ async function ciStep(cwd: string, stored: Answers, current: Answers, next: Answ
     await writeFile(join(cwd, rel), content);
     if (rel === mainRel) main = content;
     const tier = tierOf(rel);
-    const what = tier !== undefined && disk === undefined ? `the ${tier} tier's jobs: ${ciTiers(next).tiers.find((t) => t.tier === tier)?.kinds.join(", ")}`
+    const what = groupsOf(rel) !== undefined && disk === undefined ? `what the job of a group of the ${tier} tier's e2e tests runs`
+      : tier !== undefined && disk === undefined ? `the ${tier} tier's jobs: ${ciTiers(next).tiers.find((t) => t.tier === tier)?.kinds.join(", ")}`
       : jobOf(content) !== "" && jobOf(content) !== jobOf(disk ?? "") ? "an api job"
       : rel === mainRel ? "a job per tier, which starts the tier's file"
       : secretsOf(content).join() !== secretsOf(disk ?? "").join() ? "the secrets its jobs read" : "as omniqa init writes it";
@@ -209,7 +214,8 @@ async function ciStep(cwd: string, stored: Answers, current: Answers, next: Answ
     if (disk === content) continue;
     // A tier's file that is not there is the main file's to decide: written where the main file starts it, and said under the main file where not.
     if (tierOf(rel) !== undefined && disk === undefined) {
-      if (starts(rel)) await write(rel, disk, content);
+      const groups = groupsOf(rel);
+      if (groups === undefined ? starts(rel) : await led(groups)) await write(rel, disk, content);
       continue;
     }
     /** The tier files the kind changes that the main file does not start: their jobs have nowhere to run until it does. */

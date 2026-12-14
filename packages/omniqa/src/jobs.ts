@@ -18,11 +18,13 @@ export const GITLAB_PUSH = [
 export const INSTALL_LINE = "curl -fsSL https://github.com/iaros-iaros/omniqa/releases/latest/download/install.sh | sh";
 /** What the head of a CI file says of that line. */
 export const INSTALL_COMMENT = "The newest OmniQA (releases/download/v<version> in place of releases/latest/download holds CI on one).";
-/** A GitHub job's steps that install OmniQA and its browser: one each, since the installer puts omniqa on the PATH of the steps after its own. */
-export const GITHUB_INSTALL = `      - run: ${INSTALL_LINE}\n      - run: omniqa install --with-deps`;
+/** A GitHub job's steps that install OmniQA and its browser: one each, since the installer puts omniqa on the PATH of the steps after its own. A job that runs no test (the one that lists a tier's groups) takes OmniQA alone. */
+export const GITHUB_INSTALL_OMNIQA = `      - run: ${INSTALL_LINE}`;
+export const GITHUB_INSTALL = `${GITHUB_INSTALL_OMNIQA}\n      - run: omniqa install --with-deps`;
 /** The image of a GitLab job, Ubuntu 26.04 with curl and git (the system of OmniQA's own image and of GitHub's runners), and the same install in its before_script, whose lines share a shell. */
 export const GITLAB_IMAGE = "buildpack-deps:resolute-scm";
-export const GITLAB_INSTALL = `    - ${INSTALL_LINE}\n    - export PATH="$HOME/.omniqa/bin:$PATH"\n    - omniqa install --with-deps`;
+export const GITLAB_INSTALL_OMNIQA = `    - ${INSTALL_LINE}\n    - export PATH="$HOME/.omniqa/bin:$PATH"`;
+export const GITLAB_INSTALL = `${GITLAB_INSTALL_OMNIQA}\n    - omniqa install --with-deps`;
 /** A runner's tag as init takes one: a word a line of a CI file holds as it is. */
 // ponytail: letters, digits, - _ and . only; a tag with another character, or one read from a variable, is written into the CI files by hand.
 export const RUNNER_TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
