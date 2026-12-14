@@ -64,6 +64,12 @@ export const groupSlug = (group: string): string => (group === UNTAGGED ? UNTAGG
  * of the pipeline's file: one that starts with a dot is no job there, and `pages` or `include` mean something else.
  */
 export const groupJobName = (group: string): string => (group === UNTAGGED || /^@[\w-][\w.-]*$/.test(group) ? group : `group ${groupSlug(group)}`);
+/** The page of the CI job a run is in, where its log, its summary and its artifacts are; undefined outside CI. */
+export function jobUrl(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.GITHUB_ACTIONS === "true" && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID) return `${env.GITHUB_SERVER_URL || "https://github.com"}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
+  return env.CI_JOB_URL || undefined;
+}
+
 /**
  * The pull request the groups' jobs of one CI run share for what they healed, where the branch under test takes no push
  * (core's `persist`, `shared`): its branch carries the tier and the run's number, which every job of the run has (the

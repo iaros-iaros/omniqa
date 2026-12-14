@@ -17,7 +17,8 @@ import { removeReport, REPORT_DIR } from "./report.ts";
 import { caseProject } from "./devices.ts";
 import { createFixer } from "./fixer.ts";
 import { createKnowledgeCreator, rebuildXref, xrefLine } from "./knowledge.ts";
-import { hasWriteJob } from "./jobs.ts";
+import { md, oneLine, stepOf } from "./heals.ts";
+import { hasWriteJob, jobUrl } from "./jobs.ts";
 import { MAX_PROPOSALS, proposeCases } from "./planner.ts";
 import { runCase, type Selected } from "./writer.ts";
 
@@ -756,25 +757,6 @@ export interface SyncOutcome {
 
 const count = (cases: CaseResult[], outcome: Outcome) => cases.filter((c) => c.outcome === outcome).length;
 
-const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, " ").trim();
-/** What a page, a model or a title said, as Markdown shows it: on one line, and a tag in it stays text. */
-const md = (text: string): string => oneLine(text).replace(/</g, "&lt;");
-
-/** `step 2 ("click Checkout") on desktop` in a heal line or an error: the step's number, its words and what the line says after them. */
-function stepOf(line: string): { n: string; words: string; says: string } | undefined {
-  const m = /step (\d+) \(("(?:[^"\\]|\\.)*")\)(?: on (?:(?! after |[:(]).)+)?(?: after [^(:]+)?[:\s]*(.*)$/.exec(oneLine(line));
-  if (m === null) return undefined;
-  let words: string;
-  try {
-    words = JSON.parse(m[2] as string) as string;
-  } catch {
-    return undefined;
-  }
-  const says = m[3] as string;
-  return { n: m[1] as string, words, says: /^\(test rot: (.*)\)$/.exec(says)?.[1] ?? says };
-}
-
-/** The tests that need someone, worst first, each kind under its word. */
 const ATTENTION: { outcomes: Outcome[]; word: string; head: string }[] = [
   { outcomes: ["regression"], word: "Regression", head: "❌ Regression: the product is broken" },
   { outcomes: ["needs-human", "unsure"], word: "Needs a human", head: "⚠️ Needs a human: neither a defect nor an intended change for certain" },
@@ -883,12 +865,6 @@ export function testsLine(o: SyncOutcome): string {
 }
 
 const MAX_NOTIFY_LINES = 10;
-
-/** The page of the CI job a sync runs in, where its log, its summary and its artifacts are; undefined outside CI. */
-export function jobUrl(env: NodeJS.ProcessEnv): string | undefined {
-  if (env.GITHUB_ACTIONS === "true" && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID) return `${env.GITHUB_SERVER_URL || "https://github.com"}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
-  return env.CI_JOB_URL || undefined;
-}
 
 /**
  * The one message a channel gets when a sync has ended, however it ended (Slack's markup): the result, each test that needs

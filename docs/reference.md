@@ -991,8 +991,15 @@ Where the branch under test takes no push (a protected branch, the prod tier, a 
 run share one pull request, and not one each, whose coverage files would not merge. Its branch is
 `omniqa/heals-<tier>-e2e-<run>`, the run being the pipeline's number on GitLab and the run's on GitHub Actions, and its
 title `test: heals of the <tier> e2e tests`. The first job that healed opens it; each other puts its commit on that branch
-the same way, on top of the ones there, and adds its lines to the description: its commit's title in bold, then its
-commit's body. A run of one group outside CI opens a pull request of its own, as a run of every group does.
+the same way, on top of the ones there, and adds its rows to the table of the description. A run of one group outside CI
+opens a pull request of its own, as a run of every group does.
+
+The description of a pull request that carries heals says what was healed and why, and no more: a headline, what merging
+does, and a table with a row for each healed step, which names the test (on the first of its rows), the step by its number
+and its words in the test, and the reviewer's reason, cut at a word past 160 characters. Where the run was one group's the
+table names the group, in CI as a link to its job, and a step names its device where the heals are on more than one. The
+action as it was and as it is, and the lines of the replay, are in the request's changed files and in the commit's message,
+which keeps the run's own lines.
 
 #### The devices of a test
 
@@ -1193,7 +1200,7 @@ summary names it and the run exits 1. With replay off, CI retries a failed test 
 Every step the model explores or heals on a production-tier environment is noted in one more line,
 `omniqa: explored on production (production): step 2 "click the Pricing link"`: the run's summary counts them
 (`Explored  7 steps on production, a production-tier environment`), and the lines are kept with the run summary (`omniqa status`
-lists them under the run) and in the body of the commit or pull request the run's `--persist`, the writer or the sync makes.
+lists them under the run) and in the message of the commit the run's `--persist`, the writer or the sync makes.
 
 A refused step fails the test with the environment and the switch named, the same way a denied page does:
 `blocked at step 1 ("enter the email"): fill "Email" would change environment "production", which is read-only (mutations: false in product.yaml)`

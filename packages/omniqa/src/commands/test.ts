@@ -7,7 +7,8 @@ import { accountsOwed, addedLine } from "../accounts.ts";
 import { failedSpecs, type ReportTest, type Suite } from "./generate.ts";
 import { persistOutcome } from "./persist.ts";
 import { hasKnowledge, indexProject } from "./reindex.ts";
-import { groupSlug, groupsPipeline, groupsPipelineFile, runRequest } from "../jobs.ts";
+import { healRequest, stepOf, type HealedTest } from "../heals.ts";
+import { groupSlug, groupsPipeline, groupsPipelineFile, jobUrl, runRequest } from "../jobs.ts";
 import { drawer, jobFolder, pageAddresses, readFilms, removeReport, REPORT_DIR, REPORT_ENTRY, writeReport } from "../report.ts";
 import { parseRunFlags, runSuite, SUPPORTED as SUPPORTED_FLAGS, VALUED_FLAGS, type TestGroup } from "../runner.ts";
 import { bad, bold, dim, good, key as pathPaint, section, todo, width, wrap } from "../ui.ts";
@@ -66,6 +67,34 @@ export function testModelCalls(t: ReportTest): number {
     const total = annotations.find((a) => a.type === "omniqa-calls");
     return n + (total !== undefined ? Number(total.description) : annotations.reduce((m, a) => m + Number(CALLS.exec(a.description ?? "")?.[1] ?? 0), 0));
   }, 0);
+}
+
+/**
+ * The tests of a report that healed, for a person: each with its healed steps (a check verified again among them) by
+ * number, the step's words in the test and the reviewer's reason. A step healed in two attempts on a device is the last
+ * attempt's.
+ */
+export function healedTests(report: Suite): HealedTest[] {
+  const out: HealedTest[] = [];
+  const visit = (suite: Suite) => {
+    for (const spec of suite.specs ?? []) {
+      const steps = new Map<string, HealedTest["steps"][number]>();
+      for (const t of spec.tests ?? []) {
+        for (const a of attempts(t).flat()) {
+          const line = (a.description ?? "").split("\n")[0] as string;
+          const at = /^omniqa: (healed|re-verified) /.test(line) ? stepOf(line) : undefined;
+          if (at === undefined) continue;
+          // A check verified again says its evidence as it was and as it is, then the reason and what it cost.
+          const why = /^evidence "(?:[^"\\]|\\.)*" -> "(?:[^"\\]|\\.)*" \((.*); [^;]*\)$/.exec(at.says)?.[1] ?? at.says;
+          steps.set(`${t.projectName ?? ""} ${at.n}`, { n: at.n, words: at.words, why, ...(t.projectName === undefined ? {} : { project: t.projectName }) });
+        }
+      }
+      if (steps.size > 0) out.push({ title: spec.title, steps: [...steps.values()] });
+    }
+    for (const child of suite.suites ?? []) visit(child);
+  };
+  visit(report);
+  return out;
 }
 
 /** The run summary state.json keeps: counts from stats, files and projects from the specs, each failure's first error line, the fixture's heal lines, the steps it explored on production, the model calls per test and in all (every attempt), the flaky tests and what a --max-calls limit left unrun. */
@@ -348,9 +377,11 @@ const written = (path: string): boolean => path.endsWith(`/${COVERAGE_FILE}`) ||
  * coverage as it knows it: one whose push the branch refuses because another's went first has its commit made again on that one, the
  * coverage written again there (`rewrite`), where it keeps the results the other job wrote into it (`shown`, core's coverage).
  * Where the branch takes no push, the groups' jobs of one CI run share a pull request (`runRequest`): the first to heal
- * opens it, and each other adds its commit and its lines.
+ * opens it, and each other adds its commit and its rows.
+ * A request's description says what was healed and why, a row a step (`healRequest`, from the run's report); the commit's
+ * message keeps the run's own lines.
  */
-async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: boolean, run?: RunSummary, group?: string): Promise<{ code: number; line?: string }> {
+async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: boolean, run?: RunSummary, group?: string, reportFile?: string): Promise<{ code: number; line?: string }> {
   let testDir: string;
   try {
     testDir = (await loadConfig(cwd)).testDir;
@@ -362,6 +393,11 @@ async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: bool
   const healed = heals.split("\n").filter((l) => /^omniqa: (healed|re-verified) /.test(l)).length;
   const failed = run !== undefined && run.failed > 0 ? ` (${plural(run.failed, "failed test")})` : "";
   const shared = group === undefined ? undefined : runRequest(env, await environmentTier(cwd, env));
+  const healedIn = reportFile === undefined ? [] : await readFile(reportFile, "utf8").then((text) => healedTests(JSON.parse(text) as JsonReport), () => []);
+  const job = jobUrl(env);
+  // ponytail: the tab's name by the CI the run is in; a run on a person's machine says GitLab's. The git host's own word if that reads wrong.
+  const request = healedIn.length === 0 ? undefined : healRequest(healedIn, { ...(group === undefined ? {} : { group }), ...(job === undefined ? {} : { job }), tab: env.GITHUB_ACTIONS === "true" ? "Files changed" : "Changes" });
+  const says = runBody(run, heals);
   const r = await persistOutcome({
     cwd,
     paths: [testDir, README_FILE, SCHEME_IMAGE, SCHEME_PAGE],
@@ -369,10 +405,12 @@ async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: bool
     rewrite: { is: written, again: async () => void (await writeCoverageFile(cwd)) },
     needs: (p) => p.includes("__recordings__/"),
     title: (files) => `${healed > 0 ? `test: heal ${healed} step${healed === 1 ? "" : "s"}` : `test: record ${recordings(files)} recording${recordings(files) === 1 ? "" : "s"}`}${group === undefined ? "" : ` of ${group}`}${failed}`,
-    body: runBody(run, heals),
+    body: says,
+    ...(request === undefined ? {} : { prBody: request.body }),
     scheduled,
     env,
-    ...(shared === undefined ? {} : { shared }),
+    // A group that only recorded adds what its run says, under its name as code.
+    ...(shared === undefined ? {} : { shared: { ...shared, body: request?.add ?? ((earlier: string) => `${earlier}\n\n\`${group}\`: ${says}`) } }),
   });
   const line = r.result === undefined ? r.error : r.result.kind === "commit" ? `committed ${r.result.sha.slice(0, 7)} on ${r.result.branch}` : r.result.kind === "pull-request" ? `${r.result.added === true ? `added ${r.result.sha.slice(0, 7)} to` : "opened"} ${r.result.url} from ${r.result.branch} into ${r.result.base}` : "nothing to commit";
   return { code: r.code, ...(line === undefined ? {} : { line }) };
@@ -574,7 +612,7 @@ async function runKinds(cwd: string, flags: TestFlags, env: NodeJS.ProcessEnv): 
   // tests/coverage.md and the README block carry the last results and the tests on disk: a run, and a test edited by hand that CI runs, keep them current.
   await writeCoverageFile(cwd).catch((err: Error) => process.stderr.write(`omniqa test: coverage: ${err.message.split("\n")[0]}\n`));
   const code = summary?.exitCode ?? ran;
-  const persisted = persistOn ? await persistHeals(cwd, env, flags.scheduled || (await environmentTier(cwd, env)) === "prod", summary, group) : undefined;
+  const persisted = persistOn ? await persistHeals(cwd, env, flags.scheduled || (await environmentTier(cwd, env)) === "prod", summary, group, reportFile) : undefined;
   // The job summary GitHub Actions shows on the run's page: the outcome without opening the log.
   if (summary !== undefined && env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, runReport(summary, persisted?.line, report !== undefined && "page" in report ? report : undefined)).catch((err: Error) => process.stderr.write(`omniqa test: job summary: ${err.message.split("\n")[0]}\n`));
   return code !== 0 ? code : persisted?.code ?? 0;

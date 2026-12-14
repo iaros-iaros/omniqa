@@ -603,7 +603,7 @@ nothing, so that job reads the repository. The groups' jobs push side by side, e
 push because another job's went first, the commit is made again on top of that one, and a recording file two groups changed
 keeps the tests of both. On a protected branch, or a production-tier environment, the groups that healed share one pull
 request for the run (a GitLab pipeline, a run of GitHub Actions): the first opens it, `test: heals of the dev e2e tests`
-from `omniqa/heals-dev-e2e-<run>`, and each other adds its commit and its lines to the description. GitHub lets a workflow open pull requests only once Settings → Actions →
+from `omniqa/heals-dev-e2e-<run>`, and each other adds its commit and its rows to the description, a table of what was healed and why. GitHub lets a workflow open pull requests only once Settings → Actions →
 General → Workflow permissions allows GitHub Actions to create and approve pull requests; until then the run fails after the
 tests with the branch pushed and the compare page to open it by hand. A run of `omniqa test` commits only when it healed or
 recorded a step: a new or edited test pushed comes back with its recording, and a run that changed no recording, a failed

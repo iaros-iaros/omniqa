@@ -294,7 +294,9 @@ test("in CI, where the branch takes no push, the groups' jobs of one run put wha
     assert.equal(first.code, 0, first.stdout + first.stderr);
     assert.match(first.stdout + first.stderr, /omniqa persist: opened http:\/\/x\/o\/shop\/pull\/1 from omniqa\/heals-dev-e2e-77 into feature\n/);
     assert.deepEqual(github.opened.map((pr) => [pr.title, pr.head, pr.base]), [["test: heals of the dev e2e tests", "omniqa/heals-dev-e2e-77", "feature"]]);
-    assert.match(github.opened[0]!.body, /^\*\*test: heal 1 step of untagged\*\*\n\nomniqa test: 1 passed[^\n]*\n\nomniqa: healed step 1 /);
+    // The request says what was healed and why, a row a step; the commit keeps the run's own lines.
+    assert.match(github.opened[0]!.body, /^## Healed: the product works, the tests were updated\n\nEach test below passed again[^\n]*\*\*Files changed\*\* shows each step as it was and as it is\.\n\n\| Group \| Test \| Healed step \| Why \|\n\|---\|---\|---\|---\|\n\| `untagged` \| buyer can check out \| \*\*\d\*\* · [^|\n]+ \| [^|\n]+ \|\n$/);
+    assert.match(await gitIn(bare, "log", "-1", "--format=%b", "omniqa/heals-dev-e2e-77"), /^omniqa test: 1 passed[^\n]*\n\nomniqa: healed step \d /);
     const opened = await gitIn(bare, "rev-parse", "omniqa/heals-dev-e2e-77");
     assert.deepEqual([await gitIn(bare, "log", "-1", "--format=%s", opened), await gitIn(bare, "rev-parse", `${opened}^`), await gitIn(bare, "rev-parse", "feature")], ["test: heal 1 step of untagged", head, under], "the job's own commit, on the commit the run started on; the branch under test is untouched");
     // Another job of the same run heals too: its commit goes on top of the first one's, and the request has both jobs' lines.
@@ -306,7 +308,8 @@ test("in CI, where the branch takes no push, the groups' jobs of one run put wha
     assert.equal(await gitIn(bare, "rev-parse", `${added}^`), opened);
     assert.match(await gitIn(bare, "show", `${added}:tests/__recordings__/shop.json`), /Add to tub/);
     assert.equal(github.opened.length, 1);
-    assert.equal(github.opened[0]!.body.split("**test: heal 1 step of untagged**").length - 1, 2, "a job's lines under its commit's title, one after the other");
+    const table = github.opened[0]!.body.split("\n").filter((line) => line.startsWith("|"));
+    assert.deepEqual([table.length, table.slice(2).every((line) => line.startsWith("| `untagged` | buyer can check out | **")), github.opened[0]!.body.endsWith(`${table.at(-1)}\n`)], [4, true, true], "the next job's row under the first one's, in the one table");
   } finally {
     // The tests below find the project, the shop and its recording as the tests above left them.
     await github.close();
