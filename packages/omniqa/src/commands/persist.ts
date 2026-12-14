@@ -93,8 +93,12 @@ export async function persistOutcome(o: PersistChangesOptions): Promise<{ code: 
     else out("omniqa persist: nothing to commit");
     return { code: 0, result };
   } catch (e) {
-    err(`omniqa persist: ${(e as Error).message}`);
-    return { code: 1, error: (e as Error).message };
+    // A GitLab job's push signs in with GITLAB_TOKEN (the CI files' helper answers it). Without it GitLab says "Access
+    // denied", which reads as a wrong token where the token is right and only did not reach the job.
+    const unset = o.env.GITLAB_CI === "true" && !o.env.GITLAB_TOKEN && (e as Error).message.startsWith("git push failed");
+    const error = `${(e as Error).message}${unset ? "; GITLAB_TOKEN is not set in this job (Settings → CI/CD → Variables): a variable marked Protected reaches only the pipelines of protected branches and tags" : ""}`;
+    err(`omniqa persist: ${error}`);
+    return { code: 1, error };
   }
 }
 

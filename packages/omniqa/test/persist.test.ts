@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { persistOutcome, selectGitHost } from "../src/commands/persist.ts";
 import { changeSource } from "../src/sync.ts";
-import { gitIn } from "./helpers.ts";
+import { gitIn, gitProject } from "./helpers.ts";
 
 test("persistence skips a folder that is no repository, a repository with no commit yet (what omniqa init makes) and one without a remote, each with one line and exit 0", async () => {
   const run = async (cwd: string) => {
@@ -28,6 +28,29 @@ test("persistence skips a folder that is no repository, a repository with no com
   await gitIn(unborn, "commit", "-q", "-m", "init");
   assert.deepEqual(await run(unborn), { code: 0, lines: ["omniqa persist: no remote yet (git remote add origin <url>, then git push); nothing persisted: what changed is in the work tree"] });
   assert.deepEqual([await gitIn(unborn, "log", "-1", "--format=%s"), await gitIn(unborn, "status", "--porcelain")], ["init", "?? plan.md"]);
+});
+
+test("a GitLab job whose push is refused while GITLAB_TOKEN is not set says so: a protected variable reaches only protected branches, and GitLab's own refusal reads as a wrong token", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-persist-"));
+  await writeFile(join(dir, "omniqa.config.ts"), 'export default { models: { default: { provider: "anthropic", model: "m" } } };\n');
+  await writeFile(join(dir, "plan.md"), "# plan\n");
+  await gitProject(dir);
+  // Nowhere to push to: git's refusal stands in for the server's "Access denied".
+  await gitIn(dir, "remote", "set-url", "--push", "origin", join(dir, "nowhere.git"));
+  let n = 0;
+  const refused = async (env: NodeJS.ProcessEnv): Promise<string> => {
+    await writeFile(join(dir, "plan.md"), `# plan ${n++}\n`);
+    const lines: string[] = [];
+    const r = await persistOutcome({ cwd: dir, paths: ["plan.md"], title: () => "test: plan", body: "", scheduled: false, env, out: (l) => lines.push(l) });
+    assert.deepEqual([r.code, lines], [1, [`omniqa persist: ${r.error}`]]);
+    return r.error!;
+  };
+  const hint = "; GITLAB_TOKEN is not set in this job (Settings → CI/CD → Variables): a variable marked Protected reaches only the pipelines of protected branches and tags";
+  const inJob = await refused({ GITLAB_CI: "true" });
+  assert.match(inJob, /^git push failed: /);
+  assert.ok(inJob.endsWith(hint), inJob);
+  assert.ok(!(await refused({ GITLAB_CI: "true", GITLAB_TOKEN: "t0k" })).includes("GITLAB_TOKEN"), "a job that has the token: the refusal as it came");
+  assert.ok(!(await refused({})).includes("GITLAB_TOKEN"), "no GitLab job");
 });
 
 test("a GitLab the config gives no address is the one the project is on, never gitlab.com for a project elsewhere, where its token would be sent: the tests' repository by its remote, the product's by its repos: url, a GitLab job by its own server", async (t) => {

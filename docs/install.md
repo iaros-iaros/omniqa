@@ -658,7 +658,8 @@ has a `changelog`, with the QA repository's path read off its remote:
    come back as pull requests; on GitLab the variable `GITLAB_TOKEN` is a project access token of the QA project with the Maintainer
    role and the `api` and `write_repository` scopes, since the job's own token cannot push the heals or open merge requests
    (on gitlab.com's Free plan, which has no project access tokens, a personal access token with those scopes, from an account
-   that is a Maintainer of the QA project).
+   that is a Maintainer of the QA project). GitLab gives a variable marked Protected only to the pipelines of protected branches
+   and tags: on any other branch the push of a heal is refused, and the run says that `GITLAB_TOKEN` is not set in the job.
 2. **`OMNIQA_TRIGGER_TOKEN` and one `curl`**, the only things the product side holds. The token lets the product's deploy start the
    QA repository's deploy job: for a QA repository on GitHub, a fine-grained personal access token made on github.com (Settings →
    Developer settings → Personal access tokens → Fine-grained tokens) with Repository access limited to the QA repository and
