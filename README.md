@@ -156,8 +156,9 @@ omniqa chat                                 # ask the QA agent anything about it
 
   Fixes from a production run always arrive as a merge request, never as a direct commit.
 - **CI**: `omniqa init` writes GitHub Actions workflows or GitLab jobs that run the tests when a push (on GitLab, a merge
-  request) touches a test file, or by hand: a job per tier, which starts a job per test type (`dev / e2e`, `dev / api`,
-  `prod / e2e`), so no type waits for another or stops with it. A failed job says why, as annotations and a job summary on GitHub, keeps its screenshots, report and
+  request) touches a test file, or by hand: a job per tier, which starts a job per test type, and for the e2e tests a job
+  per group of tests, a test's first tag (`dev / @auth`, `dev / @cart`, `dev / api`), so a long suite is many short jobs and
+  none stops with another. A failed job says why, as annotations and a job summary on GitHub, keeps its screenshots, report and
   transcripts as an artifact, and has its report's page as one file with its pictures in it. Optionally it publishes the scheme page on GitHub Pages or GitLab Pages. See
   [install guide §5.4](docs/install.md#54-ci).
 - **Keeping current**: the product's deploy pipeline starts the deploy job `omniqa init` writes, one `curl` and no server; `omniqa sync --poll`
