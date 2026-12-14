@@ -7,7 +7,7 @@ import { accountsOwed, addedLine } from "../accounts.ts";
 import { failedSpecs, type ReportTest, type Suite } from "./generate.ts";
 import { persistOutcome } from "./persist.ts";
 import { hasKnowledge, indexProject } from "./reindex.ts";
-import { groupSlug, groupsPipeline, groupsPipelineFile } from "../jobs.ts";
+import { groupSlug, groupsPipeline, groupsPipelineFile, runRequest } from "../jobs.ts";
 import { drawer, jobFolder, pageAddresses, readFilms, removeReport, REPORT_DIR, REPORT_ENTRY, writeReport } from "../report.ts";
 import { parseRunFlags, runSuite, SUPPORTED as SUPPORTED_FLAGS, VALUED_FLAGS, type TestGroup } from "../runner.ts";
 import { bad, bold, dim, good, key as pathPaint, section, todo, width, wrap } from "../ui.ts";
@@ -347,6 +347,8 @@ const written = (path: string): boolean => path.endsWith(`/${COVERAGE_FILE}`) ||
  * A run of one group (`group`) names the group in its title. In CI each group has a job and the jobs push side by side, each with the
  * coverage as it knows it: one whose push the branch refuses because another's went first has its commit made again on that one, the
  * coverage written again there (`rewrite`), where it keeps the results the other job wrote into it (`shown`, core's coverage).
+ * Where the branch takes no push, the groups' jobs of one CI run share a pull request (`runRequest`): the first to heal
+ * opens it, and each other adds its commit and its lines.
  */
 async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: boolean, run?: RunSummary, group?: string): Promise<{ code: number; line?: string }> {
   let testDir: string;
@@ -359,6 +361,7 @@ async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: bool
   const heals = (await readFile(join(cwd, HEAL_LOG), "utf8").catch(() => "")).trim();
   const healed = heals.split("\n").filter((l) => /^omniqa: (healed|re-verified) /.test(l)).length;
   const failed = run !== undefined && run.failed > 0 ? ` (${plural(run.failed, "failed test")})` : "";
+  const shared = group === undefined ? undefined : runRequest(env, await environmentTier(cwd, env));
   const r = await persistOutcome({
     cwd,
     paths: [testDir, README_FILE, SCHEME_IMAGE, SCHEME_PAGE],
@@ -369,8 +372,9 @@ async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: bool
     body: runBody(run, heals),
     scheduled,
     env,
+    ...(shared === undefined ? {} : { shared }),
   });
-  const line = r.result === undefined ? r.error : r.result.kind === "commit" ? `committed ${r.result.sha.slice(0, 7)} on ${r.result.branch}` : r.result.kind === "pull-request" ? `opened ${r.result.url} from ${r.result.branch} into ${r.result.base}` : "nothing to commit";
+  const line = r.result === undefined ? r.error : r.result.kind === "commit" ? `committed ${r.result.sha.slice(0, 7)} on ${r.result.branch}` : r.result.kind === "pull-request" ? `${r.result.added === true ? `added ${r.result.sha.slice(0, 7)} to` : "opened"} ${r.result.url} from ${r.result.branch} into ${r.result.base}` : "nothing to commit";
   return { code: r.code, ...(line === undefined ? {} : { line }) };
 }
 

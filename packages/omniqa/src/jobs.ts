@@ -65,6 +65,16 @@ export const groupSlug = (group: string): string => (group === UNTAGGED ? UNTAGG
  */
 export const groupJobName = (group: string): string => (group === UNTAGGED || /^@[\w-][\w.-]*$/.test(group) ? group : `group ${groupSlug(group)}`);
 /**
+ * The pull request the groups' jobs of one CI run share for what they healed, where the branch under test takes no push
+ * (core's `persist`, `shared`): its branch carries the tier and the run's number, which every job of the run has (the
+ * pipeline's on GitLab, the run's on GitHub Actions, where the tiers of a run share theirs). Undefined outside both.
+ */
+export function runRequest(env: NodeJS.ProcessEnv, tier: string): { branch: string; title: string } | undefined {
+  const run = env.GITLAB_CI === "true" ? env.CI_PIPELINE_ID : env.GITHUB_ACTIONS === "true" ? env.GITHUB_RUN_ID : undefined;
+  return run ? { branch: `omniqa/heals-${tier}-e2e-${run}`, title: `test: heals of the ${tier} e2e tests` } : undefined;
+}
+
+/**
  * The pipeline a GitLab tier's e2e job starts: a job for each group, each the hidden job of the project's own file with its
  * group in a variable. `dir` leads from the repository's top to the project (`qa/`, or nothing). A name is written as JSON,
  * which YAML reads as it is, and a $ twice: GitLab reads one in a variable's value as another variable.

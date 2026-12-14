@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { CaseType } from "@omniqa/core";
 import { attemptLines, buildReport, discoverFiles, fileGroups, parseRunFlags, stepText, type AttemptRecord } from "../src/runner.ts";
-import { groupJobName, groupSlug, groupsPipeline } from "../src/jobs.ts";
+import { groupJobName, groupSlug, groupsPipeline, runRequest } from "../src/jobs.ts";
 import { flat, linkOmniqa, runCli } from "./helpers.ts";
 
 test("parseRunFlags reads the runner's flags, refuses Playwright-only ones and names the rest", () => {
@@ -448,6 +448,13 @@ test("--group runs the tests of one group, which is a test's first tag (a descri
   assert.equal(broken.code, 1, "a file whose tests cannot be read is in no group: the list fails, and no job is started from it");
   assert.match(broken.stderr, /^omniqa test: broken\.e2e\.ts did not load, so its tests are in no group: Error: load failure$/m);
   assert.equal(broken.stdout, "", "no list that leaves a file's tests out");
+});
+
+test("the pull request the groups' jobs of one CI run share is named by the tier and the run: a GitLab pipeline's number, a GitHub Actions run's; outside CI there is none", () => {
+  assert.deepEqual(runRequest({ GITLAB_CI: "true", CI_PIPELINE_ID: "5974" }, "dev"), { branch: "omniqa/heals-dev-e2e-5974", title: "test: heals of the dev e2e tests" });
+  assert.deepEqual(runRequest({ GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "77" }, "prod"), { branch: "omniqa/heals-prod-e2e-77", title: "test: heals of the prod e2e tests" });
+  assert.equal(runRequest({ CI: "true" }, "dev"), undefined);
+  assert.equal(runRequest({ CI_PIPELINE_ID: "5974", GITHUB_RUN_ID: "77" }, "dev"), undefined, "a number without its host");
 });
 
 test("in CI --groups hands the list to the host, which starts a job for each group: a line of JSON for a GitHub matrix, the pipeline of the groups' jobs for a GitLab trigger; a run without a test has one group, since neither starts jobs from an empty list; a group's failed run names its page in one file by the group", async () => {

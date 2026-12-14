@@ -987,6 +987,13 @@ the files this commit changed. A recording file both changed keeps the tests of 
 (`tests/coverage.md`, the README block, its picture, the scheme page) is written again from the branch's files, where the
 coverage keeps the results the other job wrote into it; any other file both changed stops the run with git's error.
 
+Where the branch under test takes no push (a protected branch, the prod tier, a scheduled run), the groups' jobs of one
+run share one pull request, and not one each, whose coverage files would not merge. Its branch is
+`omniqa/heals-<tier>-e2e-<run>`, the run being the pipeline's number on GitLab and the run's on GitHub Actions, and its
+title `test: heals of the <tier> e2e tests`. The first job that healed opens it; each other puts its commit on that branch
+the same way, on top of the ones there, and adds its lines to the description: its commit's title in bold, then its
+commit's body. A run of one group outside CI opens a pull request of its own, as a run of every group does.
+
 #### The devices of a test
 
 A device is a project of `omniqa.config.ts`, by its name: `desktop`, `mobile` (the phone: the iPhone 17, emulated on the

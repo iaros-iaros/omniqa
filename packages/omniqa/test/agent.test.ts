@@ -7,7 +7,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readState } from "@omniqa/core";
-import { flat, gitIn, gitProject, linkOmniqa, pkgDir, runCli, runNotes, shopSite, withMarkers } from "./helpers.ts";
+import { fakeGitHub, flat, gitIn, gitProject, linkOmniqa, pkgDir, runCli, runNotes, shopSite, withMarkers } from "./helpers.ts";
 
 const SHOP = `<!doctype html><title>Shop</title>
 <main>
@@ -273,6 +273,46 @@ test("a group's run (omniqa test --group) commits what it healed with the refres
     assert.match(both, /last: passed 2999-01-01/, "on the file the branch had: a result there that is newer than this run's stays");
   } finally {
     // The tests below find the shop and its recording as the tests above left them.
+    html = SHOP.replace("Add to cart", "Add to crate");
+    await writeFile(join(dir, "tests", "__recordings__", "shop.json"), kept);
+  }
+});
+
+test("in CI, where the branch takes no push, the groups' jobs of one run put what they healed into one pull request: the first job opens it under the run's name, the next adds its commit and its lines to it", async () => {
+  const [head, kept, config] = [await gitIn(dir, "rev-parse", "HEAD"), await recording(), await readFile(join(dir, "omniqa.config.ts"), "utf8")];
+  const bare = await gitIn(dir, "remote", "get-url", "origin");
+  const under = await gitIn(bare, "rev-parse", "feature");
+  const github = await fakeGitHub(dir);
+  // A job of a GitHub Actions run, on a schedule: a pull request whatever the branch.
+  const job = () => runCli(["test", "--reporter=list", "--env", "staging", "--scheduled", "--group", "untagged"], dir, { CI: "true", GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "77", FAKE_TOKEN: "t" });
+  try {
+    await writeFile(join(dir, "omniqa.config.ts"), config.replace(/\/\/ gitHosts: [^\n]*/, `gitHosts: { github: { url: ${JSON.stringify(github.url)}, tokenEnv: "FAKE_TOKEN" } },`));
+    await gitIn(dir, "remote", "set-url", "origin", "https://github.com/o/shop.git");
+    await gitIn(dir, "remote", "set-url", "--push", "origin", bare);
+    html = SHOP.replace("Add to cart", "Add to sack");
+    const first = await job();
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    assert.match(first.stdout + first.stderr, /omniqa persist: opened http:\/\/x\/o\/shop\/pull\/1 from omniqa\/heals-dev-e2e-77 into feature\n/);
+    assert.deepEqual(github.opened.map((pr) => [pr.title, pr.head, pr.base]), [["test: heals of the dev e2e tests", "omniqa/heals-dev-e2e-77", "feature"]]);
+    assert.match(github.opened[0]!.body, /^\*\*test: heal 1 step of untagged\*\*\n\nomniqa test: 1 passed[^\n]*\n\nomniqa: healed step 1 /);
+    const opened = await gitIn(bare, "rev-parse", "omniqa/heals-dev-e2e-77");
+    assert.deepEqual([await gitIn(bare, "log", "-1", "--format=%s", opened), await gitIn(bare, "rev-parse", `${opened}^`), await gitIn(bare, "rev-parse", "feature")], ["test: heal 1 step of untagged", head, under], "the job's own commit, on the commit the run started on; the branch under test is untouched");
+    // Another job of the same run heals too: its commit goes on top of the first one's, and the request has both jobs' lines.
+    html = SHOP.replace("Add to cart", "Add to tub");
+    const next = await job();
+    assert.equal(next.code, 0, next.stdout + next.stderr);
+    const added = await gitIn(bare, "rev-parse", "omniqa/heals-dev-e2e-77");
+    assert.match(next.stdout + next.stderr, new RegExp(`omniqa persist: added ${added.slice(0, 7)} to http://x/o/shop/pull/1 \\(from omniqa/heals-dev-e2e-77 into feature\\)\\n`));
+    assert.equal(await gitIn(bare, "rev-parse", `${added}^`), opened);
+    assert.match(await gitIn(bare, "show", `${added}:tests/__recordings__/shop.json`), /Add to tub/);
+    assert.equal(github.opened.length, 1);
+    assert.equal(github.opened[0]!.body.split("**test: heal 1 step of untagged**").length - 1, 2, "a job's lines under its commit's title, one after the other");
+  } finally {
+    // The tests below find the project, the shop and its recording as the tests above left them.
+    await github.close();
+    await gitIn(dir, "remote", "set-url", "origin", bare);
+    await gitIn(dir, "config", "--unset", "remote.origin.pushurl").catch(() => undefined);
+    await writeFile(join(dir, "omniqa.config.ts"), config);
     html = SHOP.replace("Add to cart", "Add to crate");
     await writeFile(join(dir, "tests", "__recordings__", "shop.json"), kept);
   }

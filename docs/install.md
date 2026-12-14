@@ -598,8 +598,9 @@ committed on the branch under test, or opened as a pull request on a protected b
 (a `gitHosts` token, `GITHUB_TOKEN` on GitHub Actions). Of the test jobs only a group's job of the e2e tests can push: an API run records
 nothing, so that job reads the repository. The groups' jobs push side by side, each what it healed: where the branch refuses a
 push because another job's went first, the commit is made again on top of that one, and a recording file two groups changed
-keeps the tests of both. On a protected branch, or a production-tier environment, each group that healed opens a pull
-request of its own. GitHub lets a workflow open pull requests only once Settings → Actions →
+keeps the tests of both. On a protected branch, or a production-tier environment, the groups that healed share one pull
+request for the run (a GitLab pipeline, a run of GitHub Actions): the first opens it, `test: heals of the dev e2e tests`
+from `omniqa/heals-dev-e2e-<run>`, and each other adds its commit and its lines to the description. GitHub lets a workflow open pull requests only once Settings → Actions →
 General → Workflow permissions allows GitHub Actions to create and approve pull requests; until then the run fails after the
 tests with the branch pushed and the compare page to open it by hand. A run of `omniqa test` commits only when it healed or
 recorded a step: a new or edited test pushed comes back with its recording, and a run that changed no recording, a failed

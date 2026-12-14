@@ -23,6 +23,8 @@ export interface PersistChangesOptions {
   prPrefix?: string;
   /** One pull request for the branch under test that every run adds to until it is merged (core's `persist`). */
   collect?: { branch: string; title?: string; body?: (earlier: string) => string };
+  /** One pull request for the jobs of one CI run that each push what they changed (core's `persist`). */
+  shared?: PersistOptions["shared"];
   /** The kept files the run wrote from the others (by their path in the repository), and what writes them again where the commit is made again on a branch that moved (core's `commitAndPush`). */
   rewrite?: PersistOptions["rewrite"];
   /** Where the lines go (default: stdout, errors on stderr). */
@@ -83,6 +85,7 @@ export async function persistOutcome(o: PersistChangesOptions): Promise<{ code: 
       env: o.env,
       ...(o.prPrefix === undefined ? {} : { prPrefix: o.prPrefix }),
       ...(o.collect === undefined ? {} : { collect: o.collect }),
+      ...(o.shared === undefined ? {} : { shared: o.shared }),
       ...(o.rewrite === undefined ? {} : { rewrite: o.rewrite }),
     });
     if (result.kind === "commit") out(`omniqa persist: committed ${result.sha.slice(0, 7)} on ${result.branch}`);
