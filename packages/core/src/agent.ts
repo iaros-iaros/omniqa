@@ -1,0 +1,956 @@
+import type { Memory, MemoryKind } from "./memory.ts";
+import type { ModelRequest, Models } from "./model.ts";
+import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config.ts";
+import type { Hit, Search } from "./search.ts";
+import type { JsonSchema } from "./schema.ts";
+import { productForModels } from "./product.ts";
+import { describeAction, describeTarget, fingerprintHolds, gapped, normalizeText, sameTarget, stepKey, VERBS, type Action, type Reaction, type RecordingStore, type Target, type Verb } from "./recording.ts";
+
+/** One row of the numbered element table the executor sees. */
+export interface SnapshotElement {
+  ref: string;
+  role: string;
+  name: string;
+  value?: string;
+  checked?: boolean;
+  options?: string[];
+  /** Links only: the absolute url the element points at. */
+  href?: string;
+  /** Device rows: false when the control is disabled; web rows leave it unset. */
+  enabled?: boolean;
+}
+
+export interface Snapshot {
+  url: string;
+  title: string;
+  text: string;
+  elements: SnapshotElement[];
+  canScrollDown: boolean;
+  canScrollUp: boolean;
+}
+
+/** What the executor model answers. `ref` and `value` are empty strings when unused so every provider can require all keys. */
+export interface Decision {
+  verb: Verb | "done" | "blocked" | "search";
+  ref: string;
+  value: string;
+  /** Where the model sees its element: the centre, in the screenshot's pixels as it answers; -1 when the verb takes no element. The agent divides x and y by the screenshot's scale before `perform`, so an engine receives page units. */
+  x: number;
+  y: number;
+  reason: string;
+}
+
+export const DECISION_SCHEMA: JsonSchema = {
+  type: "object",
+  properties: {
+    verb: { type: "string", enum: [...VERBS, "done", "blocked", "search"] },
+    ref: { type: "string", description: "A ref from the element table, or an empty string" },
+    value: { type: "string", description: "Text to fill, option label, key, url, scroll direction, file path or search keywords; empty when unused" },
+    x: { type: "integer", description: "The centre of the element in the screenshot: pixels from its left edge; -1 when the action takes no element" },
+    y: { type: "integer", description: "The centre of the element in the screenshot: pixels from its top edge; -1 when the action takes no element" },
+    reason: { type: "string", description: "One short sentence" },
+  },
+  required: ["verb", "ref", "value", "x", "y", "reason"],
+  additionalProperties: false,
+};
+
+export interface Verdict {
+  verdict: "test-rot" | "behavior-changed" | "unsure";
+  reasoning: string;
+}
+
+export const VERDICT_SCHEMA: JsonSchema = {
+  type: "object",
+  properties: { verdict: { type: "string", enum: ["test-rot", "behavior-changed", "unsure"] }, reasoning: { type: "string" } },
+  required: ["verdict", "reasoning"],
+  additionalProperties: false,
+};
+
+export interface Verification {
+  holds: boolean;
+  evidence: string;
+  reasoning: string;
+}
+
+export const VERIFICATION_SCHEMA: JsonSchema = {
+  type: "object",
+  properties: {
+    holds: { type: "boolean" },
+    evidence: { type: "string", description: "An exact quote of visible page text that proves the claim; empty when it does not hold" },
+    reasoning: { type: "string" },
+  },
+  required: ["holds", "evidence", "reasoning"],
+  additionalProperties: false,
+};
+
+/** What the `chat` model role answers to `ask()`. */
+export interface Answer {
+  answer: string;
+  /** The "file › heading" labels of the hits the answer rests on. */
+  sources: string[];
+}
+
+export const ANSWER_SCHEMA: JsonSchema = {
+  type: "object",
+  properties: {
+    answer: { type: "string", description: "A short paragraph or numbered steps; say what the hits do not cover" },
+    sources: { type: "array", items: { type: "string" }, description: "The file › heading labels of the hits used" },
+  },
+  required: ["answer", "sources"],
+  additionalProperties: false,
+};
+
+/** Thrown by an engine's replay when no recorded candidate resolves to a matching element. */
+export class ReplayMiss extends Error {}
+
+/** Thrown by an engine's `perform` when a click at the model's point would not land on the element: nothing ran, and the message is the one line the executor reads next. */
+export class PointRefused extends Error {}
+
+/** `point (812, 440) is not on e3 "Add to cart": <why>`. The point is the model's own, in the screenshot's pixels (page units times the screenshot's scale); `why` says what is there, never where the element is. */
+export function refusePoint(point: { x: number; y: number }, element: SnapshotElement, why: string): PointRefused {
+  return new PointRefused(`point (${Math.round(point.x)}, ${Math.round(point.y)}) is not on ${element.ref} ${JSON.stringify(element.name)}: ${why}`);
+}
+
+/** What the executor and the verifier see of the screen. */
+export interface Screenshot {
+  /** A base64 PNG. */
+  png: string;
+  /** Image pixels per page unit: CSS pixels on the web, the snapshot viewport's units on a native app. */
+  scale: number;
+}
+
+/**
+ * The most base64 a screenshot may carry, measured on the string: Anthropic's vision docs allow an image 10 MB of base64 on the Claude
+ * API but 5 MB on Amazon Bedrock, which OpenRouter can route anthropic/* models to. A screenshot over it is asked for again with a
+ * shorter long edge.
+ */
+export const MAX_SCREENSHOT_BYTES = 5_000_000;
+
+/** The size of a base64 PNG, read off its IHDR chunk (bytes 16 to 23) without decoding the image. */
+export function pngSize(png: string): { width: number; height: number } {
+  const head = Buffer.from(png.slice(0, 32), "base64");
+  if (head.length < 24 || head.toString("latin1", 1, 4) !== "PNG" || head.toString("latin1", 12, 16) !== "IHDR") throw new Error("the screenshot is not a PNG");
+  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+}
+
+/** A frame's picture: its bytes in base64, what they are, and its pixels per page unit. */
+export interface Picture {
+  data: string;
+  type: "image/jpeg" | "image/png";
+  scale: number;
+}
+
+/**
+ * What an engine is about to do, handed over right before it does it, and an attempt it refuses: the frame a failure
+ * report shows for the action. The picture is the screen at that moment; the point is where the action lands, in the
+ * picture's pixels.
+ */
+export interface Act {
+  verb: Verb;
+  /** Text to fill, option label, key, url, scroll direction or upload path, as the action has it. */
+  value?: string;
+  /** The element's name, where the action has an element and the element a name. */
+  name?: string;
+  point?: { x: number; y: number };
+  /** Why the engine refused the attempt: nothing ran. */
+  refused?: string;
+  /** Absent when the screen could not be read (a page that crashed or is on its way elsewhere): the action is filmed without a picture. */
+  picture?: Picture;
+}
+
+/** An engine's option to film what it does: a frame before each action and for each attempt it refuses. The engine waits for `frame`. */
+export interface Film {
+  frame(act: Act): void | Promise<void>;
+}
+
+/** What a browser or a native engine must provide. */
+export interface Engine {
+  snapshot(): Promise<Snapshot>;
+  /** The screen as the user sees it, scaled down so that its long edge is at most `maxEdge` pixels. The agent asks again with a shorter edge while the image's base64 is over MAX_SCREENSHOT_BYTES, so each call sizes the image, and its scale, to the edge it is given. */
+  screenshot(maxEdge: number): Promise<Screenshot>;
+  /** Execute a decision against the element it names and return the action to record, with locator candidates. Its x and y arrive in page units (the agent has divided the model's point by the screenshot's scale); a point that does not land on the element throws PointRefused before anything runs, the point given back at the last screenshot's scale, so perform must follow the screenshot the decision was planned on. */
+  perform(decision: Decision, snapshot: Snapshot): Promise<Action>;
+  /** Re-execute a recorded action. Throws ReplayMiss when it cannot find the element. */
+  replay(action: Action): Promise<void>;
+  /**
+   * What a press of Enter on the element `ref` names (the focused one when it is empty) would send its form by: the words of
+   * the form's submit button and the form's address; none when the element is in no form. The deny list reads a form sent by
+   * Enter as it reads a click on its button. An engine without it (a native app has no form) is not asked.
+   */
+  submits?(ref: string, snapshot: Snapshot): Promise<string[]>;
+}
+
+export interface AgentOptions {
+  engine: Engine;
+  models: Models;
+  store: RecordingStore;
+  /** Test title; the top-level key in the recording. */
+  title: string;
+  /** Environment name, for messages. */
+  environment: string;
+  /** The environment's tier: on production, every step the model explored or healed is reported once more (`omniqa: explored on production (<env>): step N "<intent>"`) so a run's summary, status and pull request show it. */
+  tier?: "prod" | "dev";
+  /** First runs and heals allowed. From product.yaml, or --allow-explore. */
+  explore: boolean;
+  /** false: every do() plans through the executor and every assert() verifies through the verifier on every run, the recordings staying the reference (a step without one is still recorded); needs explore. Default true: replay the recordings. From product.yaml `replay`, or --replay / --no-replay. */
+  replay?: boolean;
+  /** Re-plan on a miss even when explore is off (--heal). */
+  heal?: boolean;
+  /** Max model-planned actions per do(). Default 25. */
+  stepBudget?: number;
+  /** How long a replayed assert waits for its recorded evidence to appear, in ms. Default 5 s. */
+  missTimeout?: number;
+  /** How long the screenshot a model is shown is taken again for until two in a row are the same picture, in ms. Default 1.5 s on the web; a native app's is taken once. */
+  settleTimeout?: number;
+  report?: (message: string) => void;
+  /** The knowledge index. Without it the executor has no search verb and ask() fails. */
+  search?: Search;
+  /** Where heals, flaky runs and answered questions are written down. */
+  memory?: Memory;
+  /** The raw text of .omniqa/product.yaml, appended to every system prompt. */
+  product?: string;
+  /** .omniqa/instructions.md (comments stripped), appended to every system prompt after the product. */
+  instructions?: string;
+  /** The environment's deny list: urls and visible texts the executor must never act on (product.yaml `deny`). */
+  deny?: string[];
+  /** product.yaml `mutations`: false makes the environment read-only (navigate, scroll, wait, search and link clicks only). Default true. */
+  mutations?: boolean;
+  /** The project (omniqa.config.ts) this agent runs on, named in reports and errors. */
+  project?: string;
+  /** Set on device projects: the executor and the verifier are told the screen is a native app, not a web page. */
+  platform?: DevicePlatform;
+  /** A device project on a browser app: its name (Safari, Chrome); the executor is told what a web page looks like in the native tree. */
+  browser?: string;
+  /** Verbs the engine cannot perform, with the reason (a device engine's capabilities()); named in the prompt so the executor does not try them. */
+  unsupported?: Partial<Record<Verb, string>>;
+  /** Applied to the evidence an assert records, to every line reported and to the message of the error a failed step throws: account values and secrets become [redacted], which a replay reads as a gap. */
+  redact?: (text: string) => string;
+  /** The long edge, in pixels, of the screenshots the executor and the verifier see: the executor model's `maxImageEdge`. Default DEFAULT_MAX_IMAGE_EDGE. */
+  maxImageEdge?: number;
+}
+
+export interface Agent {
+  do(intent: string): Promise<void>;
+  assert(claim: string): Promise<void>;
+  /** Answer a ticket-style question from the knowledge index. The hits and the answer appear in the trace. */
+  ask(question: string): Promise<string>;
+}
+
+export const DEFAULT_STEP_BUDGET = 25;
+
+/** Appended to a click an overlay intercepted, in the executor's prompt and in the step's failure: the fix is a seed, not a step. */
+export const OVERLAY_HINT = " (an overlay is in the way: a cookie banner or a modal the product hides behind a cookie or a localStorage item is seeded through cookies: or localStorage: of the environment in product.yaml)";
+
+export const EXECUTOR_SYSTEM = `You operate a web page through a test runner to complete one step of an end-to-end test.
+You see a screenshot of the page as it is on screen, a numbered table of its interactive elements and its visible text. Reply with exactly one JSON action.
+Verbs: click (ref) | fill (ref, value = text to type, replacing the field) | select (ref, value = option label) | check (ref; value "off" to uncheck) | press (value = key such as Enter; ref optional) | upload (ref, value = file path) | navigate (value = url) | scroll (value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page) | wait (the page is still loading) | done (the step is fully completed) | blocked (reason = why it cannot be completed on this page).
+Points: the table has no positions; the screenshot shows where things are. An action on an element (click, fill, select, check, upload, and press with a ref) also answers x and y, the centre of that element as you see it in the screenshot, in the screenshot's pixels from its top-left corner: it runs only when a click there lands on that element. Every other action answers x = -1 and y = -1. An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point.
+Rules: use refs from the table only. One action per reply. Take the most direct route. Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there. Say done as soon as the step's intent is satisfied, not before. Say blocked instead of guessing when nothing on the page serves the intent. Do not repeat an action from the taken list unless the page changed. When the control a step names changed nothing on the page, do not reach the step's goal another way (another control, a scroll to where it would have led, a navigate to its address): answer blocked.`;
+
+/** Added to the executor's verb list when a knowledge index is available. */
+export const SEARCH_VERB = `search (value = keywords): look up the product knowledge base (repo maps, crawled pages, memories of earlier runs); the hits appear in your next prompt. Use it when the page does not show how to reach the intent. Do not search twice for the same words.`;
+
+export const REVIEWER_SYSTEM = `You review a self-healing end-to-end test. A recorded step no longer fits the current page: either its replay stopped because an element changed and the executor re-planned the step, or the executor, planning the step afresh on this run, acted differently from the recording. Decide:
+"test-rot": the product still offers the same behavior; only labels, structure or locators changed, and the new actions achieve the step's intent. The new recording replaces the old one.
+"behavior-changed": the intended behavior is gone or works differently; the test must fail so a human looks at the product.
+"unsure": the evidence does not settle it; the test fails and asks for a human.
+Each action names its element by every locator that finds it (its role and name, its text, its css path from the page's body), and a line under the re-planned actions says whether a recorded locator still finds an element the re-plan acted on.
+An element the re-plan acted on is the recorded one only where the evidence shows it: a recorded locator that still finds it, or knowledge that says so. A control that only resembles the recorded one, under other words in another place of the page, is another control: where the control the step names is gone and the re-plan reached the step's goal through another, the product lost a control, which is "behavior-changed" however alike the two are. Say what the evidence shows, and never that an element was renamed, moved or removed unless it shows that.
+Be conservative: a step that no longer completes, or completes something different, is not test rot. Answer as JSON with the verdict and a two-sentence reasoning.`;
+
+export const VERIFIER_SYSTEM = `You verify a claim about the current web page for an end-to-end test. You see a screenshot of the page as it is on screen, the page's url and title, its interactive elements and its visible text; the url and title count as visible evidence, so a claim about the page's address or about which page is shown is proven by them. The element table counts as visible evidence too: a textbox's value, a checkbox's state, a link's target and an element's label are what the page shows, not hidden metadata. The screenshot decides for quotes of the page's text: one whose words the screenshot does not show (behind a dialog, covered, cut off) does not prove a claim, while the url, the title and the table's own attributes (a field's value, a checkbox's state, a link's target, a label) still count.
+Answer as JSON: holds (true only when the page proves the claim), evidence (an exact quote of the visible text, a table row, the url or the title that proves it; empty when it does not hold) and reasoning.
+A claim about something being absent cannot be proven from text alone: answer holds=false unless the page explicitly confirms it.`;
+
+export const ASK_SYSTEM = `You answer a question about a product for a QA engineer, from the knowledge hits provided (repository maps, crawled page inventories, memories of earlier test runs) and the product description.
+Answer concretely: name routes, pages, elements, files and accounts the hits mention. Say plainly what the hits do not cover instead of guessing.
+Answer as JSON: answer (a short paragraph or numbered steps) and sources (the file › heading labels of the hits you used).`;
+
+/** A chunk too long to show whole is reduced to the lines that mention a query word (prefix match, so "widget" finds "widgets"), else cut. */
+function excerpt(body: string, bodyChars: number, query: string): string {
+  if (body.length <= bodyChars) return body;
+  const words = (query.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter((w) => w.length >= 2);
+  const lines = body.split("\n");
+  const matching = words.length === 0 ? [] : lines.filter((l) => words.some((w) => l.toLowerCase().includes(w)));
+  if (matching.length === 0) return `${body.slice(0, bodyChars)}…`;
+  const kept: string[] = [];
+  let size = 0;
+  for (const line of matching) {
+    if (size + line.length > bodyChars && kept.length > 0) break;
+    kept.push(line);
+    size += line.length + 1;
+  }
+  const rest = lines.length - kept.length;
+  return [...kept, ...(rest > 0 ? [`… ${rest} more lines without the query words`] : [])].join("\n");
+}
+
+/** One block per hit: `### file › heading` then the chunk, excerpted around `query` when longer than `bodyChars`. */
+export function renderHits(hits: Hit[], bodyChars = 1500, query = ""): string[] {
+  if (hits.length === 0) return ["no hits"];
+  return hits.flatMap((h) => [`### ${h.file} › ${h.heading}`, excerpt(h.body, bodyChars, query)]);
+}
+
+/** What a read-only environment (product.yaml `mutations: false`) still allows; `click` only on a link. */
+export const READ_ONLY_VERBS: ReadonlySet<Decision["verb"]> = new Set<Decision["verb"]>(["navigate", "scroll", "wait", "search", "done", "blocked", "click"]);
+
+/** Appended to the executor's system prompt on a read-only environment. */
+export const READ_ONLY_SYSTEM = `This environment is read-only: you may navigate, scroll, wait, search and click links, nothing else. Answer blocked instead of filling, selecting, checking, pressing keys, uploading or clicking anything that is not a link.`;
+
+/** Appended to the executor's and the verifier's system prompts on a device project, so the web vocabulary reads right on a native app. */
+export function deviceNote(platform: string, unsupported: Partial<Record<Verb, string>> = {}, browser?: string): string {
+  const missing = Object.entries(unsupported).map(([verb, why]) => `${verb} (${why})`);
+  const screen = browser === undefined
+    ? `The page is the current screen of a native ${platform} app, not a web page: its url names the app and the screen, its title the screen.`
+    : `The page is the current screen of ${browser} on ${platform} showing the product's web page: the page's headings, links, buttons, fields and text are the rows the native accessibility tree reports (no DOM, network or console behind them); the text field "Address" and the toolbar's Back, Forward, Share, Bookmarks and Tabs belong to the browser, not the page, so leave them alone unless the step names them.`;
+  const navigate = browser === undefined ? "navigate reopens the app (empty value) or opens a deep link" : "navigate opens a path of the site (empty value: its start page again)";
+  return `${screen} click taps the element; fill types into a field, replacing its text; select and check tap the element; press "Enter" confirms the keyboard, press "Escape" dismisses it, press "Back" goes back a screen; ${navigate}; scroll swipes the screen once, "bottom" and "top" too.${missing.length === 0 ? "" : ` Not available here: ${missing.join(", ")}.`}`;
+}
+
+/** True when the decision would change a read-only environment: any verb outside READ_ONLY_VERBS, or a click on anything but a link. */
+export function mutates(decision: Decision, element: SnapshotElement | undefined): boolean {
+  if (!READ_ONLY_VERBS.has(decision.verb)) return true;
+  return decision.verb === "click" && element?.role !== "link";
+}
+
+/** The same question for a recorded action: a click stays allowed when a role target names a link or the element was an `a`. */
+export function actionMutates(action: Action): boolean {
+  if (!READ_ONLY_VERBS.has(action.verb)) return true;
+  if (action.verb !== "click") return false;
+  return !(action.targets?.some((t) => t.kind === "role" && t.role === "link") || action.fingerprint?.tag === "a");
+}
+
+/** Percent escapes resolved, each run on its own: one that is no UTF-8 is read byte by byte, a `%` that starts none stays, and the older `%u0061` is read as some servers still read it. */
+const unescaped = (text: string): string =>
+  text
+    .replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+      try {
+        return decodeURIComponent(run);
+      } catch {
+        return run.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+      }
+    })
+    .replace(/%u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+
+/** A text as servers put a path together: a tab or a line break left out (a browser drops them from a url), a backslash as a slash, a segment's `;parameters` dropped, slashes merged. */
+/** The escapes of a JSON string (`\u0064`, `\/`) and the numeric character references of markup (`&#100;`, `&#x64;`) as the characters they stand for, wherever in the text they are. */
+const unquoted = (text: string): string =>
+  text
+    .replace(/\\u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replaceAll("\\/", "/")
+    .replace(/&#(x[0-9a-f]{1,6}|\d{1,7});/gi, (whole, code: string) => {
+      const point = /^x/i.test(code) ? parseInt(code.slice(1), 16) : Number(code);
+      return point <= 0x10ffff ? String.fromCodePoint(point) : whole;
+    });
+const asPath = (text: string): string => text.replace(/[\t\n\r]/g, "").replaceAll("\\", "/").replace(/;[^/?#]*/g, "").replace(/\/{2,}/g, "/");
+
+/**
+ * A text as it is written and as a server reads it: a JSON body with its escapes resolved, percent escapes resolved (again
+ * where the text was encoded twice, for a server behind another that decodes), a form's `+` as the space it stands for, and
+ * each of these as a path is put together (`asPath`). The escapes of JSON and the character references of markup are
+ * resolved as text too, wherever they stand: a body with a byte-order mark, a key written twice or a second document is
+ * no document to JSON.parse, and JSON a form field holds is JSON only once the field is decoded.
+ * ponytail: base64 and a named entity are undone by an endpoint's own code, if at all, and are not read here. A `+` is
+ * read as a space in a path too, where it is none: the list then refuses more than it must, never less.
+ */
+function readings(text: string): string[] {
+  const written = [text];
+  try {
+    written.push(JSON.stringify(JSON.parse(text)));
+  } catch {
+    // Not JSON: read as it is.
+  }
+  const out = new Set(written);
+  for (let now of written) {
+    for (let round = 0; round < 3; round++) {
+      out.add(now.replaceAll("+", " "));
+      out.add(unquoted(now));
+      const next = unescaped(now);
+      if (next === now) break;
+      out.add((now = next));
+    }
+  }
+  // A set hands out what is added while it is read, and the path of a path is that path: the loop ends.
+  for (const reading of out) out.add(asPath(reading));
+  return [...out];
+}
+
+/**
+ * The first deny pattern found inside any of the texts, case-insensitively; blank patterns are ignored. A text is matched
+ * as it is written and as a server reads it, so an encoded spelling of a denied path or word is denied too.
+ */
+export function deniedBy(deny: string[], texts: (string | undefined)[]): string | undefined {
+  const patterns = deny.map((raw) => raw.trim()).filter((pattern) => pattern !== "");
+  if (patterns.length === 0) return undefined;
+  const read = texts.flatMap((t) => (t === undefined ? [] : readings(t))).map((t) => t.toLowerCase());
+  return patterns.find((pattern) => read.some((t) => t.includes(pattern.toLowerCase())));
+}
+
+/** What a recorded action touches: the url it navigates to, every target's text or name, and the fingerprint text. */
+export function actionTexts(action: Action): string[] {
+  const texts: string[] = [];
+  if (action.verb === "navigate" && action.value !== undefined) texts.push(action.value);
+  for (const target of action.targets ?? []) texts.push(target.kind === "role" ? target.name : target.value);
+  if (action.fingerprint !== undefined) texts.push(action.fingerprint.text);
+  texts.push(...(action.sends ?? []));
+  return texts;
+}
+
+/** One row of the element table: `e2 | textbox | Email | value=""`. With `pageUrl`, a link also shows its target, as a path when it stays on that origin. */
+export function elementLine(e: SnapshotElement, pageUrl?: string): string {
+  let line = `${e.ref} | ${e.role} | ${e.name}`;
+  if (e.value !== undefined) line += ` | value=${JSON.stringify(e.value)}`;
+  if (e.checked !== undefined) line += ` | checked=${e.checked}`;
+  if (e.enabled === false) line += " | disabled";
+  if (e.options !== undefined) line += ` | options: ${e.options.join(", ")}`;
+  if (e.href !== undefined && pageUrl !== undefined) line += ` | href=${shortHref(e.href, pageUrl)}`;
+  return line;
+}
+
+function shortHref(href: string, pageUrl: string): string {
+  try {
+    const target = new URL(href);
+    if (target.origin === new URL(pageUrl).origin) return `${target.pathname}${target.search}${target.hash}`;
+  } catch {
+    // not an absolute url: shown as is
+  }
+  return href;
+}
+
+function pageSection(snapshot: Snapshot): string[] {
+  const scroll = [snapshot.canScrollDown ? "can scroll down" : "", snapshot.canScrollUp ? "can scroll up" : ""].filter(Boolean).join(", ") || "nothing more to scroll";
+  return [`Page: ${snapshot.url} — ${snapshot.title}`, "Elements:", ...snapshot.elements.map((e) => elementLine(e, snapshot.url)), `Scroll: ${scroll}`, "Visible text:", snapshot.text];
+}
+
+/** What is on screen as the executor reads it, refs and link targets aside: a ref is renumbered when a row comes in before it, and where a link leads is not shown. */
+const screenOf = (snapshot: Snapshot): string => [snapshot.title, ...snapshot.elements.map((e) => elementLine({ ...e, ref: "" })), snapshot.text].join("\n");
+
+/**
+ * What a page did in answer to an action, from its snapshot before and after: another url (a fragment counts), else another screen
+ * (the title, a row of the element table, the visible text), else nothing. A snapshot is what the viewport shows, so a scroll the
+ * action caused is a change of the screen.
+ * ponytail: any change counts, so a page that changes by itself (a carousel, a countdown) answers for a dead control, and a reaction
+ * the viewport does not show is none; keep which rows came on screen and send a different reaction to the heal reviewer if that bites.
+ */
+export function reactionOf(before: Snapshot, after: Snapshot): Reaction {
+  if (after.url !== before.url) return "address";
+  return screenOf(after) === screenOf(before) ? "none" : "screen";
+}
+
+/** What the executor is told its last action did, from the page before it and the page now. */
+function lastAction(previous: Snapshot, now: Snapshot): string {
+  const reaction = reactionOf(previous, now);
+  if (reaction === "address") return `Last action: the page went from ${previous.url} to ${now.url}`;
+  return reaction === "screen" ? "Last action: the address stayed and what is on screen changed" : "Last action: nothing on the page changed";
+}
+
+function numbered(actions: Action[], describe: (action: Action) => string = describeAction): string[] {
+  return actions.length === 0 ? ["none"] : actions.map((a, i) => `${i + 1}. ${describe(a)}`);
+}
+
+/** An action with every candidate that finds its element, where `describeAction` names the first alone. */
+function withLocators(action: Action): string {
+  const rest = (action.targets ?? []).slice(1);
+  return `${describeAction(action)}${rest.length === 0 ? "" : ` (also ${rest.map(describeTarget).join(", ")})`}`;
+}
+
+/**
+ * What code knows of each recorded element the re-plan did not act on as recorded: a recorded candidate still finds an element
+ * the re-plan acted on (`sameTarget`, in the same frame), or none does. By names alone a look-alike elsewhere on the page read
+ * as the recorded control relabelled: a header's link was removed, the one under the headline was clicked, and the step healed.
+ * ponytail: whether the recorded element is still on the page is not looked up (a fresh plan has acted by now, and the page may be
+ * another); an engine probe before the first planned action if a reviewer needs to tell a removed control from one the executor passed over.
+ */
+function ties(recorded: Action[], replanned: Action[]): string[] {
+  const acted = [...replanned.entries()].filter(([, p]) => (p.targets ?? []).length > 0);
+  if (acted.length === 0) return [];
+  return recorded.flatMap((r, i) => {
+    const was = r.targets ?? [];
+    if (was.length === 0 || replanned.some((p) => sameAction(r, p))) return [];
+    for (const [j, p] of acted) {
+      const shared = (r.frame ?? []).join("\n") === (p.frame ?? []).join("\n") ? was.filter((t) => (p.targets as Target[]).some((n) => sameTarget(t, n))) : [];
+      if (shared.length > 0) return [`The element re-planned action ${j + 1} acted on is still found by a locator of recorded action ${i + 1}: ${shared.map(describeTarget).join(", ")}.`];
+    }
+    return [`No element the re-plan acted on is found by a locator of recorded action ${i + 1}.`];
+  });
+}
+
+/** `previous` is the page the last action was performed on: without it the model cannot tell whether that action already did its job. `screenshot` is the size of the screenshot sent along, stated up front: the model answers its points in those pixels. */
+export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number }): string {
+  return [
+    `Step: ${intent}`,
+    ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]),
+    "Actions taken so far in this step:",
+    ...numbered(taken),
+    ...(previous === undefined ? [] : [lastAction(previous, snapshot)]),
+    ...(lastError === undefined ? [] : [`Last attempt failed: ${lastError}`]),
+    ...(knowledge ?? []),
+    ...pageSection(snapshot),
+  ].join("\n");
+}
+
+/** `why` says how the recording stopped fitting: `replay missed action 2: …`, or a fresh plan's divergence. */
+export function reviewerPrompt(intent: string, recorded: Action[], why: string, replanned: Action[], outcome: string, pageText: string, knowledge?: string[]): string {
+  return [
+    `Step: ${intent}`,
+    `Recorded actions (${why}):`,
+    ...numbered(recorded, withLocators),
+    "Re-planned actions on the current page:",
+    ...numbered(replanned, withLocators),
+    ...ties(recorded, replanned),
+    `Re-plan outcome: ${outcome}`,
+    ...(knowledge === undefined ? [] : ["Relevant knowledge:", ...knowledge]),
+    "Page text after the re-plan:",
+    pageText.slice(0, 3000),
+  ].join("\n");
+}
+
+export function askPrompt(question: string, hits: Hit[]): string {
+  return [`Question: ${question}`, "Hits:", ...renderHits(hits, 6000, question)].join("\n");
+}
+
+export function verifierPrompt(claim: string, snapshot: Snapshot): string {
+  return [`Claim: ${claim}`, ...pageSection(snapshot)].join("\n");
+}
+
+const NEEDS_REF = new Set<Decision["verb"]>(["click", "fill", "select", "check", "upload"]);
+/** The verbs that act on their element when they name one: these need the point where the model sees it. */
+const ON_ELEMENT = new Set<Decision["verb"]>([...NEEDS_REF, "press"]);
+
+
+/** The controls a click and a check both select: by role, or an input by its type. */
+const TOGGLED = new Set(["radio", "checkbox", "switch", "menuitemradio", "menuitemcheckbox"]);
+const toggled = (a: Action): boolean => (a.targets ?? []).some((t) => t.kind === "role" && TOGGLED.has(t.role)) || (a.fingerprint?.tag === "input" && TOGGLED.has(a.fingerprint.attrs?.type ?? ""));
+/** The same verb, or a click where a check was recorded (and the reverse) on a radio or a checkbox: a model takes either for "select", and both select it. What the page did in answer is still held to the recording. */
+const sameVerb = (recorded: Action, planned: Action): boolean => recorded.verb === planned.verb || ([recorded, planned].every((a) => (a.verb === "click" || a.verb === "check") && toggled(a)));
+
+/** An action's value as far as the action reads it: a click reads none (a model sometimes answers the element's words as one), a check only "off". */
+const valueRead = (a: Action): string | undefined => (a.verb === "click" ? undefined : a.verb === "check" ? (a.value === "off" ? "off" : undefined) : a.value);
+
+/**
+ * True when an action the executor just performed is the recorded one, as replay would have found it: same verb (sameVerb), value (valueRead) and frame,
+ * and a recorded candidate is among the candidates that resolve to the chosen element now (a role candidate by role and name), its
+ * fingerprint holding the way replay checks it (tag and attributes for a role candidate, the text too for any other).
+ */
+export function sameAction(recorded: Action, planned: Action): boolean {
+  if (!sameVerb(recorded, planned) || valueRead(recorded) !== valueRead(planned) || (recorded.frame ?? []).join("\n") !== (planned.frame ?? []).join("\n")) return false;
+  if (recorded.targets === undefined || planned.targets === undefined) return recorded.targets === planned.targets;
+  const now = planned.targets;
+  const was = recorded.fingerprint;
+  const is = planned.fingerprint;
+  return recorded.targets.some((t) => now.some((n) => sameTarget(t, n)) && (was === undefined || is === undefined || fingerprintHolds(t.kind === "role" ? { ...was, text: is.text } : was, is)));
+}
+
+/** Scrolling and waiting are how the executor got to an element, not what the step did. */
+const PASSIVE = new Set<Verb>(["scroll", "wait"]);
+
+/** The first action a fresh plan does not repeat, as `action 2: <planned> instead of <recorded>` (scroll and wait aside), or undefined when it repeats the recording. */
+export function divergence(recorded: Action[], planned: Action[]): string | undefined {
+  const was = recorded.filter((a) => !PASSIVE.has(a.verb));
+  const now = planned.filter((a) => !PASSIVE.has(a.verb));
+  for (let i = 0; i < Math.max(was.length, now.length); i++) {
+    const r = was[i];
+    const p = now[i];
+    if (r !== undefined && p !== undefined && sameAction(r, p)) continue;
+    return `action ${i + 1}: ${p === undefined ? "nothing" : describeAction(p)} instead of ${r === undefined ? "nothing" : describeAction(r)}`;
+  }
+  return undefined;
+}
+
+/** `navigate "url"`, `press "Enter"`, `fill "Email"`: the decision as a refusal names it. */
+const describeDecision = (decision: Decision, element: SnapshotElement | undefined) => (element !== undefined ? `${decision.verb} ${JSON.stringify(element.name)}` : decision.value === "" ? decision.verb : `${decision.verb} ${JSON.stringify(decision.value)}`);
+
+type Outcome = { status: "done" | "blocked" | "budget"; actions: Action[]; reason?: string; /** Set when the block came from the deny list: the reviewer is never asked. */ denied?: string; /** The budget ran out after a failed action: what failed last. */ lastError?: string };
+
+function diff(before: Action[], after: Action[]): string[] {
+  const old = before.map(describeAction);
+  const next = after.map(describeAction);
+  let common = 0;
+  while (common < old.length && common < next.length && old[common] === next[common]) common++;
+  return [...old.slice(0, common).map((l) => `    ${l}`), ...old.slice(common).map((l) => `  - ${l}`), ...next.slice(common).map((l) => `  + ${l}`)];
+}
+
+/** The error of a step that did not finish, redacted like the lines the agent reports: a refusal quotes what the page shows (an account's email, say), and the error reaches the runner's output and CI logs. */
+function failed(outcome: Outcome, at: string, redact: (text: string) => string): Error {
+  return new Error(redact(`${outcome.status === "blocked" ? "blocked" : outcome.reason} at ${at}${outcome.status === "blocked" ? `: ${outcome.reason}` : ""}${outcome.lastError === undefined ? "" : `; last error: ${outcome.lastError}`}`));
+}
+
+/** A recorded action that no longer gets its reaction: thrown inside a step, and `do` makes it the step's failure. */
+class NoReaction extends Error {}
+
+const REACTED: Record<Exclude<Reaction, "none">, string> = { address: "changed the page's address", screen: "changed what is on screen" };
+
+export function createAgent(o: AgentOptions): Agent {
+  const { engine, store, title } = o;
+  const where = (n: number, english: string) => `step ${n} (${JSON.stringify(english)})${o.project === undefined ? "" : ` on ${o.project}`}`;
+  // Model calls are counted per step for the report lines, so a run log shows what each step cost and on which project.
+  let calls = 0;
+  const models: Models = {
+    async complete<T>(role: Role, request: ModelRequest): Promise<T> {
+      calls++;
+      return o.models.complete<T>(role, request);
+    },
+  };
+  const cost = () => `${calls} model call${calls === 1 ? "" : "s"}`;
+  const budget = o.stepBudget ?? DEFAULT_STEP_BUDGET;
+  const maxImageEdge = o.maxImageEdge ?? DEFAULT_MAX_IMAGE_EDGE;
+  const missTimeout = o.missTimeout ?? 5_000;
+  // ponytail: a native app's screen is read once. A read is slow there and a clock in the status bar changes the picture; the
+  // same wait belongs here once a transition is seen to fool a model on a device.
+  const settleTimeout = o.platform === undefined ? (o.settleTimeout ?? 1_500) : 0;
+  const redact = o.redact ?? ((text: string) => text);
+  // Every line the agent reports (annotations, stdout, the heal log a --persist commit quotes) is redacted too: a reasoning may quote what the page showed.
+  const say = o.report ?? ((m: string) => console.log(m));
+  const report = (m: string) => say(redact(m));
+  const healOnMiss = o.explore || o.heal === true;
+  const replayOn = o.replay !== false;
+  if (!replayOn && !o.explore) throw new Error(`replay is off and exploration is off for environment ${JSON.stringify(o.environment)}: every step would plan through the model, so nothing could run`);
+  let step = 0;
+  const onProduction = (n: number, english: string) => {
+    if (o.tier === "prod") report(`omniqa: explored on production (${o.environment}): step ${n} ${JSON.stringify(english)}`);
+  };
+
+  const howToExplore = `run with --heal or --allow-explore ${o.environment}`;
+  const withProduct = (base: string) => [base, ...(o.product === undefined ? [] : [`Product (.omniqa/product.yaml):\n${productForModels(o.product).trim()}`]), ...(o.instructions === undefined ? [] : [`Project instructions (.omniqa/instructions.md):\n${o.instructions.trim()}`])].join("\n\n");
+  const deny = (o.deny ?? []).map((p) => p.trim()).filter((p) => p !== "");
+  const denyLine = deny.length === 0 ? "" : `\nDenied in this environment, answer blocked instead of acting: ${deny.map((p) => JSON.stringify(p)).join(", ")}`;
+  const readOnly = o.mutations === false;
+  const platformLine = o.platform === undefined ? "" : `\n${deviceNote(o.platform, o.unsupported, o.browser)}`;
+  const executorSystem = withProduct(`${EXECUTOR_SYSTEM}${o.search === undefined ? "" : `\n${SEARCH_VERB}`}${denyLine}${readOnly ? `\n${READ_ONLY_SYSTEM}` : ""}${platformLine}`);
+  const forEnvironment = (pattern: string) => `matches deny pattern ${JSON.stringify(pattern)} for environment ${JSON.stringify(o.environment)}`;
+  const readOnlyRefusal = (what: string) => `${what} would change environment ${JSON.stringify(o.environment)}, which is read-only (mutations: false in product.yaml)`;
+
+  /** Why a decision is refused by the deny list, or undefined. Navigation is judged by its url, as the model wrote it and as the browser will open it from `page` (dot segments resolved); anything else by the element's name and href (the page itself was checked before the model was asked). */
+  function denial(decision: Decision, element: SnapshotElement | undefined, page: string): string | undefined {
+    const texts = decision.verb === "navigate" ? [decision.value, URL.parse(decision.value, page)?.href] : [element?.name, element?.href];
+    for (const text of texts) {
+      const pattern = deniedBy(deny, [text]);
+      if (pattern === undefined) continue;
+      const via = text === decision.value || text === element?.name ? "" : ` (${text})`;
+      return `${describeDecision(decision, element)}${via} ${forEnvironment(pattern)}`;
+    }
+    return undefined;
+  }
+
+  function lookUp(query: string, limit: number): Hit[] {
+    const hits = (o.search as Search)(query, limit);
+    report(`omniqa: search ${JSON.stringify(query)} -> ${hits.length} hits${hits.length === 0 ? "" : ` (${hits.map((h) => `${h.file} › ${h.heading}`).join(", ")})`}`);
+    return hits;
+  }
+
+  /** The engine's screenshot at the model's maxImageEdge, asked for again with a shorter long edge while its base64 is over MAX_SCREENSHOT_BYTES; an engine that does not scale it down fails the step. */
+  /**
+   * The screenshot a model is shown: taken again until two in a row are the same picture, for `settleTimeout` ms at most. A page in
+   * the middle of a transition (a form's step sliding out for the next) is painted as it was while its elements are the new ones
+   * already, and a model shown that picture says what it sees, the old page. `moved` says the picture changed while it was
+   * waited for: what was read of the page before it is older than the picture.
+   */
+  async function screenshot(): Promise<Screenshot & { moved: boolean }> {
+    // The edge the picture fitted at is kept: the next one is asked for at it.
+    let edge = maxImageEdge;
+    const take = async (): Promise<Screenshot> => {
+      let shot = await engine.screenshot(edge);
+      while (shot.png.length > MAX_SCREENSHOT_BYTES) {
+        const { width, height } = pngSize(shot.png);
+        // The base64 shrinks about with the image's area: the edge by the square root of the excess, with a margin.
+        edge = Math.floor(Math.max(width, height) * Math.sqrt(MAX_SCREENSHOT_BYTES / shot.png.length) * 0.9);
+        shot = await engine.screenshot(edge);
+        // Each round shrinks the long edge by a tenth at least or ends here, so the loop ends.
+        const now = pngSize(shot.png);
+        if (Math.max(now.width, now.height) > edge) throw new Error(`the screenshot is ${now.width} × ${now.height} pixels, over the ${edge} asked for on its long edge to bring its base64 under ${MAX_SCREENSHOT_BYTES} bytes`);
+      }
+      return shot;
+    };
+    const deadline = Date.now() + settleTimeout;
+    let shot = await take();
+    if (settleTimeout <= 0) return { ...shot, moved: false };
+    for (let moved = false; ; moved = true) {
+      const again = await take();
+      if (again.png === shot.png) return { ...again, moved };
+      if (Date.now() >= deadline) return { ...again, moved: true };
+      shot = again;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  async function remember(kind: MemoryKind, heading: string, body: string): Promise<void> {
+    try {
+      await o.memory?.remember(kind, redact(heading), redact(body));
+    } catch (err) {
+      report(`omniqa: could not write memory: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * What the page did in answer to `action`, performed on `before`: the first difference within the miss timeout. `was` is the reaction the
+   * action is held to, its recorded one: none is not looked for, and one that is missing now ends the step. A recorded word is kept as it
+   * is, since whether the product answered is checked, not how.
+   * ponytail: the miss timeout is the wait, so a reaction slower than it fails the step as a slow element fails a replay; a setting of its own if that bites.
+   */
+  async function reacted(action: Action, before: Snapshot, was: Reaction | undefined): Promise<Reaction> {
+    if (was === "none") return was;
+    const deadline = Date.now() + missTimeout;
+    for (;;) {
+      const now = reactionOf(before, await engine.snapshot());
+      if (now !== "none") return was ?? now;
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (was !== undefined) throw new NoReaction(`${describeAction(action)} changed nothing on the page; when recorded it ${REACTED[was]}`);
+    return "none";
+  }
+
+  async function plan(intent: string, taken: Action[], recorded: Action[] = []): Promise<Outcome> {
+    const actions = [...taken];
+    /** The recorded actions a fresh one is held to, in order, scrolls and waits aside: as a plan is compared with its recording. */
+    const held = recorded.filter((a) => !PASSIVE.has(a.verb));
+    let lastError: string | undefined;
+    let previous: Snapshot | undefined;
+    let knowledge: string[] | undefined;
+    for (let i = 0; i < budget; i++) {
+      let snapshot = await engine.snapshot();
+      // A picture that moved while it was waited for is newer than what was read of the page: the elements are read again.
+      const shot = await screenshot();
+      if (shot.moved) snapshot = await engine.snapshot();
+      const onDeniedPage = deniedBy(deny, [snapshot.url]);
+      if (onDeniedPage !== undefined) {
+        const reason = `acting on ${snapshot.url} ${forEnvironment(onDeniedPage)}`;
+        return { status: "blocked", actions, reason, denied: reason };
+      }
+      const { width, height } = pngSize(shot.png);
+      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }), schema: DECISION_SCHEMA, images: [shot.png] });
+      if (decision.verb === "done") return { status: "done", actions };
+      if (decision.verb === "blocked") return { status: "blocked", actions, reason: decision.reason };
+      if (decision.verb === "search") {
+        if (o.search === undefined) {
+          lastError = "knowledge search is not available: run omniqa ingest or omniqa crawl, then omniqa index";
+          continue;
+        }
+        knowledge = [`Knowledge for ${JSON.stringify(decision.value)}:`, ...renderHits(lookUp(decision.value, 3), 1500, decision.value)];
+        lastError = undefined;
+        continue;
+      }
+      previous = undefined;
+      const element = snapshot.elements.find((e) => e.ref === decision.ref);
+      if ((NEEDS_REF.has(decision.verb) || decision.ref !== "") && element === undefined) {
+        lastError = `ref ${JSON.stringify(decision.ref)} is not in the table`;
+        continue;
+      }
+      const refused = readOnly && mutates(decision, element) ? readOnlyRefusal(describeDecision(decision, element)) : denial(decision, element, snapshot.url);
+      if (refused !== undefined) return { status: "blocked", actions, reason: refused, denied: refused };
+      // Enter in a field sends its form as a click on the form's button does: judged by that button and the form's address.
+      const sends = deny.length > 0 && decision.verb === "press" && /(^|\+)(Numpad)?Enter$/i.test(decision.value) ? ((await engine.submits?.(decision.ref, snapshot)) ?? []) : [];
+      const sent = sends.find((text) => deniedBy(deny, [text]) !== undefined);
+      if (sent !== undefined) {
+        const reason = `${describeDecision(decision, element)} sends its form by ${JSON.stringify(sent)}, which ${forEnvironment(deniedBy(deny, [sent]) as string)}`;
+        return { status: "blocked", actions, reason, denied: reason };
+      }
+      // An action on an element runs only at the point where the model sees it, which the engine confirms on the live page. The device
+      // engine sends a press's key to the app, not to the node, so on a device project a press with a ref needs no point.
+      const pointed = element !== undefined && ON_ELEMENT.has(decision.verb) && !(decision.verb === "press" && o.platform !== undefined);
+      if (pointed) {
+        if (!(decision.x >= 0 && decision.y >= 0 && decision.x < width && decision.y < height)) {
+          lastError = `${decision.x < 0 || decision.y < 0 ? "no point" : `point (${decision.x}, ${decision.y}) is outside the screenshot`} for ${element.ref} ${JSON.stringify(element.name)}: answer x and y, the centre of the element where you see it in the screenshot (${width} × ${height} pixels)`;
+          continue;
+        }
+      }
+      const at = pointed ? { x: decision.x / shot.scale, y: decision.y / shot.scale } : { x: -1, y: -1 };
+      let action: Action;
+      try {
+        action = await engine.perform({ ...decision, ...at }, snapshot);
+      } catch (err) {
+        // A refused point is the engine's one line as it stands; any other failure is named after the decision.
+        lastError = err instanceof PointRefused ? err.message : `${decision.verb} ${decision.ref} failed: ${(err as Error).message.split("\n")[0]}`;
+        // A web element under an overlay is seeded free through product.yaml; a native app's cover (an alert) is not.
+        if (/intercepts pointer events/.test(lastError) || (o.platform === undefined && /: it is covered by /.test(lastError))) lastError += OVERLAY_HINT;
+        continue;
+      }
+      if (sends.length > 0) action = { ...action, sends };
+      if (!PASSIVE.has(action.verb)) {
+        const was = held[actions.filter((a) => !PASSIVE.has(a.verb)).length];
+        action = { ...action, reaction: await reacted(action, snapshot, was !== undefined && sameAction(was, action) ? was.reaction : undefined) };
+      }
+      actions.push(action);
+      // The plan has repeated its recording, each action answered as it was when recorded: the step is done as it was done before,
+      // and the executor is not asked for more. Asked, it sometimes went on into the next step or added an action nothing needed,
+      // which the comparison then took for a change; and every step cost a call to hear "done". Where the product now needs one
+      // more action here, the next step meets the page as that leaves it, and is healed there.
+      if (held.length > 0 && divergence(held, actions) === undefined) return { status: "done", actions };
+      lastError = undefined;
+      previous = snapshot;
+    }
+    return { status: "budget", actions, reason: `step budget of ${budget} exhausted`, ...(lastError === undefined ? {} : { lastError }) };
+  }
+
+  /** The actions as the recording keeps them: an account value in an element's words is a gap (the file is tracked). */
+  const kept = (actions: Action[]): Action[] => actions.map((action) => gapped(action, redact));
+
+  /**
+   * Replays the actions, each held to its recorded reaction. `seen` is what replayed, with the reaction this run saw where none was
+   * recorded; `miss` is the first action whose element was not found.
+   * ponytail: an action that is looked at costs two reads of the screen more; on a device, where a read is slow, the read after one
+   * action can serve as the one before the next.
+   */
+  async function replay(actions: Action[]): Promise<{ seen: Action[]; miss?: { missAt: number; message: string } }> {
+    const seen: Action[] = [];
+    for (const [i, action] of actions.entries()) {
+      const before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
+      try {
+        await engine.replay(action);
+      } catch (err) {
+        if (err instanceof ReplayMiss) return { seen, miss: { missAt: i, message: err.message } };
+        throw err;
+      }
+      seen.push(before === undefined ? action : { ...action, reaction: await reacted(action, before, action.reaction) });
+    }
+    return { seen };
+  }
+
+  /** The reviewer's verdict on a step whose recording no longer fits (`missed` says how): test rot rewrites the recording, a behaviour change or an unsure verdict fails the step. */
+  async function review(n: number, intent: string, key: string, recorded: Action[], outcome: Outcome, missed: string): Promise<void> {
+    if (outcome.denied !== undefined) throw failed(outcome, where(n, intent), redact);
+    const text = (await engine.snapshot()).text;
+    const summary = outcome.status === "done" ? "done" : outcome.status === "blocked" ? `blocked: ${outcome.reason}` : (outcome.reason as string);
+    const knowledge = o.search === undefined ? undefined : renderHits(lookUp(intent, 3), 800, intent);
+    const verdict = await models.complete<Verdict>("reviewer", { system: withProduct(REVIEWER_SYSTEM), prompt: reviewerPrompt(intent, recorded, missed, outcome.actions, summary, text, knowledge), schema: VERDICT_SCHEMA });
+    switch (verdict.verdict) {
+      case "test-rot":
+        if (outcome.status !== "done") throw failed(outcome, where(n, intent), redact);
+        await store.set(title, key, { intent, actions: kept(outcome.actions) });
+        report([`omniqa: healed ${where(n, intent)} after ${cost()} (test rot: ${verdict.reasoning})`, `  ${missed}`, ...diff(recorded, outcome.actions)].join("\n"));
+        onProduction(n, intent);
+        await remember("heals", `healed step ${n} of ${title}`, [intent, missed, ...diff(recorded, outcome.actions), `reviewer: ${verdict.reasoning}`].join("\n"));
+        return;
+      case "behavior-changed":
+        await remember("heals", `behavior-changed at step ${n} of ${title}`, [intent, missed, `reviewer: ${verdict.reasoning}`].join("\n"));
+        throw new Error(redact(`behavior changed at ${where(n, intent)}: ${verdict.reasoning}`));
+      default:
+        await remember("heals", `unsure at step ${n} of ${title}`, [intent, missed, `reviewer: ${verdict.reasoning}`].join("\n"));
+        throw new Error(redact(`needs human review at ${where(n, intent)}: ${verdict.reasoning}`));
+    }
+  }
+
+  /** The reactions a passing run saw, written into a recording that has none yet, by the project that owns the step's actions. `seen` is `recorded`, action for action, with those reactions. */
+  async function fill(n: number, intent: string, key: string, recorded: Action[], seen: Action[]): Promise<void> {
+    if (!seen.some((action, i) => action.reaction !== recorded[i]?.reaction) || store.owns?.(title, key) === false) return;
+    await store.set(title, key, { intent, actions: seen });
+    report(`omniqa: recorded the reactions of ${where(n, intent)}`);
+  }
+
+  /** One `do` step: replay or plan, the reviewer where the recording no longer fits. */
+  async function act(index: number, n: number, intent: string): Promise<void> {
+    const key = stepKey(index, intent);
+    calls = 0;
+    const entry = store.get(title, key);
+    const recorded = entry !== undefined && "actions" in entry ? entry.actions : undefined;
+    if (recorded !== undefined && replayOn) {
+      recorded.forEach((action, i) => {
+        const pattern = deniedBy(deny, actionTexts(action));
+        if (pattern !== undefined) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${describeAction(action)} ${forEnvironment(pattern)}`));
+        if (readOnly && actionMutates(action)) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${readOnlyRefusal(describeAction(action))}`));
+      });
+      const { seen, miss } = await replay(recorded);
+      if (miss === undefined) return fill(n, intent, key, recorded, seen);
+      if (!healOnMiss) {
+        throw new Error(redact(`recording stale at ${where(n, intent)}: action ${miss.missAt + 1} ${describeAction(recorded[miss.missAt] as Action)} did not match (${miss.message}); ${howToExplore}`));
+      }
+      return review(n, intent, key, recorded, await plan(intent, seen, recorded), `replay missed action ${miss.missAt + 1}: ${miss.message}`);
+    }
+    if (!o.explore) throw new Error(`no recording for ${where(n, intent)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
+    // Replay off: the executor plans the step afresh on every run, under the same deny and read-only gates; the recording stays the
+    // reference, so a plan that does not repeat it goes to the reviewer exactly as a replay miss does (the hidden-regression guard).
+    const outcome = await plan(intent, [], recorded);
+    if (recorded === undefined) {
+      if (outcome.status !== "done") throw failed(outcome, where(n, intent), redact);
+      await store.set(title, key, { intent, actions: kept(outcome.actions) });
+      report(`omniqa: recorded ${where(n, intent)}: ${cost()}`);
+      onProduction(n, intent);
+      return;
+    }
+    const differs = divergence(recorded, outcome.actions);
+    if (outcome.status !== "done" || differs !== undefined) {
+      return review(n, intent, key, recorded, outcome, `this run planned the step afresh and ${differs === undefined ? "repeated the recording without finishing the step" : `differs from the recording at ${differs}`}`);
+    }
+    // The plan repeats the recording: each recorded action takes the reaction of the planned one in its place, scrolls and waits aside.
+    const fresh = outcome.actions.filter((a) => !PASSIVE.has(a.verb));
+    let at = 0;
+    await fill(n, intent, key, recorded, recorded.map((action) => {
+      if (PASSIVE.has(action.verb)) return action;
+      const now = fresh[at++]?.reaction;
+      return action.reaction !== undefined || now === undefined ? action : { ...action, reaction: now };
+    }));
+    report(`omniqa: planned ${where(n, intent)}: ${cost()}`);
+    onProduction(n, intent);
+  }
+
+  return {
+    async do(intent) {
+      const index = step++;
+      const n = index + 1;
+      try {
+        await act(index, n, intent);
+      } catch (err) {
+        if (!(err instanceof NoReaction)) throw err;
+        // The failure the reviewer's "behaviour changed" makes, decided by code: nothing was planned again, and no plan makes a control react.
+        await remember("heals", `behavior-changed at step ${n} of ${title}`, [intent, err.message].join("\n"));
+        throw new Error(redact(`behavior changed at ${where(n, intent)}: ${err.message}`));
+      }
+    },
+
+    async assert(claim) {
+      const index = step++;
+      const n = index + 1;
+      const key = stepKey(index, claim);
+      calls = 0;
+      const entry = store.get(title, key);
+      let snapshot = await engine.snapshot();
+      const recorded = entry !== undefined && "evidence" in entry ? entry : undefined;
+      // Replay off: the verifier judges every run; waiting for the recorded evidence first lets a late page settle.
+      let shown = false;
+      if (recorded !== undefined) {
+        const deadline = Date.now() + missTimeout;
+        // The haystack is the page as the verifier saw it, so whatever line it quoted (url — title, a table row, visible text) is found.
+        // A quoted table row is matched by its role and name only: refs drift when elements are added before them (seen on the mobile
+        // dogfood, e13 became e15) and hrefs carry per-visit ids (seen in the dogfood: a userId query on a header link); the
+        // verifier joins several rows with "; ", so every part must be visible. A redacted account value or secret is a gap: the text
+        // around it must be visible, and an evidence that is nothing but redaction proves nothing, so the verifier looks again.
+        const needles = recorded.evidence.split(/\n|; |\[redacted\]/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
+        const visible = () => {
+          const haystack = normalizeText(pageSection(snapshot).join("\n"));
+          return needles.length > 0 && needles.every((needle) => haystack.includes(needle));
+        };
+        while (!visible() && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          snapshot = await engine.snapshot();
+        }
+        shown = visible();
+        if (shown && replayOn) return;
+        if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} is no longer visible; ${howToExplore}`));
+      } else if (!o.explore) {
+        throw new Error(`no recording for ${where(n, claim)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
+      }
+      // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
+      const shot = await screenshot();
+      if (shot.moved) snapshot = await engine.snapshot();
+      const v = await models.complete<Verification>("executor", { system: withProduct(`${VERIFIER_SYSTEM}${platformLine}`), prompt: verifierPrompt(claim, snapshot), schema: VERIFICATION_SCHEMA, images: [shot.png] });
+      // A recorded claim whose evidence is gone and that no longer holds is the assert's "behavior changed": the changelog sync hands it to the fixer.
+      // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
+      if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} is gone and the claim no longer holds: ${v.reasoning}`));
+      if (!v.holds) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${v.reasoning}`));
+      // ponytail: evidence the model misquoted is stored as is; the next run re-verifies instead of replaying. Validate against snapshot.text if that costs too much.
+      const evidence = redact(v.evidence);
+      if (!shown) await store.set(title, key, { claim, evidence });
+      if (recorded !== undefined && !shown) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
+      else report(`omniqa: verified ${where(n, claim)}: ${JSON.stringify(evidence)} (${cost()})`);
+      onProduction(n, claim);
+    },
+
+    async ask(question) {
+      if (o.search === undefined) throw new Error("omniqa: knowledge search is not available; run omniqa ingest or omniqa crawl, then omniqa index");
+      const hits = lookUp(question, 8);
+      const a = await models.complete<Answer>("chat", { system: withProduct(ASK_SYSTEM), prompt: askPrompt(question, hits), schema: ANSWER_SCHEMA });
+      report(`omniqa: answer: ${a.answer}`);
+      await remember("facts", question, `${a.answer}\n\nSources: ${a.sources.length === 0 ? "none" : a.sources.join("; ")}`);
+      return a.answer;
+    },
+  };
+}

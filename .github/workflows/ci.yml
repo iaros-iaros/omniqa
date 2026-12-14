@@ -1,0 +1,73 @@
+name: ci
+# On a pull request alone: when it is opened, and again on every commit pushed to its branch. Not on a push to main: a
+# merge puts there the files the pull request's run has passed, the release (release.yml) publishes on that push without
+# waiting for this workflow, and of the 93 runs on main up to November 2026 none found what its pull request had not. So
+# a commit pushed straight to main is not tested, and a pull request merged while behind main is first tested as merged
+# by the next one.
+on:
+  pull_request:
+jobs:
+  # The tests in three jobs side by side, grouped by what they test. A runner has too few cores to run many test files
+  # side by side, and in one job they took 43 to 54 minutes in November 2026; in groups, the wait is the longest group's,
+  # about a quarter of an hour, and a red job names its area. Every test file is in exactly one group: knowledge takes the
+  # CLI package's files of its name and of the sync, cli the rest of that package, engine every other package. A new file
+  # needs no line here.
+  check:
+    name: check (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    # A test file that never ends would otherwise hold the runner for GitHub's six hours.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false # each group reports for itself: one red area does not hide another
+      matrix:
+        include:
+          # A path starts with ./ so that bun test takes it as a file and not as a word to look for in every file's name.
+          - group: knowledge # the knowledge build and the sync after a deploy
+            tests: ./packages/omniqa/test/knowledge*.test.ts ./packages/omniqa/test/sync*.test.ts
+          - group: cli # plan, write, init, test and every other command
+            tests: $(ls ./packages/omniqa/test/*.test.ts | grep -vE '/(knowledge|sync)[^/]*$')
+          - group: engine # the driver, the crawler, core, the git hosts; lint runs here, once
+            tests: $(ls ./packages/*/test/*.test.ts | grep -v '^./packages/omniqa/')
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5 # the one packageManager names in package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/omniqa/browsers
+          key: browsers-${{ hashFiles('packages/browser/browsers.json') }}
+      - run: bun --no-env-file packages/omniqa/dist/cli.js install --with-deps
+      - run: bun --no-env-file packages/omniqa/dist/cli.js install firefox --with-deps
+      - if: matrix.group == 'engine'
+        run: bun run lint
+      # bun run test, the group's files of it.
+      - run: bun scripts/test-tmpdir.mjs ${{ matrix.tests }}
+      # The driver and web suites again on the Firefox tier (OMNIQA_DRIVER picks the driver in the test helpers).
+      - if: matrix.group == 'engine'
+        run: OMNIQA_DRIVER=firefox bun scripts/test-tmpdir.mjs ./packages/browser/test/page.test.ts ./packages/browser/test/locator.test.ts ./packages/web/test
+  # The WebAssembly module of the visual tests' resize is committed as built (packages/web/image/image.wasm), and a change to
+  # its Rust source can leave it behind. Built again here with the compiler its folder pins, which rustup fetches, it has to
+  # come out byte for byte as committed: the same source gives the same bytes on macOS and Linux, on ARM and x86-64.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # the compiler's download, then a build of seconds
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/build-image.sh
+      - run: git diff --exit-code packages/web/image/image.wasm
+  # docs/install.md, the part that needs no model. From a fresh clone: install.sh (with --with-deps, CI being set), then this
+  # machine's download of a release built from the clone (scripts/build-release.sh --host) and installed by the release's
+  # own install.sh. From that download, on a PATH with no bun: omniqa and agent-device, doctor before and after init --yes,
+  # the sample shop, the MCP handshake through omniqa mcp, omniqa test with zero tests.
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # about a minute when it passes
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: scripts/smoke-install.sh --workdir "$RUNNER_TEMP/smoke"

@@ -1,0 +1,1233 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { DevicePlatform, Role } from "../src/config.ts";
+import type { Models, ModelRequest } from "../src/model.ts";
+import { stepKey, type Action, type DoEntry, type Entry, type Reaction, type RecordingStore, type Verb } from "../src/recording.ts";
+import type { Memory, MemoryKind } from "../src/memory.ts";
+import type { Hit, Search } from "../src/search.ts";
+import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFIER_SYSTEM, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
+import { pngWithMarkers } from "./png.ts";
+
+const el = (ref: string, role: string, name: string, extra: Partial<SnapshotElement> = {}): SnapshotElement => ({ ref, role, name, ...extra });
+const page = (elements: SnapshotElement[], text = ""): Snapshot => ({ url: "http://app/", title: "App", text, elements, canScrollDown: false, canScrollUp: false });
+/** A decision as the executor answers it: with a ref, at (10, 10), inside every fake screenshot; without one, at -1. */
+const d = (verb: Decision["verb"], ref = "", value = "", reason = "because", at = ref === "" ? { x: -1, y: -1 } : { x: 10, y: 10 }): Decision => ({ verb, ref, value, reason, ...at });
+
+/** The fake engines' screenshot: a blank 1280 × 720 PNG. */
+const SHOT = pngWithMarkers(1280, 720).toString("base64");
+
+/** Pages advance one state per executed action. `perform` records a text target; `replay` misses when the recorded name is gone; `edges` lists the long edge each screenshot was asked for, `scale` is the screenshots' scale. */
+function fakeEngine(pages: Snapshot[], scale = 1) {
+  let current = 0;
+  const performed: Decision[] = [];
+  const replayed: Action[] = [];
+  const edges: number[] = [];
+  const at = () => pages[Math.min(current, pages.length - 1)] as Snapshot;
+  const engine: Engine = {
+    async snapshot() { return at(); },
+    async screenshot(maxEdge) {
+      edges.push(maxEdge);
+      return { png: SHOT, scale };
+    },
+    async perform(decision, snapshot) {
+      performed.push(decision);
+      const action: Action = { verb: decision.verb as Verb };
+      if (decision.ref !== "") {
+        const element = snapshot.elements.find((e) => e.ref === decision.ref);
+        if (element === undefined) throw new Error(`no element ${decision.ref}`);
+        action.targets = [{ kind: "text", value: element.name }];
+        action.fingerprint = { tag: "button", text: element.name };
+      }
+      if (decision.value !== "") action.value = decision.value;
+      current++;
+      return action;
+    },
+    async replay(action) {
+      replayed.push(action);
+      if (action.fingerprint !== undefined && !at().elements.some((e) => e.name === action.fingerprint?.text)) {
+        throw new ReplayMiss(`no element named ${action.fingerprint.text}`);
+      }
+      current++;
+    },
+  };
+  return { engine, performed, replayed, edges };
+}
+
+function fakeModels(script: Partial<Record<Role, unknown[]>>) {
+  const calls: { role: Role; request: ModelRequest }[] = [];
+  const models: Models = {
+    async complete<T>(role: Role, request: ModelRequest): Promise<T> {
+      calls.push({ role, request });
+      const next = script[role]?.shift();
+      if (next === undefined) throw new Error(`fake ${role} has no answer left`);
+      return next as T;
+    },
+  };
+  return { models, calls };
+}
+
+function memoryStore(data: Record<string, Record<string, Entry>> = {}) {
+  const store: RecordingStore = { get: (t, k) => data[t]?.[k], async set(t, k, e) { (data[t] ??= {})[k] = e; } };
+  return { store, data };
+}
+
+const INTENT = "add the product to the cart";
+const KEY = stepKey(0, INTENT);
+const cartPage = page([el("e1", "button", "Add to cart"), el("e2", "link", "Checkout")]);
+/** The recording of the one click. Its reaction is what the fake pages show after it, a change of the screen; `null` is a recording written before reactions were kept. */
+const recorded = (name: string, reaction: Reaction | null = "screen"): Record<string, Record<string, Entry>> => ({
+  t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, ...(reaction === null ? {} : { reaction }) }] } },
+});
+
+function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean }) {
+  const { engine, performed, replayed, edges } = opts.engine === undefined ? fakeEngine(opts.pages, opts.scale) : { engine: opts.engine, performed: [], replayed: [], edges: [] };
+  const { models, calls } = fakeModels(opts.script ?? {});
+  const { store, data } = memoryStore(opts.data);
+  if (opts.owns === false) store.owns = () => false;
+  const reports: string[] = [];
+  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge });
+  return { agent, performed, replayed, calls, data, reports, edges };
+}
+
+test("a click an overlay intercepts names the cookies and localStorage knob in the executor's prompt and in the step's failure", async () => {
+  const covered: Engine = { async snapshot() { return cartPage; }, screenshot: async () => ({ png: SHOT, scale: 1 }), perform: () => Promise.reject(new Error('locator.click: Timeout 10000ms exceeded. <div class="overlay"> intercepts pointer events')), replay: () => Promise.reject(new Error("unused")) };
+  const { agent, calls } = agentWith({ pages: [], engine: covered, stepBudget: 2, script: { executor: [d("click", "e1"), d("click", "e1")] } });
+  await assert.rejects(agent.do(INTENT), /^Error: step budget of 2 exhausted at step 1 \("add the product to the cart"\); last error: click e1 failed: locator\.click: Timeout 10000ms exceeded\. <div class="overlay"> intercepts pointer events \(an overlay is in the way: a cookie banner or a modal the product hides behind a cookie or a localStorage item is seeded through cookies: or localStorage: of the environment in product\.yaml\)$/);
+  assert.match(calls[1]!.request.prompt, /^Last attempt failed: click e1 failed: [^\n]*intercepts pointer events \(an overlay is in the way: [^\n]*product\.yaml\)$/m);
+  // A point the web engine refuses because something covers the element gets the same hint; a native app's cover (an alert) is no seed's to remove.
+  const script = () => ({ executor: [d("click", "e1", "", "because", { x: 40, y: 12 }), d("click", "e1", "", "because", { x: 150, y: 12 }), d("done")] });
+  const web = agentWith({ pages: [], engine: bannerEngine([cartPage, page([], "Cart: 1 item")], 'it is covered by div "We use cookies…"').engine, script: script() });
+  await web.agent.do(INTENT);
+  assert.match(web.calls[1]!.request.prompt, /^Last attempt failed: point \(40, 12\) is not on e1 "Add to cart": it is covered by div "We use cookies…" \(an overlay is in the way: [^\n]*product\.yaml\)$/m);
+  const ios = agentWith({ pages: [], engine: bannerEngine([cartPage, page([], "Cart: 1 item")], 'it is covered by div "We use cookies…"').engine, platform: "ios", script: script() });
+  await ios.agent.do(INTENT);
+  assert.match(ios.calls[1]!.request.prompt, /^Last attempt failed: point \(40, 12\) is not on e1 "Add to cart": it is covered by div "We use cookies…"$/m);
+});
+
+const onProduction = (reports: string[]) => reports.filter((m) => m.startsWith("omniqa: explored on production"));
+
+test("on a production-tier environment each step the model explored or healed is reported once more as an explored-on-production line; a replay and the dev tier add none", async () => {
+  const CLAIM = "the cart shows one item";
+  const live = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], tier: "prod", environment: "live", script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await live.agent.do(INTENT);
+  await live.agent.assert(CLAIM);
+  assert.deepEqual(onProduction(live.reports), ['omniqa: explored on production (live): step 1 "add the product to the cart"', 'omniqa: explored on production (live): step 2 "the cart shows one item"']);
+  const replay = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], tier: "prod", environment: "live", data: structuredClone(live.data) });
+  await replay.agent.do(INTENT);
+  await replay.agent.assert(CLAIM);
+  assert.deepEqual(replay.reports, [], "a replay asks no model and prints nothing");
+  const healed = agentWith({ pages: [page([el("e1", "button", "Add to basket")]), page([], "Basket: 1 item")], tier: "prod", environment: "live", data: structuredClone(live.data), script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] } });
+  await healed.agent.do(INTENT);
+  await healed.agent.assert(CLAIM);
+  assert.match(healed.reports[0]!, /^omniqa: healed step 1 /);
+  assert.match(healed.reports[2]!, /^omniqa: re-verified step 2 /);
+  assert.deepEqual(onProduction(healed.reports), ['omniqa: explored on production (live): step 1 "add the product to the cart"', 'omniqa: explored on production (live): step 2 "the cart shows one item"'], "a heal and a re-verification are explorations too");
+  const dev = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], tier: "dev", script: { executor: [d("click", "e1"), d("done")] } });
+  await dev.agent.do(INTENT);
+  assert.deepEqual(onProduction(dev.reports), []);
+});
+
+test("first run plans with the executor and writes the recording", async () => {
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [d("click", "e1"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.equal(a.calls.length, 2);
+  assert.ok(a.calls.every((c) => c.role === "executor"));
+  assert.match(a.calls[0]!.request.prompt, /^Step: add the product to the cart\nScreenshot: 1280 × 720 pixels\nActions taken so far in this step:\n/, "the size of the screenshot whose pixels the points are answered in, up front");
+  assert.deepEqual(a.data.t![KEY], recorded("Add to cart").t![KEY]);
+});
+
+test("later runs replay with zero model calls", async () => {
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart") });
+  await a.agent.do(INTENT);
+  assert.equal(a.calls.length, 0);
+  assert.equal(a.replayed.length, 1);
+});
+
+test("with replay off a recorded step plans through the executor on every run, never replays, and leaves the recording as it is; the step ends once the plan has repeated its recording", async () => {
+  // Asked again after the click, this executor would go on into the next step (it once picked a time slot there, and the test
+  // ended as needing a human): a plan that has repeated its recording is done, and nobody is asked.
+  const a = agentWith({ pages: [cartPage, page([el("e2", "button", "Checkout")], "Cart: 1 item")], data: recorded("Add to cart"), replay: false, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(a.calls.map((c) => c.role), ["executor"], "one call for the one recorded action, none to hear that the step is done");
+  assert.equal(a.replayed.length, 0);
+  assert.equal(a.performed.length, 1);
+  assert.deepEqual(a.data, recorded("Add to cart"), "the recording stays the reference");
+  assert.deepEqual(a.reports, ['omniqa: planned step 1 ("add the product to the cart"): 1 model call']);
+  const first = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], replay: false, script: { executor: [d("click", "e1"), d("done")] } });
+  await first.agent.do(INTENT);
+  assert.deepEqual(first.data, recorded("Add to cart"), "a step without a recording is recorded, so a switch back to replay works at once");
+  assert.deepEqual(first.reports, ['omniqa: recorded step 1 ("add the product to the cart"): 2 model calls']);
+});
+
+test("with replay off a recorded assert is verified by the model on every run; the recording changes only when its evidence is gone", async () => {
+  const data = { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } };
+  const shown = agentWith({ pages: [page([], "Shop\nCart: 1 item")], data: structuredClone(data), replay: false, script: { executor: [{ holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await shown.agent.assert(CLAIM);
+  assert.equal(shown.calls.length, 1);
+  assert.deepEqual(shown.data, data);
+  assert.deepEqual(shown.reports, ['omniqa: verified step 1 ("the cart shows one item"): "Cart: 1 item" (1 model call)']);
+  const denied = agentWith({ pages: [page([], "Shop\nCart: 1 item")], data: structuredClone(data), replay: false, script: { executor: [{ holds: false, evidence: "", reasoning: "the cart shows a different product" }] } });
+  await assert.rejects(denied.agent.assert(CLAIM), /^Error: assertion failed at step 1 \("the cart shows one item"\): the cart shows a different product$/, "the model's verdict counts even while the old evidence shows");
+  const moved = agentWith({ pages: [page([], "Basket: 1 item")], data: structuredClone(data), replay: false, script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }] } });
+  await moved.agent.assert(CLAIM);
+  assert.deepEqual(moved.data.t![CKEY], { claim: CLAIM, evidence: "Basket: 1 item" }, "kept current for a switch back");
+  assert.match(moved.reports[0] ?? "", /^omniqa: re-verified step 1/);
+});
+
+const icon = (text: string): Action => ({ verb: "click", targets: [{ kind: "role", role: "button", name: "Menu" }], fingerprint: { tag: "button", text } });
+const fill = (value: string): Action => ({ verb: "fill", targets: [{ kind: "label", value: "Email" }], fingerprint: { tag: "input", text: "Email", attrs: { type: "email" } }, value });
+
+test("sameAction: the action is the recorded one when a recorded candidate is among those the chosen element resolves to now, its fingerprint holding the way replay checks it; divergence names the first action a fresh plan does not repeat, scroll and wait aside", () => {
+  const css = { kind: "css", value: "body > main > button:nth-child(2)" } as const;
+  const click = (name: string, extra: Partial<Action> = {}): Action => ({ verb: "click", targets: [{ kind: "role", role: "button", name }, { kind: "text", value: name }, css], fingerprint: { tag: "button", text: name }, ...extra });
+  assert.equal(sameAction(click("Add to cart"), click("Add to cart")), true);
+  assert.equal(sameAction(click("Add to cart"), click("Checkout", { targets: [{ kind: "role", role: "button", name: "Checkout" }] })), false, "another element");
+  assert.equal(sameAction(click("Add to cart"), click("Add to basket")), false, "the css slot is the same, but replay would not accept the renamed button by it: the text no longer holds");
+  assert.equal(sameAction(icon(""), icon("Menu")), true, "a role candidate matches by role and name, the visible text may differ");
+  assert.equal(sameAction(click("Add to cart"), { ...click("Add to cart"), fingerprint: { tag: "a", text: "Add to cart" } }), false, "the tag must hold");
+  assert.equal(sameAction(fill("a@b.test"), fill("a@b.test")), true);
+  assert.equal(sameAction(fill("a@b.test"), fill("c@d.test")), false, "another value");
+  assert.equal(sameAction({ verb: "navigate", value: "http://app/cart" }, { verb: "navigate", value: "http://app/cart" }), true);
+  assert.equal(sameAction({ verb: "navigate", value: "http://app/cart" }, { verb: "navigate", value: "http://app/" }), false);
+  assert.equal(sameAction(click("Add to cart"), { ...click("Add to cart"), frame: ["iframe:nth-child(1)"] }), false, "another frame");
+  assert.equal(divergence([click("Add to cart")], [{ verb: "scroll", value: "down" }, click("Add to cart"), { verb: "wait" }]), undefined);
+  assert.equal(divergence([click("Add to cart"), click("Checkout")], [click("Add to cart"), click("Pay")]), 'action 2: click role button "Pay" instead of click role button "Checkout"');
+  assert.equal(divergence([click("Add to cart")], [click("Add to cart"), click("Checkout")]), 'action 2: click role button "Checkout" instead of nothing');
+  assert.equal(divergence([click("Add to cart")], []), 'action 1: nothing instead of click role button "Add to cart"');
+  // A radio or a checkbox is selected by a click or by a check: a fresh plan that takes the other verb on the same element
+  // repeats the recording. A run once "healed" such a step, rewrote its recording and opened a pull request for nothing.
+  const box = (verb: "click" | "check", role: string, over: Partial<Action> = {}): Action => ({ verb, targets: [{ kind: "role", role, name: "Haircut 45 min" }], fingerprint: { tag: "input", text: "" }, ...over });
+  for (const role of ["radio", "checkbox", "switch"]) {
+    assert.equal(sameAction(box("click", role), box("check", role)), true, `a ${role} clicked when recorded, checked now`);
+    assert.equal(sameAction(box("check", role), box("click", role)), true, `a ${role} checked when recorded, clicked now`);
+  }
+  assert.equal(divergence([box("click", "radio")], [box("check", "radio")]), undefined);
+  const typed = (verb: "click" | "check", type: string): Action => ({ verb, targets: [css], fingerprint: { tag: "input", text: "", attrs: { type } } });
+  assert.equal(sameAction(typed("click", "radio"), typed("check", "radio")), true, "known by its type where no role candidate was recorded");
+  assert.equal(sameAction(typed("click", "text"), typed("check", "text")), false);
+  assert.equal(sameAction(box("click", "radio"), box("check", "radio", { targets: [{ kind: "role", role: "radio", name: "Shave 30 min" }] })), false, "another radio is another action");
+  assert.equal(sameAction(click("Add to cart"), click("Add to cart", { verb: "check" })), false, "on a button a check is not a click");
+  assert.equal(sameAction(box("click", "radio"), box("check", "radio", { verb: "fill", value: "x" } as Partial<Action>)), false, "only a click and a check stand for each other");
+  // A click reads no value, and a check reads it only for "off". A model sometimes answers the option's words as the value of a
+  // click: a run took that for a change, asked the reviewer and rewrote the recording, for the next run to do the same the other way.
+  assert.equal(sameAction(box("click", "radio"), box("click", "radio", { value: "Haircut 45 min" })), true, "a click with a value nothing reads");
+  assert.equal(sameAction(box("click", "radio", { value: "Haircut 45 min" }), box("click", "radio")), true, "and a recording that kept one");
+  assert.equal(sameAction(box("check", "radio"), box("click", "radio", { value: "Haircut 45 min" })), true);
+  assert.equal(sameAction(click("Add to cart"), click("Add to cart", { value: "Add to cart" })), true, "on a button too");
+  assert.equal(divergence([box("click", "radio")], [box("click", "radio", { value: "Haircut 45 min" })]), undefined);
+  assert.equal(sameAction(box("check", "checkbox"), box("check", "checkbox", { value: "on" })), true, "a check reads its value only for off");
+  assert.equal(sameAction(box("check", "checkbox"), box("check", "checkbox", { value: "off" })), false, "a check that unchecks is another action");
+});
+
+test("with replay off a step whose fresh plan differs from the recording goes to the reviewer: test rot rewrites the recording", async () => {
+  const a = agentWith({
+    pages: [page([el("e1", "button", "Add to basket")]), page([], "Cart: 1 item")],
+    data: recorded("Add to cart"),
+    replay: false,
+    script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "same button, new label" }] },
+  });
+  await a.agent.do(INTENT);
+  assert.deepEqual(a.calls.map((c) => c.role), ["executor", "executor", "reviewer"]);
+  assert.match(a.calls[2]!.request.prompt, /^Recorded actions \(this run planned the step afresh and differs from the recording at action 1: click text "Add to basket" instead of click text "Add to cart"\):$/m);
+  assert.match(a.calls[2]!.request.prompt, /^Re-plan outcome: done$/m);
+  assert.equal((a.data.t![KEY] as { actions: Action[] }).actions[0]?.fingerprint?.text, "Add to basket", "kept current, so a switch back to replay works at once");
+  assert.match(a.reports[0]!, /^omniqa: healed step 1 \("add the product to the cart"\) after 3 model calls \(test rot: same button, new label\)\n  this run planned the step afresh and differs from the recording at action 1: /);
+  assert.match(a.reports[0]!, /\n  - click text "Add to cart"\n  \+ click text "Add to basket"$/);
+});
+
+/** A click on a link as the web engine records it: by its role and name, its text and its place in the page. */
+const linkAt = (name: string, css: string): Action => ({ verb: "click", targets: [{ kind: "role", role: "link", name }, { kind: "text", value: name }, { kind: "css", value: css }], fingerprint: { tag: "a", text: name } });
+const reviewerSees = (was: Action[], replanned: Action[]): string => reviewerPrompt("click the Try free link in the header", was, "why", replanned, "done", "page text");
+
+test("the reviewer is shown every locator of the recorded element and of the one acted on now, and whether a recorded one still finds it: a look-alike elsewhere is not the recorded control", () => {
+  const header = linkAt("Try free", "body > header > a:nth-child(3)");
+  // The header's link is gone and the fresh plan clicked the one under the headline: by their names alone the second read as the first, relabelled.
+  const hero = linkAt("Try 14 days free", "body > main > section:nth-child(1) > a");
+  assert.match(reviewerSees([header], [hero]), /^Recorded actions \(why\):\n1\. click role link "Try free" \(also text "Try free", css "body > header > a:nth-child\(3\)"\)\nRe-planned actions on the current page:\n1\. click role link "Try 14 days free" \(also text "Try 14 days free", css "body > main > section:nth-child\(1\) > a"\)\nNo element the re-plan acted on is found by a locator of recorded action 1\.\nRe-plan outcome: done$/m);
+  // The same link under new words: its place in the page still finds it.
+  const relabelled = linkAt("Start free", "body > header > a:nth-child(3)");
+  assert.match(reviewerSees([header], [relabelled]), /\nThe element re-planned action 1 acted on is still found by a locator of recorded action 1: css "body > header > a:nth-child\(3\)"\.\nRe-plan outcome: done$/m);
+  // The recorded element reached one action later (a menu opened first) is found all the same; an action the re-plan repeats needs no line.
+  const menu = linkAt("Menu", "body > header > button");
+  assert.match(reviewerSees([header], [menu, { ...header, verb: "check" }]), /\nThe element re-planned action 2 acted on is still found by a locator of recorded action 1: role link "Try free", text "Try free", css "body > header > a:nth-child\(3\)"\.\n/);
+  assert.doesNotMatch(reviewerSees([header, linkAt("Next", "body > main > a")], [header, hero]), /recorded action 1/);
+  assert.match(reviewerSees([header, linkAt("Next", "body > main > a")], [header, hero]), /\nNo element the re-plan acted on is found by a locator of recorded action 2\.\n/);
+  // The same words in another frame are another element.
+  assert.match(reviewerSees([header], [{ ...relabelled, frame: ["iframe"] }]), /\nNo element the re-plan acted on is found by a locator of recorded action 1\.\n/);
+  // Nothing was acted on (a blocked plan, a navigate): nothing to compare, and the outcome says the rest.
+  assert.doesNotMatch(reviewerSees([header], []), /found by a locator/);
+  assert.doesNotMatch(reviewerSees([header], [{ verb: "navigate", value: "/start" }]), /found by a locator/);
+  assert.match(REVIEWER_SYSTEM, /An element the re-plan acted on is the recorded one only where the evidence shows it: a recorded locator that still finds it, or knowledge that says so\./);
+  assert.match(REVIEWER_SYSTEM, /never that an element was renamed, moved or removed unless it shows that/);
+});
+
+test("with replay off a divergent step the reviewer calls a behaviour change fails and keeps the recording; unsure asks for a human; a blocked fresh plan is judged too", async () => {
+  const changed = agentWith({
+    pages: [page([el("e1", "link", "Home")])],
+    data: recorded("Add to cart"),
+    replay: false,
+    script: { executor: [d("blocked", "", "", "there is no way to add anything")], reviewer: [{ verdict: "behavior-changed", reasoning: "the shop no longer sells this" }] },
+  });
+  await assert.rejects(changed.agent.do(INTENT), /^Error: behavior changed at step 1 \("add the product to the cart"\): the shop no longer sells this$/);
+  assert.match(changed.calls[1]!.request.prompt, /Re-plan outcome: blocked: there is no way to add anything/);
+  assert.match(changed.calls[1]!.request.prompt, /differs from the recording at action 1: nothing instead of click text "Add to cart"/);
+  assert.deepEqual(changed.data, recorded("Add to cart"));
+  const unsure = agentWith({
+    pages: [page([el("e1", "button", "Add to basket")]), page([])],
+    data: recorded("Add to cart"),
+    replay: false,
+    script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "unsure", reasoning: "could be either" }] },
+  });
+  await assert.rejects(unsure.agent.do(INTENT), /needs human review at step 1.*could be either/);
+  assert.deepEqual(unsure.data, recorded("Add to cart"));
+});
+
+test("replay off where exploration is off is refused before any step: nothing could run", () => {
+  assert.throws(() => agentWith({ pages: [cartPage], replay: false, explore: false }), /^Error: replay is off and exploration is off for environment "staging": every step would plan through the model, so nothing could run$/);
+});
+
+test("a miss on an explore-off environment fails as stale without calling a model", async () => {
+  const a = agentWith({ pages: [page([el("e1", "button", "Add to basket")])], data: recorded("Add to cart"), explore: false });
+  await assert.rejects(a.agent.do(INTENT), /recording stale at step 1/);
+  assert.equal(a.calls.length, 0);
+});
+
+test("a miss where exploration is allowed re-plans and a test-rot verdict updates the recording", async () => {
+  const renamed = page([el("e1", "button", "Add to basket")]);
+  const a = agentWith({
+    pages: [renamed, page([], "Cart: 1 item")],
+    data: recorded("Add to cart"),
+    script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "same button, new label" }] },
+  });
+  await a.agent.do(INTENT);
+  assert.deepEqual(a.calls.map((c) => c.role), ["executor", "executor", "reviewer"]);
+  assert.match(a.calls[2]!.request.prompt, /Re-plan outcome: done/);
+  assert.match(a.calls[2]!.request.prompt, /Recorded actions \(replay missed action 1: no element named Add to cart\):/);
+  assert.equal(a.calls[2]!.request.images, undefined, "the reviewer reads no screenshot");
+  assert.equal((a.data.t![KEY] as { actions: Action[] }).actions[0]?.fingerprint?.text, "Add to basket");
+  assert.equal(a.reports.length, 1);
+  assert.match(a.reports[0]!, /test rot: same button, new label/);
+  assert.match(a.reports[0]!, /\n  replay missed action 1: no element named Add to cart\n/);
+  assert.match(a.reports[0]!, /- click text "Add to cart"/);
+  assert.match(a.reports[0]!, /\+ click text "Add to basket"/);
+});
+
+test("a behavior-changed verdict fails with the reasoning and keeps the recording", async () => {
+  const a = agentWith({
+    pages: [page([el("e1", "link", "Home")])],
+    data: recorded("Add to cart"),
+    script: { executor: [d("blocked", "", "", "there is no way to add anything")], reviewer: [{ verdict: "behavior-changed", reasoning: "the shop no longer sells this" }] },
+  });
+  await assert.rejects(a.agent.do(INTENT), /behavior changed at step 1.*the shop no longer sells this/);
+  assert.match(a.calls[1]!.request.prompt, /Re-plan outcome: blocked: there is no way to add anything/);
+  assert.deepEqual(a.data, recorded("Add to cart"));
+});
+
+test("an unsure verdict fails and asks for a human", async () => {
+  const a = agentWith({
+    pages: [page([el("e1", "button", "Add to basket")]), page([])],
+    data: recorded("Add to cart"),
+    script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "unsure", reasoning: "could be either" }] },
+  });
+  await assert.rejects(a.agent.do(INTENT), /needs human review at step 1.*could be either/);
+});
+
+test("--heal forces a re-plan on a miss even where exploration is off", async () => {
+  const a = agentWith({
+    pages: [page([el("e1", "button", "Add to basket")]), page([])],
+    data: recorded("Add to cart"),
+    explore: false,
+    heal: true,
+    script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] },
+  });
+  await a.agent.do(INTENT);
+  assert.equal(a.calls.length, 3);
+});
+
+test("no recording with exploration off fails before any model call", async () => {
+  const a = agentWith({ pages: [cartPage], explore: false });
+  await assert.rejects(a.agent.do(INTENT), /no recording for step 1.*exploration is off for environment "staging"/);
+  assert.equal(a.calls.length, 0);
+});
+
+test("blocked on a first run fails with the reason", async () => {
+  const a = agentWith({ pages: [cartPage], script: { executor: [d("blocked", "", "", "no such product")] } });
+  await assert.rejects(a.agent.do(INTENT), /blocked at step 1.*no such product/);
+  assert.equal(a.data.t, undefined);
+});
+
+test("the step budget bounds planning", async () => {
+  const a = agentWith({ pages: [cartPage], stepBudget: 2, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await assert.rejects(a.agent.do(INTENT), /step budget of 2 exhausted/);
+  assert.equal(a.calls.length, 2);
+});
+
+test("an invalid ref is reported back to the model and not recorded", async () => {
+  const a = agentWith({ pages: [cartPage, page([])], script: { executor: [d("click", "e9"), d("click", "e1"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.match(a.calls[1]!.request.prompt, /Last attempt failed: .*e9/);
+  assert.doesNotMatch(a.calls[2]!.request.prompt, /Last attempt failed/);
+  assert.equal((a.data.t![KEY] as { actions: Action[] }).actions.length, 1);
+});
+
+test("steps and keys advance across do and assert calls", async () => {
+  const a = agentWith({
+    pages: [cartPage, page([], "Cart: 1 item")],
+    script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] },
+  });
+  await a.agent.do(INTENT);
+  await a.agent.assert("the cart shows one item");
+  assert.deepEqual(Object.keys(a.data.t!), [KEY, stepKey(1, "the cart shows one item")]);
+});
+
+test("executorPrompt renders the documented table", () => {
+  const snap: Snapshot = {
+    url: "http://app/x", title: "Shop", text: "Hello\nWorld",
+    elements: [el("e1", "link", "Home"), el("e2", "textbox", "Email", { value: "" }), el("e3", "combobox", "Country", { value: "US", options: ["US", "DE"] }), el("e4", "checkbox", "Agree", { checked: false })],
+    canScrollDown: true, canScrollUp: false,
+  };
+  const taken: Action[] = [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Add to cart" }] }];
+  const prompt = executorPrompt("buy", taken, snap, "ref \"e9\" is not in the table");
+  assert.equal(prompt, [
+    "Step: buy",
+    "Actions taken so far in this step:",
+    '1. click role button "Add to cart"',
+    'Last attempt failed: ref "e9" is not in the table',
+    "Page: http://app/x — Shop",
+    "Elements:",
+    "e1 | link | Home",
+    'e2 | textbox | Email | value=""',
+    'e3 | combobox | Country | value="US" | options: US, DE',
+    "e4 | checkbox | Agree | checked=false",
+    "Scroll: can scroll down",
+    "Visible text:",
+    "Hello",
+    "World",
+  ].join("\n"));
+  assert.match(executorPrompt("buy", [], snap), /Actions taken so far in this step:\nnone\n/);
+});
+
+const CLAIM = "the cart shows one item";
+const CKEY = stepKey(0, CLAIM);
+const redact = (t: string) => t.split("demo@shop.test").join("[redacted]");
+
+test("a step on an element whose words hold an account value is recorded with a gap there, and the element is still the recorded one when the step is planned again", async () => {
+  const account = () => [page([el("e1", "link", "Sign out demo@shop.test")]), page([], "Signed out")];
+  const first = agentWith({ pages: account(), script: { executor: [d("click", "e1"), d("done")] }, redact });
+  await first.agent.do("sign out");
+  const key = stepKey(0, "sign out");
+  assert.deepEqual(first.data.t![key], { intent: "sign out", actions: [{ verb: "click", targets: [{ kind: "text", value: "Sign out [redacted]" }], fingerprint: { tag: "button", text: "Sign out [redacted]" }, reaction: "screen" }] });
+  // Planned afresh (replay off), the executor's click on that link is the recorded action: no reviewer is asked whether the test rotted.
+  const again = agentWith({ pages: account(), data: first.data as Record<string, Record<string, Entry>>, replay: false, script: { executor: [d("click", "e1"), d("done")] }, redact });
+  await again.agent.do("sign out");
+  assert.deepEqual(again.calls.map((c) => c.role), ["executor"]);
+  // Another element is another action, gap or not.
+  const other = agentWith({ pages: [page([el("e1", "link", "Delete demo@shop.test")]), page([], "Gone")], data: first.data as Record<string, Record<string, Entry>>, replay: false, script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "behavior-changed", reasoning: "the link deletes the account now" }] }, redact });
+  await assert.rejects(other.agent.do("sign out"), /behavior changed at step 1/);
+});
+
+test("assert records the evidence the model quoted", async () => {
+  const a = agentWith({ pages: [page([], "Cart: 1 item")], script: { executor: [{ holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await a.agent.assert(CLAIM);
+  assert.deepEqual(a.data.t![CKEY], { claim: CLAIM, evidence: "Cart: 1 item" });
+  assert.match(a.calls[0]!.request.prompt, /Claim: the cart shows one item/);
+});
+
+test("assert fails with the model's reasoning when the claim does not hold", async () => {
+  const a = agentWith({ pages: [page([], "Cart: 0 items")], script: { executor: [{ holds: false, evidence: "", reasoning: "the cart is empty" }] } });
+  await assert.rejects(a.agent.assert(CLAIM), /assertion failed at step 1.*the cart is empty/);
+  assert.equal(a.data.t, undefined);
+});
+
+test("assert replays by checking the evidence is still visible, with zero model calls", async () => {
+  const a = agentWith({ pages: [page([], "Shop\nCart:  1 item\nMore")], data: { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } } });
+  await a.agent.assert(CLAIM);
+  assert.equal(a.calls.length, 0);
+});
+
+test("an assert that fails says why with an account value in the verifier's words redacted: its error is what state.json, a CI annotation and a sync's commit text carry", async () => {
+  const failing = agentWith({ pages: [page([], "Logged in as demo@shop.test")], script: { executor: [{ holds: false, evidence: "", reasoning: "the page greets demo@shop.test and shows no cart" }] }, redact });
+  await assert.rejects(failing.agent.assert(CLAIM), /^Error: assertion failed at step 1 \("the cart shows one item"\): the page greets \[redacted\] and shows no cart$/);
+  // A recorded claim whose evidence is gone and that no longer holds.
+  const changed = agentWith({ pages: [page([], "Welcome, guest")], data: { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } }, script: { executor: [{ holds: false, evidence: "", reasoning: "demo@shop.test was signed out" }] }, redact, heal: true });
+  await assert.rejects(changed.agent.assert(CLAIM), /^Error: behavior changed at step 1 \("the cart shows one item"\): evidence "Cart: 1 item" is gone and the claim no longer holds: \[redacted\] was signed out$/);
+  // A step the reviewer calls a behaviour change, or hands to a human, in words that quote the page.
+  for (const [verdict, said] of [["behavior-changed", "behavior changed"], ["unsure", "needs human review"]] as const) {
+    const step = agentWith({ pages: [page([el("e1", "link", "Home")])], data: recorded("Add to cart"), script: { executor: [d("blocked", "", "", "nothing to add")], reviewer: [{ verdict, reasoning: "demo@shop.test sees no shop" }] }, redact });
+    await assert.rejects(step.agent.do(INTENT), new RegExp(`^Error: ${said} at step 1 \\("add the product to the cart"\\): \\[redacted\\] sees no shop$`));
+  }
+  // A recording made before its evidence was redacted (an older version's) names the value: the stale error does not repeat it.
+  const stale = agentWith({ pages: [page([], "Welcome, guest")], data: { t: { [CKEY]: { claim: CLAIM, evidence: "Logged in as demo@shop.test" } } }, explore: false, redact });
+  await assert.rejects(stale.agent.assert(CLAIM), /^Error: recording stale at step 1 \("the cart shows one item"\): evidence "Logged in as \[redacted\]" is no longer visible; /);
+});
+
+test("redact hides an account value or a secret in the evidence an assert records and reports; the replay reads [redacted] as a gap, and an evidence that is all redaction re-verifies", async () => {
+  const a = agentWith({ pages: [page([], "Logged in as demo@shop.test")], script: { executor: [{ holds: true, evidence: "Logged in as demo@shop.test", reasoning: "greeted" }] }, redact });
+  await a.agent.assert(CLAIM);
+  assert.deepEqual(a.data.t![CKEY], { claim: CLAIM, evidence: "Logged in as [redacted]" });
+  assert.deepEqual(a.reports, ['omniqa: verified step 1 ("the cart shows one item"): "Logged in as [redacted]" (1 model call)']);
+  const replay = agentWith({ pages: [page([], "Shop\nLogged in as demo@shop.test\nMore")], data: structuredClone(a.data), explore: false });
+  await replay.agent.assert(CLAIM);
+  assert.equal(replay.calls.length, 0, "the text around the redaction is what the replay checks");
+  const gone = agentWith({ pages: [page([], "Welcome, guest")], data: structuredClone(a.data), explore: false });
+  await assert.rejects(gone.agent.assert(CLAIM), /recording stale at step 1/);
+  const bare = agentWith({ pages: [page([], "demo@shop.test")], data: { t: { [CKEY]: { claim: CLAIM, evidence: "[redacted]" } } }, script: { executor: [{ holds: true, evidence: "demo@shop.test", reasoning: "shown" }] }, redact });
+  await bare.agent.assert(CLAIM);
+  assert.equal(bare.calls.length, 1, "nothing but a redaction proves nothing on a replay: the verifier looks again");
+});
+
+test("assert replay waits for late evidence before judging it stale", async () => {
+  let snapshots = 0;
+  const late: Engine = { async snapshot() { return page([], ++snapshots < 3 ? "Loading" : "Cart: 1 item"); }, screenshot: async () => ({ png: SHOT, scale: 1 }), perform: () => Promise.reject(new Error("unused")), replay: () => Promise.reject(new Error("unused")) };
+  const a = agentWith({ pages: [], engine: late, data: { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } }, missTimeout: 2_000 });
+  await a.agent.assert(CLAIM);
+  assert.equal(a.calls.length, 0);
+  assert.equal(snapshots, 3);
+});
+
+test("assert re-verifies on a miss when exploration is allowed and fails as stale when it is not", async () => {
+  const data = { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } };
+  const healed = agentWith({ pages: [page([], "Basket: 1 item")], data: structuredClone(data), script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }] } });
+  await healed.agent.assert(CLAIM);
+  assert.deepEqual(healed.data.t![CKEY], { claim: CLAIM, evidence: "Basket: 1 item" });
+  assert.equal(healed.reports.length, 1);
+  const stale = agentWith({ pages: [page([], "Basket: 1 item")], data: structuredClone(data), explore: false });
+  await assert.rejects(stale.agent.assert(CLAIM), /recording stale at step 1/);
+  assert.equal(stale.calls.length, 0);
+});
+
+test("executorPrompt tells the model where its last action took the page", () => {
+  const before = { ...page([]), url: "http://app/type", title: "Type" };
+  const after = { ...page([]), url: "http://app/origin", title: "Origin" };
+  const taken: Action[] = [{ verb: "click", targets: [{ kind: "text", value: "Next" }] }];
+  assert.match(executorPrompt("go on", taken, after, undefined, before), /\n1\. click text "Next"\nLast action: the page went from http:\/\/app\/type to http:\/\/app\/origin\nPage:/);
+  assert.match(executorPrompt("go on", taken, before, undefined, before), /\nLast action: nothing on the page changed\nPage:/);
+  assert.match(executorPrompt("go on", taken, { ...before, text: "Saved" }, undefined, before), /\nLast action: the address stayed and what is on screen changed\nPage:/);
+  assert.doesNotMatch(executorPrompt("go on", [], after), /Last action/);
+});
+
+test("plan shows the executor the page before and after its last action", async () => {
+  const a = agentWith({ pages: [cartPage, { ...page([], "Cart: 1 item"), url: "http://app/cart" }], script: { executor: [d("click", "e1"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.doesNotMatch(a.calls[0]!.request.prompt, /Last action/);
+  assert.match(a.calls[1]!.request.prompt, /Last action: the page went from http:\/\/app\/ to http:\/\/app\/cart\n/);
+});
+
+const CHIPS_HIT: Hit = { file: "crawl/chips.md", heading: "Elements", snippet: "[Buy] for $9.99", body: "e4 | button | Buy for $9.99" };
+const ROUTES_HIT: Hit = { file: "repos/x/map.md", heading: "Routes", snippet: "`/[chips]`", body: "- `/chips` (src/routes.tsx)" };
+
+function fakeSearch(hits: Hit[]) {
+  const queries: string[] = [];
+  const search: Search = (query) => {
+    queries.push(query);
+    return hits;
+  };
+  return { search, queries };
+}
+
+function fakeMemory(fail = false) {
+  const entries: { kind: MemoryKind; title: string; body: string }[] = [];
+  const memory: Memory = {
+    async remember(kind, title, body) {
+      if (fail) throw new Error("disk full");
+      entries.push({ kind, title, body });
+    },
+  };
+  return { memory, entries };
+}
+
+test("a search decision feeds the hits into the following executor prompts and is traced", async () => {
+  const { search, queries } = fakeSearch([CHIPS_HIT]);
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], search, script: { executor: [d("search", "", "buy chips"), d("click", "e1"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(queries, ["buy chips"]);
+  const block = 'Knowledge for "buy chips":\n### crawl/chips.md › Elements\ne4 | button | Buy for $9.99\n';
+  assert.ok(a.calls[1]!.request.prompt.includes(`${block}Page:`), a.calls[1]!.request.prompt);
+  assert.ok(a.calls[2]!.request.prompt.includes(block));
+  assert.doesNotMatch(a.calls[0]!.request.prompt, /Knowledge for/);
+  assert.equal((a.data.t![KEY] as { actions: Action[] }).actions.length, 1);
+  assert.deepEqual(a.reports, ['omniqa: search "buy chips" -> 1 hits (crawl/chips.md › Elements)', 'omniqa: recorded step 1 ("add the product to the cart"): 3 model calls']);
+});
+
+test("a search decision without an index is reported back to the model", async () => {
+  const a = agentWith({ pages: [cartPage, page([])], script: { executor: [d("search", "", "chips"), d("click", "e1"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.match(a.calls[1]!.request.prompt, /Last attempt failed: knowledge search is not available/);
+  assert.doesNotMatch(a.calls[0]!.request.system, /search \(value = keywords/);
+});
+
+test("the executor learns the search verb only when an index is available, and every role sees product.yaml without the comments on its switches", async () => {
+  const { search } = fakeSearch([]);
+  const product = "name: Demo   # the demo\nenvironments:\n  local:\n    url: http://localhost   # the dev server\n    explore: true         # replay only; override per run with --allow-explore local\n";
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], search, product, script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await a.agent.do(INTENT);
+  await a.agent.assert("the cart shows one item");
+  assert.match(a.calls[0]!.request.system, /search \(value = keywords/);
+  for (const call of a.calls) assert.ok(call.request.system.endsWith("\n\nProduct (.omniqa/product.yaml):\nname: Demo   # the demo\nenvironments:\n  local:\n    url: http://localhost   # the dev server\n    explore: true"), call.request.system.slice(-80));
+});
+
+test("every role sees .omniqa/instructions.md after product.yaml when given", async () => {
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], product: "name: Demo\n", instructions: "Never pay.", script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await a.agent.do(INTENT);
+  await a.agent.assert("the cart shows one item");
+  for (const call of a.calls) assert.ok(call.request.system.endsWith("\n\nProduct (.omniqa/product.yaml):\nname: Demo\n\nProject instructions (.omniqa/instructions.md):\nNever pay."), call.request.system.slice(-120));
+});
+
+test("a heal shows the reviewer relevant knowledge and remembers the outcome", async () => {
+  const { search, queries } = fakeSearch([CHIPS_HIT]);
+  const { memory, entries } = fakeMemory();
+  const a = agentWith({
+    pages: [page([el("e1", "button", "Add to basket")]), page([], "Cart: 1 item")],
+    data: recorded("Add to cart"),
+    search,
+    memory,
+    script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "same button, new label" }] },
+  });
+  await a.agent.do(INTENT);
+  assert.deepEqual(queries, [INTENT]);
+  assert.match(a.calls[2]!.request.prompt, /\nRelevant knowledge:\n### crawl\/chips.md › Elements\ne4 \| button \| Buy for \$9.99\n/);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0]!.kind, "heals");
+  assert.equal(entries[0]!.title, "healed step 1 of t");
+  assert.match(entries[0]!.body, /^add the product to the cart\nreplay missed action 1: no element named Add to cart\n/);
+  assert.match(entries[0]!.body, /- click text "Add to cart"\n.*\+ click text "Add to basket"\nreviewer: same button, new label$/s);
+});
+
+test("a red verdict is remembered too, and a memory failure only shows in the trace", async () => {
+  const { memory, entries } = fakeMemory();
+  const red = agentWith({
+    pages: [page([el("e1", "link", "Home")])],
+    data: recorded("Add to cart"),
+    memory,
+    script: { executor: [d("blocked", "", "", "nothing to add")], reviewer: [{ verdict: "behavior-changed", reasoning: "the shop is gone" }] },
+  });
+  await assert.rejects(red.agent.do(INTENT), /behavior changed/);
+  assert.deepEqual(entries.map((e) => [e.kind, e.title]), [["heals", "behavior-changed at step 1 of t"]]);
+  assert.match(entries[0]!.body, /reviewer: the shop is gone$/);
+  // The memory is a tracked file: what a reviewer quotes of the page is redacted in it like everywhere else.
+  const quoted = fakeMemory();
+  const quoting = agentWith({ pages: [page([el("e1", "link", "Home")])], data: recorded("Add to cart"), memory: quoted.memory, redact, script: { executor: [d("blocked", "", "", "nothing to add")], reviewer: [{ verdict: "behavior-changed", reasoning: "demo@shop.test sees no shop" }] } });
+  await assert.rejects(quoting.agent.do(INTENT), /behavior changed/);
+  assert.match(quoted.entries[0]!.body, /reviewer: \[redacted\] sees no shop$/);
+  const failing = agentWith({
+    pages: [page([el("e1", "button", "Add to basket")]), page([])],
+    data: recorded("Add to cart"),
+    memory: fakeMemory(true).memory,
+    script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] },
+  });
+  await failing.agent.do(INTENT);
+  assert.ok(failing.reports.some((r) => /could not write memory: disk full/.test(r)), failing.reports.join("\n"));
+});
+
+test("ask answers a question from search hits with the chat model, traces the hits and remembers the fact", async () => {
+  const { search, queries } = fakeSearch([CHIPS_HIT, ROUTES_HIT]);
+  const { memory, entries } = fakeMemory();
+  const a = agentWith({ pages: [cartPage], search, memory, script: { chat: [{ answer: "Open /chips and press Buy.", sources: ["crawl/chips.md › Elements"] }] } });
+  const question = "how does a user buy chips?";
+  assert.equal(await a.agent.ask(question), "Open /chips and press Buy.");
+  assert.deepEqual(queries, [question]);
+  assert.equal(a.calls.length, 1);
+  assert.equal(a.calls[0]!.role, "chat");
+  assert.match(a.calls[0]!.request.prompt, /^Question: how does a user buy chips\?\nHits:\n### crawl\/chips.md › Elements\ne4 \| button \| Buy for \$9.99\n### repos\/x\/map.md › Routes\n- `\/chips` \(src\/routes.tsx\)$/);
+  assert.deepEqual(a.reports, [
+    'omniqa: search "how does a user buy chips?" -> 2 hits (crawl/chips.md › Elements, repos/x/map.md › Routes)',
+    "omniqa: answer: Open /chips and press Buy.",
+  ]);
+  assert.deepEqual(entries, [{ kind: "facts", title: question, body: "Open /chips and press Buy.\n\nSources: crawl/chips.md › Elements" }]);
+});
+
+test("ask without an index fails before any model call", async () => {
+  const a = agentWith({ pages: [cartPage] });
+  await assert.rejects(a.agent.ask("how?"), /knowledge search is not available/);
+  assert.equal(a.calls.length, 0);
+});
+
+test("renderHits caps bodies and says when there is nothing", () => {
+  assert.deepEqual(renderHits([]), ["no hits"]);
+  assert.deepEqual(renderHits([{ ...CHIPS_HIT, body: "x".repeat(20) }], 10), ["### crawl/chips.md › Elements", "xxxxxxxxxx…"]);
+});
+
+test("renderHits keeps the lines that mention the query when a chunk is too long to show whole", () => {
+  const body = ["- `/home` (routes.tsx)", "- `/chips` (routes.tsx)", "- `/about` (routes.tsx)", "- `/chips/history` (routes.tsx)", "- `/terms` (routes.tsx)"].join("\n");
+  assert.deepEqual(renderHits([{ ...ROUTES_HIT, body }], 60, "how does a user buy chips?"), [
+    "### repos/x/map.md › Routes",
+    ["- `/chips` (routes.tsx)", "- `/chips/history` (routes.tsx)", "… 3 more lines without the query words"].join("\n"),
+  ]);
+  assert.deepEqual(renderHits([{ ...ROUTES_HIT, body }], 60, "nothing matches"), ["### repos/x/map.md › Routes", `${body.slice(0, 60)}…`]);
+  assert.deepEqual(renderHits([{ ...ROUTES_HIT, body }], 1000, "chips"), ["### repos/x/map.md › Routes", body], "short chunks are shown whole");
+});
+
+test("deniedBy finds the first deny pattern inside any text, case-insensitively", () => {
+  assert.equal(deniedBy(["delete", " ", "/billing"], ["Delete account"]), "delete");
+  assert.equal(deniedBy(["delete", "/billing"], [undefined, "https://x/Billing/now"]), "/billing");
+  assert.equal(deniedBy(["delete"], ["Add to cart", undefined]), undefined);
+  assert.equal(deniedBy([], ["delete"]), undefined);
+});
+
+test("deniedBy reads the escapes of JSON and of markup wherever they stand: in a body that is no one document (a byte-order mark before it, a key written twice, a second document after it), in JSON a form field holds, in a character reference", () => {
+  const escaped = '"\\u0064elete-account"';
+  // As one document JSON.parse reads it: the reading there always was.
+  assert.equal(deniedBy(["delete-account"], [`{"action":${escaped}}`]), "delete-account");
+  // A byte-order mark makes it no document to JSON.parse; a parser that keeps a key's first value never sees the second;
+  // a server that reads one document of two reads the first.
+  assert.equal(deniedBy(["delete-account"], [`\uFEFF{"action":${escaped}}`]), "delete-account");
+  assert.equal(deniedBy(["delete-account"], [`{"action":${escaped},"action":"view"}`]), "delete-account");
+  assert.equal(deniedBy(["delete-account"], [`{"action":${escaped}}\n{"action":"view"}`]), "delete-account");
+  // JSON a form field holds: percent-decoded, it is JSON with its escapes still in it.
+  assert.equal(deniedBy(["delete-account"], [`payload=${encodeURIComponent(`{"action":${escaped}}`)}`]), "delete-account");
+  assert.equal(deniedBy(["/admin"], ['{"next":"\\/admin"}\n{}']), "/admin", "an escaped slash");
+  // A character reference of markup, by number or by its hexadecimal.
+  assert.equal(deniedBy(["delete-account"], ["<action>&#100;elete-account</action>"]), "delete-account");
+  assert.equal(deniedBy(["delete-account"], ["<action>&#x64;elete&#45;account</action>"]), "delete-account");
+  assert.equal(deniedBy(["delete-account"], ['{"action":"view-account"}', "<a>&#118;iew</a>"]), undefined);
+});
+
+test("deniedBy reads a text as a server does: percent-encoding, a form's plus and a JSON escape hide nothing from the list", () => {
+  assert.equal(deniedBy(["/admin"], ["https://x/%61dmin/users"]), "/admin");
+  assert.equal(deniedBy(["/admin"], ["https://x/login?next=%2Fadmin"]), "/admin");
+  assert.equal(deniedBy(["/admin"], ["https://x/%2561dmin"]), "/admin", "encoded twice, for a server behind another that decodes");
+  assert.equal(deniedBy(["delete-account"], ["action=delete%2Daccount"]), "delete-account");
+  assert.equal(deniedBy(["Delete account"], ["confirm=delete+account&x=1"]), "Delete account");
+  assert.equal(deniedBy(["delete-account"], ['{"action":"delete\\u002daccount"}']), "delete-account");
+  assert.equal(deniedBy(["/admin"], ['{"next":"\\/admin"}']), "/admin");
+  assert.equal(deniedBy(["/admin"], ["https://x/%61dmin?x=%ff&y=%"]), "/admin", "an escape that is none elsewhere in the text stops nothing");
+  // A path as servers put one together: slashes merged, a segment's parameters dropped, a backslash or an old %u escape read, a tab or a line break left out.
+  for (const path of ["/account//delete", "/account;jsessionid=1/delete", "/account%5Cdelete", "/account\\delete", "/%u0061ccount/delete", "/acc\nount/del\tete"]) {
+    assert.equal(deniedBy(["/account/delete"], [`https://x${path}`]), "/account/delete", JSON.stringify(path));
+  }
+  // What only looks encoded matches nothing more than it holds.
+  assert.equal(deniedBy(["/admin"], ["https://x/%61dmi", "100%", "a+b", '{"a":', "https://x/adm%69"]), undefined);
+});
+
+test("actionTexts lists the value, target names and fingerprint text of an action", () => {
+  assert.deepEqual(actionTexts({ verb: "navigate", value: "/x" }), ["/x"]);
+  assert.deepEqual(
+    actionTexts({ verb: "click", targets: [{ kind: "role", role: "button", name: "Delete" }, { kind: "text", value: "Delete now" }], fingerprint: { tag: "button", text: "Delete now" } }),
+    ["Delete", "Delete now", "Delete now"],
+  );
+});
+
+test("a decision on a denied element is blocked with the pattern before anything is performed", async () => {
+  const a = agentWith({ pages: [page([el("e1", "button", "Delete account")])], deny: ["delete"], script: { executor: [d("click", "e1")] } });
+  await assert.rejects(a.agent.do("remove the account"), /^Error: blocked at step 1 \("remove the account"\): click "Delete account" matches deny pattern "delete" for environment "staging"$/);
+  assert.equal(a.performed.length, 0);
+  assert.equal(a.calls.length, 1);
+  assert.equal(a.data.t, undefined);
+  assert.match(a.calls[0]!.request.system, /Denied in this environment, answer blocked instead of acting: "delete"/);
+  const unpointed = agentWith({ pages: [page([el("e1", "button", "Delete account")])], deny: ["delete"], script: { executor: [d("click", "e1", "", "because", { x: -1, y: -1 })] } });
+  await assert.rejects(unpointed.agent.do("remove the account"), /^Error: blocked at step 1 \("remove the account"\): click "Delete account" matches deny pattern "delete" for environment "staging"$/, "the deny gate comes before the point check: a denied click without a point is blocked, not asked for its point");
+  assert.equal(unpointed.calls.length, 1);
+  const plain = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [d("click", "e1"), d("done")] } });
+  await plain.agent.do(INTENT);
+  assert.doesNotMatch(plain.calls[0]!.request.system, /Denied in this environment/);
+});
+
+test("navigate to a denied url, a link whose href is denied, and any action on a denied page are blocked", async () => {
+  const nav = agentWith({ pages: [page([])], deny: ["/billing"], script: { executor: [d("navigate", "", "https://app/billing/x")] } });
+  await assert.rejects(nav.agent.do("pay"), /blocked at step 1 \("pay"\): navigate "https:\/\/app\/billing\/x" matches deny pattern "\/billing"/);
+  // The url is judged as the browser will open it: resolved against the page, with its dot segments gone.
+  const dotted = agentWith({ pages: [page([])], deny: ["/billing/pay"], script: { executor: [d("navigate", "", "/billing/x/../pay")] } });
+  await assert.rejects(dotted.agent.do("pay"), /blocked at step 1 \("pay"\): navigate "\/billing\/x\/\.\.\/pay" \(https?:\/\/[^)]*\/billing\/pay\) matches deny pattern "\/billing\/pay"/);
+  const link = agentWith({ pages: [page([el("e1", "link", "Bills", { href: "https://app/billing" })])], deny: ["/billing"], script: { executor: [d("click", "e1")] } });
+  await assert.rejects(link.agent.do("pay"), /click "Bills" \(https:\/\/app\/billing\) matches deny pattern "\/billing"/);
+  const onPage = agentWith({ pages: [{ ...page([el("e1", "button", "Confirm")]), url: "https://app/billing/cart" }], deny: ["/billing"], script: { executor: [d("click", "e1")] } });
+  await assert.rejects(onPage.agent.do("pay"), /blocked at step 1 \("pay"\): acting on https:\/\/app\/billing\/cart matches deny pattern "\/billing" for environment "staging"/);
+  assert.equal(onPage.calls.length, 0, "a denied page is refused before the executor is asked");
+  assert.equal(nav.performed.length + link.performed.length + onPage.performed.length, 0);
+});
+
+test("a form is denied by what sends it, also when Enter does: a press of Enter in a field is judged by its form's button and action, and a recorded one by what was noted of them", async () => {
+  // The click on the button is refused already; filling the confirmation field and pressing Enter sent the same form.
+  const confirm = page([el("e1", "textbox", "Type DELETE to confirm"), el("e2", "button", "Delete account")]);
+  const sends = (texts: string[]) => {
+    const { engine, performed } = fakeEngine([confirm]);
+    return { engine: { ...engine, submits: async () => texts }, performed };
+  };
+  const denied = sends(["Delete account", "https://app.test/account/delete"]);
+  const a = agentWith({ pages: [], engine: denied.engine, deny: ["Delete account"], script: { executor: [d("press", "e1", "Enter")] } });
+  await assert.rejects(a.agent.do("confirm"), /^Error: blocked at step 1 \("confirm"\): press "Type DELETE to confirm" sends its form by "Delete account", which matches deny pattern "Delete account" for environment "staging"$/);
+  assert.equal(denied.performed.length, 0);
+  // By the form's address too, and with the key held in a chord.
+  const byAction = sends(["Confirm", "https://app.test/account/delete"]);
+  const chord = agentWith({ pages: [], engine: byAction.engine, deny: ["/account/delete"], script: { executor: [d("press", "", "Shift+Enter")] } });
+  await assert.rejects(chord.agent.do("confirm"), /press "Shift\+Enter" sends its form by "https:\/\/app\.test\/account\/delete", which matches deny pattern "\/account\/delete"/);
+  // Another form, another key: sent, and what Enter sent it by is kept with the action for the replay to judge.
+  const search = sends(["Search", "https://app.test/search"]);
+  const allowed = agentWith({ pages: [], engine: search.engine, deny: ["Delete account"], script: { executor: [d("press", "e1", "Enter"), d("done")] } });
+  await allowed.agent.do("search");
+  assert.deepEqual(allowed.data.t![stepKey(0, "search")]!.actions!.map((x) => [x.verb, x.sends]), [["press", ["Search", "https://app.test/search"]]]);
+  const typed = sends(["Delete account"]);
+  const other = agentWith({ pages: [], engine: typed.engine, deny: ["Delete account"], script: { executor: [d("press", "e1", "Tab"), d("done")] } });
+  await other.agent.do("move on");
+  assert.equal(typed.performed.length, 1, "a key that sends nothing is not asked about");
+  const replayed = agentWith({ pages: [cartPage], data: { t: { [KEY]: { intent: INTENT, actions: [{ verb: "press", value: "Enter", targets: [{ kind: "role", role: "textbox", name: "Type DELETE to confirm" }], sends: ["Delete account"] }] } } }, deny: ["Delete account"] });
+  await assert.rejects(replayed.agent.do(INTENT), /denied at step 1 \("add the product to the cart"\): recorded action 1 press[^\n]* matches deny pattern "Delete account" for environment "staging"/);
+  assert.equal(replayed.replayed.length, 0);
+});
+
+test("a recorded action that matches a deny pattern is refused before replay, without a model call", async () => {
+  const a = agentWith({ pages: [cartPage], data: recorded("Delete"), deny: ["delete"] });
+  await assert.rejects(a.agent.do(INTENT), /denied at step 1 \("add the product to the cart"\): recorded action 1 click text "Delete" matches deny pattern "delete" for environment "staging"/);
+  assert.equal(a.calls.length, 0);
+  assert.equal(a.replayed.length, 0);
+});
+
+test("a heal whose re-plan hits a denied action fails without asking the reviewer", async () => {
+  const a = agentWith({
+    pages: [page([el("e1", "button", "Delete it")])],
+    data: recorded("Add to cart"),
+    deny: ["delete"],
+    script: { executor: [d("click", "e1")], reviewer: [{ verdict: "test-rot", reasoning: "never asked" }] },
+  });
+  await assert.rejects(a.agent.do(INTENT), /blocked at step 1 .*click "Delete it" matches deny pattern "delete"/);
+  assert.deepEqual(a.calls.map((c) => c.role), ["executor"]);
+  assert.deepEqual(a.data, recorded("Add to cart"));
+});
+
+test("assert replays evidence the verifier quoted from the page url or title, with zero model calls", async () => {
+  const snap: Snapshot = { ...page([], "Characters"), url: "https://app/categories/anime", title: "Anime posters and prints" };
+  const byUrl = agentWith({ pages: [snap], data: { t: { [CKEY]: { claim: CLAIM, evidence: "https://app/categories/anime" } } } });
+  await byUrl.agent.assert(CLAIM);
+  const byTitle = agentWith({ pages: [snap], data: { t: { [CKEY]: { claim: CLAIM, evidence: "Anime posters and prints" } } } });
+  await byTitle.agent.assert(CLAIM);
+  assert.equal(byUrl.calls.length + byTitle.calls.length, 0);
+});
+
+test("the verifier is told that the url and the title count as evidence", () => {
+  assert.match(VERIFIER_SYSTEM, /^You verify a claim/);
+  assert.match(VERIFIER_SYSTEM, /url and title[^.]*count as visible evidence/);
+  assert.match(VERIFIER_SYSTEM, /element table[^.]*counts as visible evidence/);
+});
+
+test("elementLine shows a link's target as a path on the same origin and in full elsewhere", () => {
+  assert.equal(elementLine(el("e1", "link", "Posters", { href: "https://shop.test/categories/posters?x=1" }), "https://shop.test/"), 'e1 | link | Posters | href=/categories/posters?x=1');
+  assert.equal(elementLine(el("e2", "link", "Blog", { href: "https://blog.example/" }), "https://shop.test/"), "e2 | link | Blog | href=https://blog.example/");
+  assert.equal(elementLine(el("e3", "button", "Go"), "https://shop.test/"), "e3 | button | Go");
+  assert.equal(elementLine(el("e4", "link", "Odd", { href: "not a url" }), "https://shop.test/"), "e4 | link | Odd | href=not a url");
+  assert.equal(elementLine(el("e5", "link", "Plain", { href: "https://shop.test/x" })), "e5 | link | Plain");
+});
+
+test("a replayed assert finds evidence quoted from any line the verifier was shown: a table row with its href, or the url — title line", async () => {
+  const shop = page([el("e1", "link", "Posters", { href: "http://app/categories/posters" })], "Browse");
+  for (const evidence of ["e1 | link | Posters | href=/categories/posters", "http://app/ — App"]) {
+    const data = { t: { [stepKey(0, "claim")]: { claim: "claim", evidence } } };
+    const a = agentWith({ pages: [shop], data });
+    await a.agent.assert("claim");
+    assert.equal(a.calls.length, 0, evidence);
+  }
+});
+
+test("a replayed assert matches a quoted table row without its ref, which drifts when elements are added before it", async () => {
+  const shifted = page([el("e1", "button", "Sign in"), el("e2", "button", "Accept"), el("e3", "link", "Posters", { href: "http://app/categories/posters" })], "Browse");
+  const data = { t: { [stepKey(0, "claim")]: { claim: "claim", evidence: "e1 | link | Posters | href=/categories/posters" } } };
+  const a = agentWith({ pages: [shifted], data });
+  await a.agent.assert("claim");
+  assert.equal(a.calls.length, 0);
+  const gone = agentWith({ pages: [page([el("e1", "link", "Anime")], "Browse")], data, explore: false });
+  await assert.rejects(gone.agent.assert("claim"), /recording stale at step 1/);
+});
+
+test("the project is named in reports and errors, with the model calls each step cost", async () => {
+  const first = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [d("click", "e1"), d("done")] }, project: "mobile" });
+  await first.agent.do(INTENT);
+  assert.deepEqual(first.reports, ['omniqa: recorded step 1 ("add the product to the cart") on mobile: 2 model calls']);
+  const verified = agentWith({ pages: [page([], "Cart: 1 item")], script: { executor: [{ holds: true, evidence: "Cart: 1 item", reasoning: "quoted" }] }, project: "mobile" });
+  await verified.agent.assert("the cart shows one item");
+  assert.deepEqual(verified.reports, ['omniqa: verified step 1 ("the cart shows one item") on mobile: "Cart: 1 item" (1 model call)']);
+  const healed = agentWith({
+    pages: [page([el("e1", "button", "Add to basket")]), page([], "Cart: 1 item")],
+    data: recorded("Add to cart"),
+    script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "same button, new label" }] },
+    project: "mobile",
+  });
+  await healed.agent.do(INTENT);
+  assert.match(healed.reports[0]!, /^omniqa: healed step 1 \("add the product to the cart"\) on mobile after 3 model calls \(test rot: same button, new label\)\n/);
+  const stale = agentWith({ pages: [page([el("e1", "button", "Add to basket")])], data: recorded("Add to cart"), explore: false, project: "mobile" });
+  await assert.rejects(stale.agent.do(INTENT), /recording stale at step 1 \("add the product to the cart"\) on mobile: action 1/);
+  const replayed = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart"), project: "mobile" });
+  await replayed.agent.do(INTENT);
+  assert.deepEqual(replayed.reports, [], "a replay costs nothing and says nothing");
+});
+
+test("without a project the messages read as before", async () => {
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [d("click", "e1"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(a.reports, ['omniqa: recorded step 1 ("add the product to the cart"): 2 model calls']);
+});
+
+test("on a read-only environment a fill decision is refused as soon as the executor answers: nothing performed, no reviewer, the environment and the switch named", async () => {
+  const a = agentWith({ pages: [page([el("e1", "textbox", "Email")])], mutations: false, script: { executor: [d("fill", "e1", "a@b.c")] } });
+  await assert.rejects(a.agent.do("enter the email"), /^Error: blocked at step 1 \("enter the email"\): fill "Email" would change environment "staging", which is read-only \(mutations: false in product\.yaml\)$/);
+  assert.equal(a.performed.length, 0);
+  assert.deepEqual(a.calls.map((c) => c.role), ["executor"]);
+  assert.match(a.calls[0]!.request.system, /This environment is read-only/);
+  const unpointed = agentWith({ pages: [page([el("e1", "textbox", "Email")])], mutations: false, script: { executor: [d("fill", "e1", "a@b.c", "because", { x: -1, y: -1 })] } });
+  await assert.rejects(unpointed.agent.do("enter the email"), /^Error: blocked at step 1 \("enter the email"\): fill "Email" would change environment "staging", which is read-only \(mutations: false in product\.yaml\)$/, "the read-only gate comes before the point check: a fill without a point is blocked, not asked for its point");
+  assert.equal(unpointed.calls.length, 1);
+  const rw = agentWith({ pages: [cartPage, cartPage], script: { executor: [d("click", "e1"), d("done")] } });
+  await rw.agent.do(INTENT);
+  assert.doesNotMatch(rw.calls[0]!.request.system, /read-only/);
+});
+
+test("on a read-only environment a click on a link proceeds; a click on a button and a key press are refused", async () => {
+  const a = agentWith({ pages: [page([el("e1", "link", "Checkout", { href: "http://app/checkout" })]), page([], "Checkout")], mutations: false, script: { executor: [d("click", "e1"), d("done")] } });
+  await a.agent.do("open the checkout");
+  assert.equal(a.performed.length, 1);
+  const b = agentWith({ pages: [cartPage], mutations: false, script: { executor: [d("click", "e1")] } });
+  await assert.rejects(b.agent.do(INTENT), /blocked at step 1 .*: click "Add to cart" would change environment "staging", which is read-only/);
+  assert.equal(b.performed.length, 0);
+  const c = agentWith({ pages: [cartPage], mutations: false, script: { executor: [d("press", "", "Enter")] } });
+  await assert.rejects(c.agent.do(INTENT), /press "Enter" would change environment "staging"/);
+});
+
+test("a recorded mutation is refused before replay on a read-only environment with zero model calls; a recorded link click replays", async () => {
+  const filled: Record<string, Record<string, Entry>> = { t: { [KEY]: { intent: INTENT, actions: [{ verb: "fill", targets: [{ kind: "label", value: "Email" }], value: "a@b.c" }] } } };
+  const a = agentWith({ pages: [cartPage], data: filled, mutations: false });
+  await assert.rejects(a.agent.do(INTENT), /^Error: denied at step 1 \("add the product to the cart"\): recorded action 1 fill label "Email" = "a@b\.c" would change environment "staging", which is read-only \(mutations: false in product\.yaml\)$/);
+  assert.equal(a.calls.length, 0);
+  assert.equal(a.replayed.length, 0);
+  const link: Record<string, Record<string, Entry>> = { t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", targets: [{ kind: "role", role: "link", name: "Checkout" }], fingerprint: { tag: "a", text: "Checkout" } }] } } };
+  const b = agentWith({ pages: [cartPage, cartPage], data: link, mutations: false });
+  await b.agent.do(INTENT);
+  assert.equal(b.replayed.length, 1);
+  assert.equal(b.calls.length, 0);
+});
+
+test("mutates and actionMutates: reading verbs and link clicks pass, everything else is a mutation", () => {
+  assert.equal(mutates(d("navigate", "", "http://app/x"), undefined), false);
+  assert.equal(mutates(d("scroll", "", "down"), undefined), false);
+  assert.equal(mutates(d("click", "e1"), el("e1", "link", "Home")), false);
+  assert.equal(mutates(d("click", "e1"), el("e1", "button", "Buy")), true);
+  assert.equal(mutates(d("check", "e1"), el("e1", "checkbox", "Terms")), true);
+  assert.equal(actionMutates({ verb: "click", fingerprint: { tag: "a", text: "Home" } }), false);
+  assert.equal(actionMutates({ verb: "click", targets: [{ kind: "text", value: "Buy" }], fingerprint: { tag: "button", text: "Buy" } }), true);
+  assert.equal(actionMutates({ verb: "select", value: "Red" }), true);
+  assert.equal(actionMutates({ verb: "wait" }), false);
+});
+
+test("on a device project the executor and the verifier are told the platform and the verbs that are not available", async () => {
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] }, platform: "ios", unsupported: { upload: "not supported on device projects" } });
+  await a.agent.do(INTENT);
+  await a.agent.assert("the cart has one item");
+  const note = deviceNote("ios", { upload: "not supported on device projects" });
+  assert.match(note, /^The page is the current screen of a native ios app/);
+  assert.match(note, /Not available here: upload \(not supported on device projects\)\.$/);
+  assert.ok(a.calls[0]!.request.system.includes(`\n${note}`), "executor system prompt carries the note");
+  assert.ok(a.calls[2]!.request.system.startsWith(`${VERIFIER_SYSTEM}\n${note}`), "verifier system prompt carries the note");
+  const safari = deviceNote("ios", {}, "Safari");
+  assert.match(safari, /^The page is the current screen of Safari on ios showing the product's web page: the page's headings, links, buttons, fields and text are the rows the native accessibility tree reports \(no DOM, network or console behind them\); the text field "Address" and the toolbar's Back, Forward, Share, Bookmarks and Tabs belong to the browser, not the page/);
+  assert.match(safari, /navigate opens a path of the site \(empty value: its start page again\); scroll swipes the screen once, "bottom" and "top" too\.$/);
+  const b = agentWith({ pages: [cartPage], script: { executor: [d("click", "e1"), d("done")] }, platform: "ios", browser: "Safari" });
+  await b.agent.do(INTENT);
+  assert.ok(b.calls[0]!.request.system.includes(`\n${safari}`), "a browser app's note names the browser");
+});
+
+test("the web executor's prompts are unchanged without a platform", async () => {
+  const a = agentWith({ pages: [cartPage, page([], "x")], script: { executor: [d("click", "e1"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.doesNotMatch(a.calls[0]!.request.system, /native/);
+});
+
+test("elementLine marks a disabled control", () => {
+  assert.equal(elementLine(el("e3", "button", "Done", { enabled: false })), "e3 | button | Done | disabled");
+  assert.equal(elementLine(el("e3", "button", "Done", { enabled: true })), "e3 | button | Done");
+});
+
+test("assert replay matches element-row evidence by role and name: several rows joined by '; ', refs and hrefs dropped, so a volatile href or a renumbered ref still replays with zero model calls", async () => {
+  const header = page([el("e5", "link", "Partner offers", { href: "https://partner.example/?userId=other&from=menu" }), el("e9", "link", "Discover", { href: "http://app/discover" }), el("e10", "link", "Feed", { href: "http://app/feed" })], "Welcome");
+  const evidence = "e3 | link | Partner offers | href=https://partner.example/?userId=5c0d9e21&from=menu; e36 | link | Discover | href=/discover; e40 | link | Feed | href=/feed";
+  const a = agentWith({ pages: [header], data: { t: { [CKEY]: { claim: CLAIM, evidence } } } });
+  await a.agent.assert(CLAIM);
+  assert.equal(a.calls.length, 0);
+  const lines = agentWith({ pages: [header], data: { t: { [CKEY]: { claim: CLAIM, evidence: "e1 | link | Partner offers | href=https://partner.example/?userId=other\ne2 | link | Discover | href=/discover\ne3 | link | Feed | href=/feed" } } } });
+  await lines.agent.assert(CLAIM);
+  assert.equal(lines.calls.length, 0, "rows quoted one per line replay too");
+  const gone = agentWith({ pages: [page([el("e5", "link", "Partner offers")], "Welcome")], data: { t: { [CKEY]: { claim: CLAIM, evidence } } }, explore: false });
+  await assert.rejects(gone.agent.assert(CLAIM), /recording stale at step 1/, "a row that is gone still misses");
+});
+
+test("a re-verified assert reports its model calls, so a run summary counts them", async () => {
+  const a = agentWith({ pages: [page([], "Basket: 1 item")], data: { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } }, script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }] } });
+  await a.agent.assert(CLAIM);
+  assert.match(a.reports[0] ?? "", /^omniqa: re-verified step 1 \("the cart shows one item"\): evidence "Cart: 1 item" -> "Basket: 1 item" \(renamed; 1 model call\)$/);
+});
+
+test("the executor is told to click a link the page shows rather than navigate to its address, so recordings follow the user's journey", async () => {
+  const a = agentWith({ pages: [page([el("e1", "link", "Anime", { href: "http://app/categories/anime" })])], script: { executor: [d("click", "e1"), d("done")] } });
+  await a.agent.do("open the Anime category");
+  assert.match(a.calls[0]!.request.system, /Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there\./);
+});
+
+test("a stale assert whose re-verification fails is a behaviour change, named like the reviewer's verdict", async () => {
+  const data = { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } };
+  const gone = agentWith({ pages: [page([], "Basket is empty")], data: structuredClone(data), script: { executor: [{ holds: false, evidence: "", reasoning: "the basket is empty" }] } });
+  await assert.rejects(gone.agent.assert(CLAIM), /^Error: behavior changed at step 1 \("the cart shows one item"\): evidence "Cart: 1 item" is gone and the claim no longer holds: the basket is empty$/);
+  assert.deepEqual(gone.data.t![CKEY], { claim: CLAIM, evidence: "Cart: 1 item" }, "the recording is kept for a human to judge");
+});
+
+/** The screenshot of an image-heavy page at `edge` pixels on its long edge: 8.3 MB of base64 at 1920 × 1080, shrinking only with the edge. pngSize reads the header only: padding stands in for the pixels. */
+const heavyShot = (edge: number) => ({ png: pngWithMarkers(edge, Math.round((edge * 9) / 16)).toString("base64").padEnd(Math.round((8_300_000 * edge) / 1920), "A"), scale: edge / 1920 });
+
+test("a model is shown the page once its picture stands still: a screenshot taken while the page moves is taken again, and an assert reads the elements after it", async () => {
+  // A form whose steps slide: after the click its elements are the next step's while the old step is still painted. A verifier
+  // shown that picture said what it saw, the old step, and a test of a page that worked failed.
+  const frame = (n: number) => pngWithMarkers(1280, 700 + n).toString("base64");
+  let shots = 0;
+  let reads = 0;
+  const sliding: Engine = {
+    async snapshot() { reads++; return page([], shots < 4 ? "Step 1 of 5" : "Step 2 of 5"); },
+    // three pictures of the slide, each another, then the page as it stays
+    screenshot: async () => ({ png: ++shots <= 3 ? frame(shots) : SHOT, scale: 1 }),
+    perform: () => Promise.reject(new Error("unused")),
+    replay: () => Promise.reject(new Error("unused")),
+  };
+  const a = agentWith({ pages: [], engine: sliding, replay: false, script: { executor: [{ holds: true, evidence: "Step 2 of 5", reasoning: "shown" }] } });
+  await a.agent.assert("the form is on its second step");
+  assert.deepEqual(a.calls.map((c) => c.request.images), [[SHOT]], "the picture that stayed, not one of the slide");
+  assert.equal(shots, 5, "taken until two in a row are the same");
+  assert.match(a.calls[0]!.request.prompt, /Step 2 of 5/, "the elements are read again after a picture that moved");
+  assert.equal(reads, 2);
+  // A page that never stands still (a video, a spinner) is waited for as long as the limit says, and the model gets the last picture.
+  let n = 0;
+  const restless: Engine = { ...sliding, async snapshot() { return page([], "Loading"); }, screenshot: async () => ({ png: frame(++n % 50), scale: 1 }) };
+  const b = agentWith({ pages: [], engine: restless, replay: false, settleTimeout: 250, script: { executor: [{ holds: true, evidence: "Loading", reasoning: "shown" }] } });
+  const started = Date.now();
+  await b.agent.assert("the page is loading");
+  assert.ok(Date.now() - started >= 250 && Date.now() - started < 1_500, "waited for the limit, no longer");
+  assert.equal(b.calls.length, 1);
+});
+
+test("every executor and verifier call carries the engine's screenshot, asked for at 1920 px on the long edge unless maxImageEdge says otherwise; one over 5 MB of base64 is asked for again with a shorter edge until it fits, and the model gets that one", async () => {
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await a.agent.do(INTENT);
+  await a.agent.assert(CLAIM);
+  assert.deepEqual(a.calls.map((c) => c.request.images), [[SHOT], [SHOT], [SHOT]]);
+  assert.deepEqual(a.edges, [1920, 1920, 1920, 1920, 1920, 1920], "each picture taken twice: it is shown once it stands still");
+  const capped = agentWith({ pages: [cartPage], maxImageEdge: 1568, script: { executor: [d("done")] } });
+  await capped.agent.do(INTENT);
+  assert.deepEqual(capped.edges, [1568, 1568]);
+  // An image-heavy page: its base64 shrinks only with the edge, so one shorter edge is not enough.
+  const edges: number[] = [];
+  const heavy: Engine = {
+    ...fakeEngine([cartPage, page([], "Cart: 1 item")]).engine,
+    async screenshot(maxEdge) {
+      edges.push(maxEdge);
+      return heavyShot(maxEdge);
+    },
+  };
+  const big = agentWith({ pages: [], engine: heavy, script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await big.agent.do(INTENT);
+  await big.agent.assert(CLAIM);
+  assert.deepEqual(edges, [1920, 1341, 1120, 1120, 1920, 1341, 1120, 1120, 1920, 1341, 1120, 1120], "the second picture is asked for at the edge that fitted");
+  assert.deepEqual(big.calls.map((c) => [c.request.images?.length, pngSize(c.request.images![0]!).width, c.request.images![0]!.length <= MAX_SCREENSHOT_BYTES]), [[1, 1120, true], [1, 1120, true], [1, 1120, true]]);
+  // An engine that does not scale down, 8.3 MB at 1920 × 1080 whatever edge it is asked for, fails the step instead of being asked for ever. Its
+  // capture takes a turn of the event loop, as a real one does, so against the clock an agent that kept asking fails here instead of hanging the file.
+  const full = heavyShot(1920);
+  const stubborn: Engine = { ...fakeEngine([cartPage]).engine, screenshot: () => sleep(0, full, { ref: false }) };
+  const stuck = agentWith({ pages: [], engine: stubborn, script: { executor: [d("done")] } });
+  const late = sleep(2_000, "no answer within 2 s", { ref: false });
+  assert.equal(await Promise.race([stuck.agent.do(INTENT).then(() => "done", (e: Error) => e.message), late]), `the screenshot is 1920 × 1080 pixels, over the 1341 asked for on its long edge to bring its base64 under ${MAX_SCREENSHOT_BYTES} bytes`);
+  assert.equal(stuck.calls.length, 0, "the executor is never asked");
+});
+
+test("the verifier's screenshot is taken after the polling for the recorded evidence, which reads the text snapshot only: twice, the same picture, and no more", async () => {
+  let snapshots = 0;
+  const edges: number[] = [];
+  const polled: Engine = {
+    async snapshot() { snapshots++; return page([], "Basket: 1 item"); },
+    async screenshot(maxEdge) { edges.push(maxEdge); return { png: SHOT, scale: 1 }; },
+    perform: () => Promise.reject(new Error("unused")),
+    replay: () => Promise.reject(new Error("unused")),
+  };
+  const a = agentWith({ pages: [], engine: polled, missTimeout: 300, data: { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } }, script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }] } });
+  await a.agent.assert(CLAIM);
+  assert.ok(snapshots > 1, `${snapshots} text snapshots while the evidence was awaited`);
+  assert.deepEqual(edges, [1920, 1920]);
+  assert.deepEqual(a.calls[0]!.request.images, [SHOT]);
+});
+
+test("the verifier is told that the screenshot decides for quotes of page text, while the url, the title and the table's own attributes, a label among them, still count", () => {
+  assert.match(VERIFIER_SYSTEM, /The screenshot decides for quotes of the page's text: one whose words the screenshot does not show \(behind a dialog, covered, cut off\) does not prove a claim, while the url, the title and the table's own attributes \(a field's value, a checkbox's state, a link's target, a label\) still count\.\n/);
+});
+
+test("the decision carries the point where the executor sees its element, and the executor is told the table has no positions and an unseen element calls for a scroll or blocked", () => {
+  assert.deepEqual(DECISION_SCHEMA.required, ["verb", "ref", "value", "x", "y", "reason"]);
+  assert.deepEqual([DECISION_SCHEMA.properties?.x?.type, DECISION_SCHEMA.properties?.y?.type], ["integer", "integer"]);
+  assert.match(EXECUTOR_SYSTEM, /\nPoints: the table has no positions; the screenshot shows where things are\. An action on an element \(click, fill, select, check, upload, and press with a ref\) also answers x and y, the centre of that element as you see it in the screenshot/);
+  assert.match(EXECUTOR_SYSTEM, /An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point\./);
+  // a footer on a long page is one action away, not a model call per screen
+  assert.match(EXECUTOR_SYSTEM, /\| scroll \(value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page\) \|/);
+});
+
+test("an element's point is divided by the screenshot's scale before perform, so the engine receives page units; an action without an element gets -1, and so does a press with a ref on a device project, whose key goes to the app", async () => {
+  const a = agentWith({ pages: [cartPage], scale: 0.5, script: { executor: [d("click", "e1", "", "because", { x: 100, y: 40 }), d("press", "", "Enter", "because", { x: 3, y: 4 }), d("press", "e1", "Enter", "because", { x: 100, y: 40 }), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(a.performed.map((p) => [p.verb, p.x, p.y]), [["click", 200, 80], ["press", -1, -1], ["press", 200, 80]]);
+  const ios = agentWith({ pages: [cartPage], platform: "ios", script: { executor: [d("press", "e1", "Enter", "because", { x: -1, y: -1 }), d("done")] } });
+  await ios.agent.do(INTENT);
+  assert.deepEqual(ios.performed.map((p) => [p.verb, p.ref, p.x, p.y]), [["press", "e1", -1, -1]], "performed without a point, not refused for want of one");
+});
+
+test("an element action without a point, or with one outside the screenshot, is refused before perform: the next prompt asks for the point where the element is seen", async () => {
+  const a = agentWith({ pages: [cartPage, page([])], script: { executor: [d("click", "e1", "", "because", { x: -1, y: -1 }), d("click", "e1", "", "because", { x: 1280, y: 10 }), d("click", "e1"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.equal(a.performed.length, 1);
+  assert.match(a.calls[1]!.request.prompt, /^Last attempt failed: no point for e1 "Add to cart": answer x and y, the centre of the element where you see it in the screenshot \(1280 × 720 pixels\)$/m);
+  assert.match(a.calls[2]!.request.prompt, /^Last attempt failed: point \(1280, 10\) is outside the screenshot for e1 "Add to cart": answer x and y, /m);
+  assert.doesNotMatch(a.calls[3]!.request.prompt, /Last attempt failed/);
+});
+
+/** The fake engine behind a confirmation that refuses every point left of x = 100, the way a cookie banner over the left of the page would; `why` is what the refusal says is there. */
+function bannerEngine(pages: Snapshot[], why = 'the topmost element there is div "We use cookies…"') {
+  const fake = fakeEngine(pages);
+  const engine: Engine = {
+    ...fake.engine,
+    async perform(decision, snapshot) {
+      const element = snapshot.elements.find((e) => e.ref === decision.ref);
+      if (element !== undefined && decision.x < 100) throw refusePoint(decision, element, why);
+      return fake.engine.perform(decision, snapshot);
+    },
+  };
+  return { ...fake, engine };
+}
+
+test("a refused point reaches the next prompt as the engine's one line; the next decision is planned on a fresh snapshot and screenshot and runs once it is confirmed", async () => {
+  const banner = bannerEngine([cartPage, page([], "Cart: 1 item")]);
+  const a = agentWith({ pages: [], engine: banner.engine, script: { executor: [d("click", "e1", "", "because", { x: 40, y: 12 }), d("click", "e1", "", "because", { x: 150, y: 12 }), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.match(a.calls[1]!.request.prompt, /^Last attempt failed: point \(40, 12\) is not on e1 "Add to cart": the topmost element there is div "We use cookies…"$/m);
+  assert.equal(banner.performed.length, 1, "only the confirmed click ran");
+  assert.deepEqual(banner.edges, [1920, 1920, 1920, 1920, 1920, 1920], "a screenshot for every decision, taken twice to see it stand still");
+  assert.deepEqual(a.data.t![KEY], recorded("Add to cart").t![KEY], "recorded as today");
+});
+
+test("a step whose budget runs out on refused points fails with the last refusal as its reason, an account value in it redacted like the report lines", async () => {
+  const banner = bannerEngine([cartPage]);
+  const a = agentWith({ pages: [], engine: banner.engine, stepBudget: 2, script: { executor: [d("click", "e1", "", "because", { x: 40, y: 12 }), d("click", "e1", "", "because", { x: 41, y: 12 })] } });
+  await assert.rejects(a.agent.do(INTENT), /^Error: step budget of 2 exhausted at step 1 \("add the product to the cart"\); last error: point \(41, 12\) is not on e1 "Add to cart": the topmost element there is div "We use cookies…"$/);
+  assert.equal(banner.performed.length, 0);
+  // A refusal names what the page shows over the point, a signed-in account's email among it, and the error reaches Playwright's output and the CI logs.
+  const signedIn = agentWith({ pages: [], engine: bannerEngine([cartPage], 'the topmost element there is div "Logged in as demo@shop.test"').engine, stepBudget: 1, script: { executor: [d("click", "e1", "", "because", { x: 40, y: 12 })] }, redact });
+  await assert.rejects(signedIn.agent.do(INTENT), /^Error: step budget of 1 exhausted at step 1 \("add the product to the cart"\); last error: point \(40, 12\) is not on e1 "Add to cart": the topmost element there is div "Logged in as \[redacted\]"$/);
+});
+
+test("refusePoint gives the model's own point back, rounded, and what is there: a PointRefused", () => {
+  const e = refusePoint({ x: 811.6, y: 440.2 }, el("e3", "button", "Add to cart"), 'the topmost element there is div "We use cookies…"');
+  assert.ok(e instanceof PointRefused);
+  assert.equal(e.message, 'point (812, 440) is not on e3 "Add to cart": the topmost element there is div "We use cookies…"');
+});
+
+test("reactionOf reads what a page did in answer from its snapshot before and after: another address, another screen, or nothing", () => {
+  const before = page([el("e1", "button", "Add to cart"), el("e2", "textbox", "Coupon", { value: "" })], "Cart: 0 items");
+  assert.equal(reactionOf(before, structuredClone(before)), "none");
+  assert.equal(reactionOf(before, { ...before, url: "http://app/#contact" }), "address", "a fragment counts");
+  assert.equal(reactionOf(before, { ...before, text: "Cart: 1 item" }), "screen");
+  assert.equal(reactionOf(before, { ...before, title: "Cart" }), "screen");
+  assert.equal(reactionOf(before, page([el("e1", "button", "Add to cart"), el("e2", "textbox", "Coupon", { value: "SAVE" })], "Cart: 0 items")), "screen", "a field's value is on screen");
+  assert.equal(reactionOf(before, page([el("e5", "button", "Add to cart"), el("e6", "textbox", "Coupon", { value: "" })], "Cart: 0 items")), "none", "a ref is renumbered, which is no change");
+  assert.equal(reactionOf(page([el("e1", "link", "Home", { href: "http://app/?visit=1" })]), page([el("e1", "link", "Home", { href: "http://app/?visit=2" })])), "none", "where a link leads is not on screen");
+  assert.equal(reactionOf(before, { ...before, url: "http://app/cart", text: "Cart: 1 item" }), "address", "the address first");
+});
+
+test("the executor is told never to reach a step's goal another way when the control it names changed nothing", () => {
+  assert.match(EXECUTOR_SYSTEM, /When the control a step names changed nothing on the page, do not reach the step's goal another way \(another control, a scroll to where it would have led, a navigate to its address\): answer blocked\./);
+});
+
+test("a cached run fails the step where a recorded action no longer gets its reaction: no model is asked, the memory keeps a note and the recording stays", async () => {
+  const { memory, entries } = fakeMemory();
+  const dead = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart"), memory, explore: false });
+  await assert.rejects(dead.agent.do(INTENT), /^Error: behavior changed at step 1 \("add the product to the cart"\): click text "Add to cart" changed nothing on the page; when recorded it changed what is on screen$/);
+  assert.equal(dead.calls.length, 0);
+  assert.equal(dead.replayed.length, 1);
+  assert.deepEqual(entries, [{ kind: "heals", title: "behavior-changed at step 1 of t", body: 'add the product to the cart\nclick text "Add to cart" changed nothing on the page; when recorded it changed what is on screen' }]);
+  assert.deepEqual(dead.data, recorded("Add to cart"));
+  const link = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart", "address") });
+  await assert.rejects(link.agent.do(INTENT), /changed nothing on the page; when recorded it changed the page's address$/);
+  const checkout: Action = { verb: "click", targets: [{ kind: "text", value: "Checkout" }], fingerprint: { tag: "button", text: "Checkout" }, reaction: "screen" };
+  const two = { t: { [KEY]: { intent: INTENT, actions: [...(recorded("Add to cart").t![KEY] as DoEntry).actions, checkout] } } };
+  const stopped = agentWith({ pages: [cartPage, cartPage, page([], "Paid")], data: two });
+  await assert.rejects(stopped.agent.do(INTENT), /^Error: behavior changed at step 1 /);
+  assert.equal(stopped.replayed.length, 1, "nothing more is done in the step");
+});
+
+test("with replay off an action that repeats its recording and gets no reaction ends the step before the next model call", async () => {
+  const a = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart"), replay: false, script: { executor: [d("click", "e1"), d("done")] } });
+  await assert.rejects(a.agent.do(INTENT), /^Error: behavior changed at step 1 \("add the product to the cart"\): click text "Add to cart" changed nothing on the page; when recorded it changed what is on screen$/);
+  assert.equal(a.calls.length, 1, "the executor is not asked again, and no reviewer is");
+  assert.equal(a.performed.length, 1);
+  assert.deepEqual(a.data, recorded("Add to cart"));
+});
+
+test("a reaction that comes late is waited for within the miss timeout, and an action recorded as none costs no read of the page", async () => {
+  let snapshots = 0;
+  let replayedAt = Infinity;
+  const late: Engine = {
+    async snapshot() { return ++snapshots - replayedAt > 2 ? page([], "Cart: 1 item") : cartPage; },
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    perform: () => Promise.reject(new Error("unused")),
+    async replay() { replayedAt = snapshots; },
+  };
+  const waited = agentWith({ pages: [], engine: late, data: recorded("Add to cart"), missTimeout: 2_000 });
+  await waited.agent.do(INTENT);
+  assert.equal(snapshots, 4, "one read before the click, then one every 100 ms until the page changed");
+  snapshots = 0;
+  replayedAt = Infinity;
+  const quiet = agentWith({ pages: [], engine: late, data: recorded("Add to cart", "none"), missTimeout: 2_000 });
+  await quiet.agent.do(INTENT);
+  assert.equal(snapshots, 0);
+});
+
+test("only whether the page answered is checked: another kind of reaction passes, and one where none was recorded leaves the recording as it is", async () => {
+  const moved = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart", "address") });
+  await moved.agent.do(INTENT);
+  assert.deepEqual(moved.data, recorded("Add to cart", "address"));
+  const now = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart", "none") });
+  await now.agent.do(INTENT);
+  assert.deepEqual(now.data, recorded("Add to cart", "none"));
+  assert.deepEqual(now.reports, []);
+});
+
+test("a first recording keeps each action's reaction, a scroll has none, and a heal keeps what its run saw", async () => {
+  const kind = async (after: Snapshot) => {
+    const a = agentWith({ pages: [cartPage, after], script: { executor: [d("click", "e1"), d("done")] } });
+    await a.agent.do(INTENT);
+    return (a.data.t![KEY] as DoEntry).actions[0]!.reaction;
+  };
+  assert.equal(await kind(page([], "Cart: 1 item")), "screen");
+  assert.equal(await kind({ ...cartPage, url: "http://app/cart" }), "address");
+  assert.equal(await kind(cartPage), "none");
+  const scrolled = agentWith({ pages: [cartPage, cartPage, page([], "Cart: 1 item")], script: { executor: [d("scroll", "", "down"), d("click", "e1"), d("done")] } });
+  await scrolled.agent.do(INTENT);
+  assert.deepEqual((scrolled.data.t![KEY] as DoEntry).actions.map((x) => [x.verb, x.reaction]), [["scroll", undefined], ["click", "screen"]]);
+  const healed = agentWith({ pages: [page([el("e1", "button", "Add to basket")]), page([], "Basket: 1 item")], data: recorded("Add to cart"), script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] } });
+  await healed.agent.do(INTENT);
+  assert.deepEqual((healed.data.t![KEY] as DoEntry).actions, [{ verb: "click", targets: [{ kind: "text", value: "Add to basket" }], fingerprint: { tag: "button", text: "Add to basket" }, reaction: "screen" }]);
+});
+
+test("a recording without reactions is filled in by the first run in which its step passes, cached or agentic, and the run says so once", async () => {
+  const cached = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart", null) });
+  await cached.agent.do(INTENT);
+  assert.deepEqual(cached.data, recorded("Add to cart"));
+  assert.deepEqual(cached.reports, ['omniqa: recorded the reactions of step 1 ("add the product to the cart")']);
+  assert.equal(cached.calls.length, 0);
+  const quiet = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart", null) });
+  await quiet.agent.do(INTENT);
+  assert.deepEqual(quiet.data, recorded("Add to cart", "none"), "what the product did on that run is the baseline");
+  const agentic = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart", null), replay: false, script: { executor: [d("click", "e1"), d("done")] } });
+  await agentic.agent.do(INTENT);
+  assert.deepEqual(agentic.data, recorded("Add to cart"));
+  assert.deepEqual(agentic.reports, ['omniqa: recorded the reactions of step 1 ("add the product to the cart")', 'omniqa: planned step 1 ("add the product to the cart"): 1 model call']);
+  const again = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: structuredClone(cached.data) });
+  await again.agent.do(INTENT);
+  assert.deepEqual(again.reports, [], "written once");
+});
+
+test("a project that replays another project's actions is held to their reactions and writes none of its own", async () => {
+  const mobile = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart", null), owns: false, project: "mobile" });
+  await mobile.agent.do(INTENT);
+  assert.deepEqual(mobile.data, recorded("Add to cart", null));
+  assert.deepEqual(mobile.reports, []);
+  const held = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart"), owns: false, project: "mobile" });
+  await assert.rejects(held.agent.do(INTENT), /^Error: behavior changed at step 1 \("add the product to the cart"\) on mobile: click text "Add to cart" changed nothing on the page; /);
+});

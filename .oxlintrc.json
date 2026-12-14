@@ -1,0 +1,6 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": { "correctness": "error", "suspicious": "warn" },
+  "rules": { "no-underscore-dangle": ["warn", { "allow": ["__omniqa"] }] },
+  "ignorePatterns": ["dist", "node_modules", "packages/*/src/vendor", "packages/browser/src/injected/stringUtils.js", "packages/browser/src/injected/domUtils.js", "packages/browser/src/injected/roleUtils.js", "packages/browser/src/injected/selectorUtils.js", "packages/browser/src/injected/roleSelectorEngine.js"]
+}

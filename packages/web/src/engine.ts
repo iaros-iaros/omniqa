@@ -1,0 +1,321 @@
+import { resolve, sep } from "node:path";
+import type { FrameLike, LocatorLike, PageLike } from "./driver.ts";
+import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
+import { hostPatterns, linkedPatterns } from "./hosts.ts";
+import { cssPathOf, describeElement, frameRoot, hitTest, resolveTarget } from "./locators.ts";
+import { shrinkPng } from "./png.ts";
+import { takeSnapshot, type WebSnapshot } from "./snapshot.ts";
+
+export interface WebEngineOptions {
+  testIdAttribute: string;
+  /** Upload paths in recordings are relative to this directory, and an upload takes a file under it and no other. */
+  rootDir: string;
+  /** The environment's url. With it, `navigate` opens a page of the product's own hosts and nothing else. */
+  baseURL?: string;
+  /** The hosts the product links to that `.omniqa/approved-hosts.yaml` says `tests: true` for: `navigate` opens their pages too (a mail catcher, a sign-in on another host). */
+  linkedHosts?: string[];
+  /** Per-action timeout in ms. Default 10 s. */
+  actionTimeout?: number;
+  /** How long replay waits for a recorded element before declaring a miss, in ms. Default 5 s. */
+  missTimeout?: number;
+  /** A frame before each action and for each attempt that is refused: what a failure report shows of the step. */
+  film?: Film;
+}
+
+/** An action's value as a frame carries it: none for an action that has none. */
+const valued = (value: string): { value?: string } => (value === "" ? {} : { value });
+
+/** A JPEG's width, from its frame header (the SOF segment): what a capture's pixels per CSS pixel are read off. */
+export function jpegWidth(jpeg: Buffer): number {
+  for (let at = 2; at + 9 < jpeg.length; at += 2 + jpeg.readUInt16BE(at + 2)) {
+    const marker = jpeg[at + 1] as number;
+    if (jpeg[at] !== 0xff) break;
+    // SOF0 to SOF15, without the three of that range that are no frame header (DHT, JPG, DAC).
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return jpeg.readUInt16BE(at + 7);
+  }
+  throw new Error("the capture is not a JPEG");
+}
+
+
+const ELEMENT_VERBS = new Set<Verb>(["click", "fill", "select", "check", "press", "upload"]);
+
+/** The driver buries why an action kept waiting (an overlay, a hidden or disabled element) in its call log, as Playwright did; the executor only reads the first line. */
+export function explained(err: Error): Error {
+  const [first, ...log] = err.message.split("\n");
+  const why = log.map((l) => l.trim().replace(/^- /, "")).filter((l) => /intercepts pointer events|not visible|not enabled|not editable|not attached|not stable|outside of the viewport/.test(l)).pop();
+  if (why === undefined) return err;
+  err.message = [`${first} ${why}`, ...log].join("\n");
+  return err;
+}
+const SCROLL_PX = 560;
+/** The wheel per scroll value. bottom and top are one wheel far past any page, which the browser stops at the end of what scrolls under the pointer: a footer ten screens down is one action, not a model call per screen (seen on the dogfood: 16 scrolls to a footer, 8 actions a step in the writer's session). */
+const WHEEL: Record<string, number> = { down: SCROLL_PX, up: -SCROLL_PX, bottom: 1_000_000, top: -1_000_000 };
+
+/** The web engine: snapshots through the vendored script, acts through locator candidates, replays recordings. */
+export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine {
+  const timeout = opts.actionTimeout ?? 10_000;
+  const missTimeout = opts.missTimeout ?? 5_000;
+  // ponytail: a fixed 100 ms settle after every action; replace with a DOM-quiet wait if pages with slow handlers flake.
+  const settle = () => page.waitForTimeout(100);
+  /** Image pixels per CSS pixel of the last screenshot: a refusal gives the model its own point back in them. */
+  let shot = 1;
+
+  // The model reads the page, and a page may hold text written for it. Two of its actions take a value that reaches past the
+  // page, so code keeps each inside what a test is about: a file of the test directory, a page of the product.
+  /** ponytail: by the path as it is written; a link inside the test directory that points out of it is the project's own doing. */
+  const uploadFile = (value: string): string => {
+    const file = resolve(opts.rootDir, value);
+    if (!file.startsWith(resolve(opts.rootDir) + sep)) throw new Error(`upload takes a file of the test directory (${opts.rootDir}), and ${JSON.stringify(value)} is outside it`);
+    return file;
+  };
+  const own = opts.baseURL === undefined ? undefined : [...hostPatterns(opts.baseURL), ...linkedPatterns(opts.linkedHosts ?? [])].map((pattern) => new RegExp(pattern));
+  /** Refuses a url that is no page of the product: another site (where the url itself could carry what the model has read), a file, a script. */
+  const onProduct = (value: string): void => {
+    if (own === undefined) return;
+    const url = URL.parse(value, opts.baseURL);
+    const web = url !== null && /^https?:$/.test(url.protocol);
+    if (web && own.some((host) => host.test(`${url.hostname}:${url.port || (url.protocol === "https:" ? "443" : "80")}`))) return;
+    const linked = opts.linkedHosts ?? [];
+    throw new Error(`navigate stays on the product (${new URL(opts.baseURL as string).hostname})${linked.length === 0 ? "" : ` and the hosts .omniqa/approved-hosts.yaml says tests: true for (${linked.join(", ")})`}: ${JSON.stringify(value)} is ${web ? `on ${url.hostname}` : "no page of a site"}`);
+  };
+
+  /**
+   * Image pixels per CSS pixel of a capture `width` pixels wide. They are the page's zoom: below 1 on a phone-sized page without a viewport meta, which
+   * shows a 980-pixel layout zoomed out to the screen. Not the image's width over the visual viewport's: that width leaves out a classic scrollbar,
+   * which the capture shows. And Firefox has no capture at one image pixel per CSS pixel: on a viewport of two device pixels per CSS pixel its image is
+   * twice as wide, and a point read off it would land at twice its coordinates. The image's own width says which it is, against the window's (a
+   * classic scrollbar is in both).
+   * ponytail: a page zoomed in and panned (a visual viewport offset) would shift every point; add visualViewport.offsetLeft and offsetTop if one ever is.
+   */
+  async function pixelsOf(width: number): Promise<number> {
+    const { zoom, device, inner } = await page.evaluate(() => ({ zoom: window.visualViewport?.scale ?? 1, device: window.devicePixelRatio, inner: window.innerWidth }));
+    return zoom * (Math.abs(width - inner * zoom * device) < Math.abs(width - inner * zoom) ? device : 1);
+  }
+
+  /** The visual viewport as a PNG whose long edge is at most `maxEdge`, and its image pixels per CSS pixel. */
+  async function capture(maxEdge: number): Promise<Screenshot> {
+    // The visual viewport at one image pixel per screen pixel; over the cap it is scaled down in OmniQA's own process (node:zlib, shrinkPng), never in the page.
+    // The carets are left alone (caret: "initial"; hiding them would set caret-color on every input and leave style="" behind). And like an action the
+    // screenshot times out: the driver waits for the page's fonts first, so a page whose fonts never settle would otherwise hang the test.
+    const image = await page.screenshot({ scale: "css", caret: "initial", timeout });
+    // The PNG's IHDR (bytes 16 to 23) gives its size: a capture that the shrunk one replaces is never encoded to base64.
+    const width = image.readUInt32BE(16);
+    const height = image.readUInt32BE(20);
+    const pixels = await pixelsOf(width);
+    const long = Math.max(width, height);
+    if (long <= maxEdge) return { png: image.toString("base64"), scale: pixels };
+    // The long edge comes out at exactly maxEdge and the short one rounded to a whole pixel, so the scale is the long edge's.
+    return { png: shrinkPng(image, Math.round((width * maxEdge) / long), Math.round((height * maxEdge) / long)).toString("base64"), scale: (maxEdge / long) * pixels };
+  }
+
+  /**
+   * The film's frame of what is about to run: the screen now, and where the action lands (`at`, in CSS pixels of the top
+   * viewport). The picture is a JPEG of the window as the browser hands it over: a tenth of a PNG's bytes on a page with
+   * photographs, and nothing to scale in OmniQA's own process (on the sample shop a frame adds 30 ms to a replayed click,
+   * 66 ms as a PNG scaled down). It is the film's own: the scale of the screenshot the model answers from is left alone. A
+   * screen that cannot be read is no reason to stop: the action is filmed without a picture.
+   * ponytail: a frame is as large as the window in CSS pixels; a 4K window's frames are four times a laptop's. A scale in the capture's clip if that bites.
+   */
+  async function shoot(what: Omit<Act, "picture" | "point">, at?: { x: number; y: number } | null): Promise<void> {
+    if (opts.film === undefined) return;
+    const picture = await page.screenshot({ type: "jpeg", quality: 70, scale: "css", caret: "initial", timeout }).then(async (jpeg) => ({ data: jpeg.toString("base64"), type: "image/jpeg" as const, scale: await pixelsOf(jpegWidth(jpeg)) }), () => undefined);
+    await opts.film.frame({ ...what, ...(picture === undefined ? {} : { picture, ...(at === undefined || at === null ? {} : { point: { x: at.x * picture.scale, y: at.y * picture.scale } }) }) });
+  }
+  /** The middle of an element's box, where a replayed action lands. */
+  const middle = async (locator: LocatorLike): Promise<{ x: number; y: number } | null> => {
+    const box = opts.film === undefined ? null : await locator.boundingBox().catch(() => null);
+    return box === null ? null : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+
+  async function act(locator: LocatorLike, verb: Verb, value: string): Promise<void> {
+    try {
+      switch (verb) {
+        case "click":
+          return await locator.click({ timeout });
+        case "fill":
+          return await locator.fill(value, { timeout });
+        case "select":
+          await locator.selectOption({ label: value }, { timeout });
+          return;
+        case "check":
+          if (value === "off") return await locator.uncheck({ timeout });
+          // Playwright's check clicks and then reads the state again. A page that swaps a chosen option for its summary has taken
+          // the element away by then: that read waited out the timeout and failed an action that was done, and the step was
+          // planned again on a page already past it. So the click is made here, and the state is read again only where the
+          // element is still on the page.
+          if (await locator.isChecked({ timeout })) return;
+          await locator.click({ timeout });
+          if ((await locator.count()) === 1 && (await locator.isChecked({ timeout: 1_000 }).catch(() => true)) === false) throw new Error("locator.check: Clicking the checkbox did not change its state");
+          return;
+        case "press":
+          return await locator.press(value, { timeout });
+        case "upload":
+          return await locator.setInputFiles(uploadFile(value), { timeout });
+        default:
+          throw new Error(`${verb} does not act on an element`);
+      }
+    } catch (err) {
+      throw explained(err as Error);
+    }
+  }
+
+  async function pageAction(verb: Verb, value: string): Promise<Action> {
+    await shoot({ verb, ...valued(value) });
+    switch (verb) {
+      case "navigate":
+        onProduct(value);
+        await page.goto(value, { timeout });
+        return { verb, value };
+      case "scroll": {
+        const direction = Object.hasOwn(WHEEL, value) ? value : "down";
+        await page.mouse.wheel(0, WHEEL[direction] as number);
+        return { verb, value: direction };
+      }
+      case "wait":
+        await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+        return { verb };
+      case "press":
+        await page.keyboard.press(value);
+        return { verb, value };
+      default:
+        throw new Error(`${verb} needs a ref from the element table`);
+    }
+  }
+
+  /** Walk the recorded iframe hosts down to the element's frame, collecting each host's css for the recording. */
+  async function resolveFrame(hosts: number[]): Promise<{ frame: FrameLike; frameCss: string[] }> {
+    let frame = page.mainFrame();
+    const frameCss: string[] = [];
+    for (const id of hosts) {
+      const host = (await frame.evaluateHandle((node) => window.__omniqa?.nodes.get(node) ?? null, id)).asElement();
+      const child = host === null ? null : await host.contentFrame();
+      if (host === null || child === null) throw new Error(`iframe ${id} is no longer in the page`);
+      frameCss.push(await host.evaluate(cssPathOf));
+      frame = child;
+    }
+    return { frame, frameCss };
+  }
+
+  /**
+   * `hitTest` from the top document down: where the element's hosts lead through a frame of another origin, which the script of
+   * the document around it cannot enter, it is asked again in that frame, at the point of that frame's viewport. A frame
+   * that went meanwhile is nothing there ("").
+   */
+  async function hitTestThrough(element: { frame: number[]; node: number }, x: number, y: number): Promise<string | null> {
+    let there = await page.evaluate(hitTest, { x, y, frame: element.frame, node: element.node });
+    for (let from = 0; there !== null && typeof there === "object"; ) {
+      from += there.enter;
+      const point = { x: there.x, y: there.y };
+      there = await resolveFrame(element.frame.slice(0, from)).then(({ frame }) => frame.evaluate(hitTest, { ...point, frame: element.frame.slice(from), node: element.node }), () => "");
+    }
+    return there;
+  }
+
+  /** Where (x, y), in CSS pixels of the top viewport, lies for the element: "on" its own box, "off" it (or it has no box), or "gone" when its frame or the element left the page since the snapshot. */
+  async function onBox(element: { frame: number[]; node: number }, x: number, y: number): Promise<"on" | "off" | "gone"> {
+    try {
+      const { frame } = await resolveFrame(element.frame);
+      // A page that renders the element again leaves the snapshot's one in the map, disconnected.
+      const handle = (await frame.evaluateHandle((node) => {
+        const el = window.__omniqa?.nodes.get(node);
+        return el?.isConnected === true ? el : null;
+      }, element.node)).asElement();
+      if (handle === null) return "gone";
+      try {
+        const box = await handle.boundingBox();
+        return box !== null && x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height ? "on" : "off";
+      } finally {
+        await handle.dispose();
+      }
+    } catch {
+      return "gone";
+    }
+  }
+
+  /** In the page: the words of the submit button and the address of the form `node` is in (the focused element when it is null); none outside a form. Closure-free for evaluate. */
+  const sentBy = (node: number | null): string[] => {
+    const el = node === null ? document.activeElement : (window.__omniqa?.nodes.get(node) ?? null);
+    const form = el?.closest("form") ?? null;
+    if (form === null) return [];
+    // The button Enter presses: the form's first one that submits. A field named `action` stands in for the form's own property, so the attribute is read.
+    const button = [...form.querySelectorAll<HTMLElement>("button, input[type=submit], input[type=image]")].find((b) => !(b as HTMLButtonElement).disabled && (b.getAttribute("type") ?? "submit").toLowerCase() !== "button" && (b.getAttribute("type") ?? "submit").toLowerCase() !== "reset");
+    const words = button === undefined ? "" : (button.innerText || (button as HTMLInputElement).value || button.getAttribute("aria-label") || button.getAttribute("title") || "").replace(/\s+/g, " ").trim();
+    return [words, new URL(form.getAttribute("action") ?? "", document.baseURI).href].filter((text) => text !== "");
+  };
+
+  return {
+    snapshot: () => takeSnapshot(page),
+
+    async submits(ref: string, snapshot: Snapshot): Promise<string[]> {
+      const element = (snapshot as WebSnapshot).elements.find((e) => e.ref === ref);
+      try {
+        if (element !== undefined) return await (await resolveFrame(element.frame)).frame.evaluate(sentBy, element.node);
+        // No element named: the key goes to what has the focus, through the iframes that hold it.
+        let frame = page.mainFrame();
+        for (;;) {
+          const active = await frame.evaluateHandle(() => document.activeElement);
+          const inner = (await active.asElement()?.contentFrame()) ?? null;
+          await active.dispose();
+          if (inner === null) break;
+          frame = inner;
+        }
+        return await frame.evaluate(sentBy, null);
+      } catch {
+        // The page moved on under the question: there is no form to send any more.
+        return [];
+      }
+    },
+
+    async screenshot(maxEdge: number): Promise<Screenshot> {
+      const screenshot = await capture(maxEdge);
+      shot = screenshot.scale;
+      return screenshot;
+    },
+
+    async perform(decision: Decision, snapshot: Snapshot): Promise<Action> {
+      const verb = decision.verb as Verb;
+      if (decision.ref === "" || !ELEMENT_VERBS.has(verb)) {
+        const action = await pageAction(verb, decision.value);
+        await settle();
+        return action;
+      }
+      const element = (snapshot as WebSnapshot).elements.find((e) => e.ref === decision.ref);
+      if (element === undefined) throw new Error(`no element ${decision.ref} in the snapshot`);
+      // Confirm on the live page that a click at the model's point lands on this element before anything runs.
+      const there = await hitTestThrough(element, decision.x, decision.y);
+      if (there !== null) {
+        const point = { x: decision.x * shot, y: decision.y * shot };
+        const place = await onBox(element, decision.x, decision.y);
+        // Removed or rendered again since the snapshot: whatever is at the point now, a twin included, is not the element.
+        // Hit on the element's own box, anything but html or body lies over it: "covered", which the agent answers with the overlay hint. Off the box, what is there is only named.
+        const covered = there !== "" && there !== "html" && there !== "body" && place === "on";
+        const why = place === "gone" ? "it is no longer on the page" : there === "" ? "nothing of the page is there" : covered ? `it is covered by ${there}` : `the topmost element there is ${there}`;
+        await shoot({ verb, ...valued(decision.value), name: element.name, refused: why }, { x: decision.x, y: decision.y });
+        throw refusePoint(point, element, why);
+      }
+      const { frame, frameCss } = await resolveFrame(element.frame);
+      const { targets, fingerprint } = await describeElement(frame, element.node, element.role, element.name, opts.testIdAttribute);
+      const locator = await resolveTarget(frame, targets, fingerprint, opts.testIdAttribute, missTimeout);
+      // The point the hit test confirmed; an action without one (a ref alone) lands in the middle of its element.
+      await shoot({ verb, ...valued(decision.value), name: element.name }, decision.x < 0 ? await middle(locator) : { x: decision.x, y: decision.y });
+      await act(locator, verb, decision.value);
+      await settle();
+      const action: Action = { verb, targets, fingerprint };
+      if (frameCss.length > 0) action.frame = frameCss;
+      if (decision.value !== "") action.value = decision.value;
+      return action;
+    },
+
+    async replay(action: Action): Promise<void> {
+      if (action.targets === undefined) {
+        await pageAction(action.verb, action.value ?? "");
+      } else {
+        const locator = await resolveTarget(frameRoot(page, action.frame), action.targets, action.fingerprint, opts.testIdAttribute, missTimeout);
+        const name = targetName(action.targets);
+        await shoot({ verb: action.verb, ...valued(action.value ?? ""), ...(name === undefined ? {} : { name }) }, await middle(locator));
+        await act(locator, action.verb, action.value ?? "");
+      }
+      await settle();
+    },
+  };
+}

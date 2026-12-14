@@ -1,0 +1,6 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+# 128-bit SIMD: a colour capture's resize runs about twice as fast with it. Bun runs it.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

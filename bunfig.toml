@@ -1,0 +1,7 @@
+# Bun reads this folder's .env files into every command it runs here. A developer's own keys must never reach the suite,
+# and OmniQA reads a project's .env itself (its commands start Bun with --no-env-file).
+env = false
+
+# The tools a script starts (tsc, oxlint, changeset) run on Bun too: none of them needs Node on the machine.
+[run]
+bun = true

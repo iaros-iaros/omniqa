@@ -1,0 +1,135 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { git, SUBMIT_TEXT, WRITE_JOB } from "@omniqa/core";
+
+/**
+ * How a GitLab job pushes with GITLAB_TOKEN (its job token cannot): the push url carries no credential, and git asks a helper
+ * that reads the token from the job's environment at the moment it pushes. Written into the url, the token sat in .git/config
+ * on the runner and in every message that names the remote.
+ */
+export const GITLAB_PUSH = [
+  '    - git remote set-url --push origin "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"',
+  "    - git config credential.helper '!f() { echo username=oauth2; echo \"password=${GITLAB_TOKEN}\"; }; f'",
+].join("\n");
+
+/** The one line of docs/install.md, the newest release's installer: OmniQA with its Bun, on a machine that has neither. */
+export const INSTALL_LINE = "curl -fsSL https://github.com/iaros-iaros/omniqa/releases/latest/download/install.sh | sh";
+/** What the head of a CI file says of that line. */
+export const INSTALL_COMMENT = "The newest OmniQA (releases/download/v<version> in place of releases/latest/download holds CI on one).";
+/** A GitHub job's steps that install OmniQA and its browser: one each, since the installer puts omniqa on the PATH of the steps after its own. */
+export const GITHUB_INSTALL = `      - run: ${INSTALL_LINE}\n      - run: omniqa install --with-deps`;
+/** The image of a GitLab job, Ubuntu 26.04 with curl and git (the system of OmniQA's own image and of GitHub's runners), and the same install in its before_script, whose lines share a shell. */
+export const GITLAB_IMAGE = "buildpack-deps:resolute-scm";
+export const GITLAB_INSTALL = `    - ${INSTALL_LINE}\n    - export PATH="$HOME/.omniqa/bin:$PATH"\n    - omniqa install --with-deps`;
+
+/** The GitHub workflows of the deploy flow, relative to the repository's top. */
+export const DEPLOY_WORKFLOW = ".github/workflows/omniqa-deploy.yml";
+export const WRITE_WORKFLOW = ".github/workflows/omniqa-write.yml";
+/** The GitLab CI file of the project, where the deploy job and the manual write job live. */
+export const GITLAB_CI = ".omniqa/ci/gitlab-ci.yml";
+/** The tiers a CI file is written for, in the order their jobs are listed. */
+export const CI_TIERS = ["dev", "prod"] as const;
+/** The GitHub workflow of the tests, relative to the repository's top: it starts a workflow per tier and runs nothing itself. */
+export const TEST_WORKFLOW = ".github/workflows/omniqa.yml";
+/** A tier's GitHub workflow, a job per test type: called by TEST_WORKFLOW. */
+export const tierWorkflow = (tier: (typeof CI_TIERS)[number]): string => `.github/workflows/omniqa-${tier}.yml`;
+/** A tier's GitLab file, a job per test type, relative to the project: the child pipeline its trigger job in GITLAB_CI starts. */
+export const tierCi = (tier: (typeof CI_TIERS)[number]): string => `.omniqa/ci/${tier}.yml`;
+
+/**
+ * Whether a job is set up: the GitHub workflow at the repository's top (where init puts it for a qa/ folder too), the GitLab job of that name in the project's CI file.
+ * ponytail: the file or the name being there is the whole test; a workflow renamed, or kept under that name with another trigger, is not told apart. Read the trigger when a project is misled by it.
+ */
+async function jobThere(cwd: string, ci: "github" | "gitlab", workflow: string, job: string): Promise<boolean> {
+  if (ci === "gitlab") return new RegExp(`^${job}:`, "m").test(await readFile(join(cwd, GITLAB_CI), "utf8").catch(() => ""));
+  const top = await git(cwd, ["rev-parse", "--show-toplevel"]).catch(() => cwd);
+  return existsSync(join(top, workflow));
+}
+
+/** The job the product's deploy pipeline starts (`omniqa sync --suite`). */
+export const hasDeployJob = (cwd: string, ci: "github" | "gitlab"): Promise<boolean> => jobThere(cwd, ci, DEPLOY_WORKFLOW, "omniqa deploy");
+/** The job that writes the tests chosen on a pull request (`omniqa write --selected`). */
+export const hasWriteJob = (cwd: string, ci: "github" | "gitlab"): Promise<boolean> => jobThere(cwd, ci, WRITE_WORKFLOW, WRITE_JOB);
+
+/** Where the project sits in its repository, as init's RepoPlace: `dir` leads from the repository root to the project ("" when they coincide). */
+interface Place {
+  dir: string;
+}
+
+/**
+ * The GitHub workflow that writes the chosen tests: it runs for the edit that ticked the last box (a person's edit starts a
+ * workflow; the job's own rewrite of the description, made with GITHUB_TOKEN, starts none), on a pull request from an omniqa/
+ * branch of this repository, and checks out that branch, since the default is the merge commit, which cannot be pushed.
+ */
+export function writeWorkflow(place: Place, secretNames: string[]): string {
+  const dir = place.dir === "" ? "" : `${place.dir}/`;
+  const ticked = `- [x] ${SUBMIT_TEXT}`;
+  return `# OmniQA: the tests you choose on a pull request. After a product deploy that adds functionality no test covers, the pull
+# request OmniQA opens starts with the proposed tests as a list of boxes. Untick what you do not want and tick the last box,
+# "Write the selected tests": this workflow writes the chosen tests into that pull request and marks the others skipped in
+# tests/plan.md, so they are not proposed again; the list is then replaced by what became of each. It runs once per tick, for
+# pull requests from an omniqa/ branch of this repository only. A failed run keeps its screenshots, report and transcripts
+# as the omniqa-write-results artifact. ${INSTALL_COMMENT}
+name: omniqa write
+on:
+  pull_request:
+    types: [edited]
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  write:
+    if: >-
+      startsWith(github.head_ref, 'omniqa/') && github.event.pull_request.head.repo.full_name == github.repository
+      && contains(github.event.pull_request.body, '${ticked}')
+      && !contains(github.event.changes.body.from, '${ticked}')
+    concurrency:
+      group: omniqa-write-\${{ github.event.pull_request.number }}
+    runs-on: ubuntu-latest
+${place.dir === "" ? "" : `    defaults:\n      run:\n        working-directory: ${place.dir}\n`}    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: \${{ github.head_ref }}
+${GITHUB_INSTALL}
+      - run: omniqa write --selected
+        env:
+${secretNames.map((n) => `          ${n}: \${{ secrets.${n} }}\n`).join("")}          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: omniqa-write-results
+          path: |
+            ${dir}test-results
+            ${dir}.omniqa/runs
+          if-no-files-found: ignore
+`;
+}
+
+/** The GitLab job that writes the chosen tests: manual, in the pipeline of a merge request from an omniqa/ branch; GitLab starts no pipeline on an edited description, so its play button is the submit. */
+export function writeJobGitlab(place: Place): string {
+  const dir = place.dir === "" ? "" : `${place.dir}/`;
+  return `# The tests you choose on a merge request. After a product deploy that adds functionality no test covers, the merge request
+# OmniQA opens starts with the proposed tests as a list of boxes. Untick what you do not want, then play this job in the
+# merge request's pipeline: it writes the chosen tests into that merge request through GITLAB_TOKEN and marks the others
+# skipped in tests/plan.md, so they are not proposed again; the list is then replaced by what became of each.
+${WRITE_JOB}:
+  image: ${GITLAB_IMAGE}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^omniqa\\//
+      when: manual
+      allow_failure: true
+  before_script:
+    # the branch itself: a merged results pipeline checks out the merge commit, which must not be pushed
+    - git fetch origin "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" && git checkout -B "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" FETCH_HEAD
+${GITLAB_PUSH}
+${GITLAB_INSTALL}
+  script:
+${place.dir === "" ? "" : `    - cd ${place.dir}\n`}    - omniqa write --selected
+  artifacts:
+    when: on_failure
+    paths:
+      - ${dir}test-results
+      - ${dir}.omniqa/runs
+`;
+}

@@ -1,0 +1,84 @@
+OmniQA
+Copyright 2026 OmniQA contributors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Vendored third-party code
+-------------------------
+Files copied into this repository keep their original license header and are
+listed here.
+
+packages/web/src/vendor/snapshot.js
+  Ported from snapshot.js in jev-ultrafast, https://github.com/browser-use/jev-ultrafast
+  Copyright (c) 2026 Browser Use. MIT License; the full text is in the file header.
+  Modified: exported as a function, per-window node caches, open shadow root and
+  same-origin iframe traversal, executor table rows; CDP freshness guards removed.
+
+packages/web/src/vendor/pixelmatch/
+  pixelmatch 7.1.0 by Mapbox, https://github.com/mapbox/pixelmatch
+  Copyright (c) 2025, Mapbox. ISC License; the full text is in the header of index.js.
+  Unmodified copy of the package's index.js; only the header was added.
+
+packages/web/src/vendor/sourcemap-envelope.ts
+  Ported from src/domain/sourceMapEnvelope.ts in morluto/rea, https://github.com/morluto/rea
+  Copyright (c) 2026 morluto. MIT License; the full text is in the file header.
+  Modified: the record type alias is inlined, `.ts` module; sourceMapJsonText and
+  flattenSourceMapLeaves are otherwise unchanged.
+
+packages/web/src/vendor/publicSuffixList.json
+  The rules of the Public Suffix List, https://publicsuffix.org/list/public_suffix_list.dat (the version and the commit
+  are in the file), written by scripts/vendor-psl.mjs. Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/; the
+  list's own notice is in the file, which stays under that license.
+  Modified: the comments are removed and an internationalized name is written in punycode; the rules are unchanged.
+
+packages/browser/src/vendor/chromiumSwitches.ts, usKeyboardLayout.ts, macEditingCommands.ts, deviceDescriptorsSource.json,
+bidiKeyboard.ts, firefoxPrefs.ts
+packages/browser/src/injected/stringUtils.js, domUtils.js, roleUtils.js, selectorUtils.js, roleSelectorEngine.js
+  Copied from microsoft/playwright at v1.64.1, https://github.com/microsoft/playwright, by scripts/vendor-playwright.mjs
+  (each file names its origin under its header). Copyright (c) Microsoft Corporation. Apache License 2.0; the full text is
+  in every file header. Playwright contains code derived from the Puppeteer project
+  (https://github.com/puppeteer/puppeteer), Apache License 2.0.
+  Modified: the injected files lost their TypeScript types and import statements for the in-page bundle; stringUtils.js
+  keeps the two whitespace functions only; roleSelectorEngine.js keeps queryRole and its validation helpers, not Playwright's
+  selector syntax; roleUtils reads CSS content through OmniQA's packages/browser/src/injected/cssContent.js instead of
+  Playwright's cssTokenizer, and its module-level cachesCounter is named ariaCachesCounter (domUtils.js declares one of
+  the same name in the bundle). The vendor/*.ts files and the descriptors are unchanged; bidiKeyboard.ts and firefoxPrefs.ts
+  are Playwright's third_party copies of Puppeteer's (Copyright 2023-2024 Google Inc., Apache License 2.0), unchanged.
+
+packages/browser/src/input.ts, packages/browser/src/injected/query.js (the element helpers and the aria line),
+packages/browser/src/injected/actionability.js, packages/browser/src/network.ts
+  Ported, not copied, from microsoft/playwright v1.64.1 (packages/playwright-core/src/server/input.ts and
+  chromium/crInput.ts; packages/injected/src/injectedScript.ts: retarget, elementState, fill, selectText, selectOptions,
+  focusNode, ariaLine; injectedScript.ts again for actionability.js: checkElementStates, the stability check,
+  expectHitTarget, setupHitTargetInterceptor, previewNode; chromium/crNetworkManager.ts: the redirect chain and the
+  extra-info tracker). Copyright (c) Microsoft Corporation. Apache License 2.0. Rewritten in OmniQA's shape; the algorithms and the error texts are Playwright's.
+
+packages/browser/src/bidi/launch.ts, page.ts, network.ts
+  Ported, not copied, from microsoft/playwright v1.64.1 (packages/playwright-core/src/server/bidi: bidiFirefox.ts, the launch
+  arguments and environment; bidiBrowser.ts and bidiPage.ts, the user contexts, the page and frame events, the preload scripts,
+  the cookies; bidiExecutionContext.ts, the script targets, handles and the console preview; bidiInput.ts, the key and pointer
+  actions; bidiNetworkManager.ts, the request chain, the resource types and the data collector). Copyright (c) Microsoft
+  Corporation. Apache License 2.0. Rewritten onto OmniQA's page model; the protocol usage is Playwright's.
+
+Compiled third-party code
+-------------------------
+packages/web/image/image.wasm
+  Built by scripts/build-image.sh from packages/web/image/src/lib.rs, which is OmniQA's own. The compiled file holds code of
+  the Rust core library, https://github.com/rust-lang/rust, which the compiler builds in. Copyright (c) The Rust Project
+  Contributors. MIT License or Apache License 2.0, at the user's choice.
+
+In a release's download
+-----------------------
+The archives a release publishes (scripts/build-release.sh) hold, beside OmniQA's own files, code of others as its authors
+published it:
+
+bun
+  The Bun runtime, https://bun.sh, the file of Bun's own release for the platform, at the version packageManager names in
+  package.json. MIT License. Bun links JavaScriptCore and WebKit (LGPL 2) and other libraries: which, under which
+  licenses, and how to build Bun again around a changed WebKit is in LICENSE.md at that version's tag (bun-v<version>) of
+  https://github.com/oven-sh/bun.
+
+node_modules/
+  The packages DEPENDENCIES.md lists and the ones they depend on, at the versions bun.lock names, as bun install lays them
+  out. Each folder holds the package's package.json, which names its license, and its license file where the package has
+  one.

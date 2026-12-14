@@ -1,0 +1,122 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { listSkills, loadSkill, SKILLS_DIR } from "../src/skills.ts";
+
+test("the shipped skills load from the package by name", async () => {
+  // Each is the instructions of an agent role the code loads by name: a file nothing loads is not shipped.
+  assert.deepEqual(await listSkills(), ["fix-test", "knowledge", "qa-agent", "review-answer", "review-knowledge", "review-plan", "review-tests", "test-plan", "write-tests"]);
+  assert.match(SKILLS_DIR, /packages\/omniqa\/skills\/$/);
+  assert.match(await loadSkill("qa-agent"), /^# QA agent\n[\s\S]*never invent[\s\S]*production[\s\S]*secret/i);
+  assert.match(await loadSkill("review-answer"), /^# Review an answer\n/);
+  for (const name of ["test-plan", "write-tests"]) assert.match(await loadSkill(name), /^# [^\n]+\n\n[^\n]+\n/);
+  await assert.rejects(loadSkill("../package"), /unknown skill "\.\.\/package"/);
+  await assert.rejects(loadSkill("nope"), /unknown skill "nope"; shipped: fix-test, knowledge/);
+});
+
+test("the writer, reviewer and fixer skills carry the user-flow rule: one goto, then the clicks a user makes", async () => {
+  const write = await loadSkill("write-tests");
+  assert.match(write, /\n## User flows\n/);
+  assert.match(write, /Bad[^\n]*\n[^\n]*"goto", "value": "\/categories\/widgets"[\s\S]*Good[^\n]*\n[^\n]*"do", "value": "click the Widgets category link"/, "the bad and the good example of a case that follows a link");
+  assert.match(write, /"expectUrl", "value": "\/"/, "the root is checked as a path");
+  // a session stays on the product's tab (the driver closes another one), so a link out is proven by its address
+  assert.match(write, /A link that leaves the product \(another site, or another tab, which the session closes\) is the exception: the test does not click it, it asserts where the link points \(`the footer's chat link points to chat\.example\.com\/support`\)\./);
+  assert.match(await loadSkill("review-tests"), /- User flow: [^\n]*a link that leaves the product, to another site or another tab, is not clicked: an `assert` on where it points is its proof\);/);
+  assert.match(write, /- Never quote an account's values[^\n]*write_test` refuses[^\n]*redacted/, "no account value or secret in a step or its evidence");
+  const review = await loadSkill("review-tests");
+  assert.match(review, /- User flow: [^\n]*title[^\n]*clicks?[^\n]*navigate/);
+  assert.match(review, /fine as they are: `toHaveURL\(\/\\\/categories\\\/widgets\/\)` is the path `\/categories\/widgets`[^\n]*only a hand-written pattern/, "the url checks OmniQA renders from a path are not a pattern to revise (the Opus reviewer revised one on the stage)");
+  assert.match(await loadSkill("fix-test"), /one goto, the first step[^\n]*click/);
+  // A control the change removed is said to be removed: a sync once told its reader the control was relabelled, and the test went on through a look-alike.
+  assert.match(await loadSkill("fix-test"), /a control the change set removed was removed, never renamed or moved/);
+});
+
+test("the test reviewer takes a value the facts show the product fixes as stable, a count included (the shop's stock cost a round)", async () => {
+  const assertions = /\n- Assertions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
+  assert.match(assertions, /changes per load[^\n]*\. A value the facts show the product fixes is stable, a count included: /);
+  assert.match(assertions, /fixes is stable[^\n]*the case or a section it cites states[^\n]*Observed line[^\n]*first run found again on its own load with no model call/, "the case and its cited knowledge, an API test's captured answer, or the first run's replay of the evidence");
+  assert.match(await loadSkill("review-tests"), /^# Review tests\n\n[^\n]*the facts you are given: [^\n]*the knowledge sections the case cites \(clipped\)/);
+});
+
+test("a login step is asked only for an account product.yaml has; a sign-in the case states for any other actor is typed, and a step is phrased so the next run can repeat it (a product signing in by phone and one-time code lost five passing tests to the reviewer, a sixth to a booked time slot)", async () => {
+  const preconditions = /\n- Preconditions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
+  assert.match(preconditions, /an account of product\.yaml \(the facts list them\) is honoured by a `login` step/);
+  assert.match(preconditions, /`login` takes no other account: [^\n]*typed as `do` steps[^\n]*do not ask for a `login` step there/);
+  assert.match(await loadSkill("review-tests"), /^# Review tests\n\n[^\n]*the environments, the accounts of product\.yaml, /);
+  const write = await loadSkill("write-tests");
+  assert.match(write, /`login <account>` when the preconditions name an account of product\.yaml \(the task lists them; never type its credentials yourself\)/);
+  assert.match(write, /\nAn account product\.yaml does not have [^\n]*do not try other spellings[^\n]*no password[^\n]*`do` steps[^\n]*takes a password[^\n]*must be added to `\.omniqa\/product\.yaml`/);
+  assert.match(write, /\n- Repeatable: [^\n]*the first run[^\n]*`click the first free time`[^\n]*not by the value you saw/);
+});
+
+test("the planner promises of an API case only what its test asserts, never a value inside a successful answer (a health check titled with the values of its fields ended needs-human)", async () => {
+  assert.match(await loadSkill("test-plan"), /No claim about the console, a network request, timing, the body of a successful HTML answer or a value inside a successful JSON answer \(a test asserts its keys, never what they hold\): /);
+});
+
+test("an API test keeps a redirect as its answer: the writer, the reviewer and the planner know its status and where it points are what a test asserts (a guest sent to the login page read as 200 text/html, so no test could say the guest was turned away)", async () => {
+  assert.match(await loadSkill("write-tests"), /A redirect is the answer, not a detour: [^\n]*without following it[^\n]*the redirect's own status and the path of its `Location`[^\n]*`api: \{ mode: page \}`[^\n]*followed/);
+  const review = await loadSkill("review-tests");
+  assert.match(review, /An API test: the status, the content type, the top-level JSON keys and the cookies set or cleared, for an answer that redirects its own status and the path of its `Location` \(the request is made with `maxRedirects: 0`[^\n]*\), the `before` requests/);
+  assert.match(/\n- Errors: [^\n]*/.exec(review)?.[0] ?? "", /turned away by a redirect \(a guest sent to the login page\) is proven by the redirect's status and its `Location`/);
+  assert.match(await loadSkill("test-plan"), /the top-level keys, the message of an error answer and, for an answer that redirects, its status and where it points\./);
+});
+
+test("the planner suggests a case with a signed-in actor only where a test can sign in, and the plan's reviewer does not ask for one that cannot be written (a product signing in by phone and one-time code has no account to log in with; a test that cannot be written is not suggested)", async () => {
+  const plan = await loadSkill("test-plan");
+  assert.match(plan, /\n- Sign-in: a case with a signed-in actor is planned only where a test can sign that actor in; the Sign-in line \(of `read_product`, or of the task\) says what holds here\. /);
+  assert.match(plan, /Without one, a test can only type what a user types, and it never types a password: [^\n]*write that sign-in into the preconditions[^\n]*on the tier where those values hold[^\n]*a code that arrives by message[^\n]*Otherwise \(a password and no account\) plan no case with a signed-in actor[^\n]*An API case with a signed-in actor always needs an account of product\.yaml/);
+  const review = await loadSkill("review-plan");
+  assert.match(review, /^# Review a test plan\n\n[^\n]*whether they are read-only, how a test can sign in, the routes/);
+  assert.match(review, /\n- Testable sign-in: a case with a signed-in actor names an account the facts list, or, where they list none, states in its preconditions a sign-in a test can type/);
+  assert.match(/\n- Coverage: [^\n]*/.exec(review)?.[0] ?? "", /A journey no test can perform here is not missing coverage/);
+});
+
+test("the planner says what its plan leaves out where the user is shown it: in write_plan's leftOut, a line each with why and what would allow it (its closing summary went to the transcript, and no one read it)", async () => {
+  const plan = await loadSkill("test-plan");
+  assert.match(plan, /\n4\. `write_plan` once with the whole plan and, in `leftOut`, what it leaves out\. It assigns the ids, /);
+  assert.match(plan, /\n`write_plan` takes `\{"suites": \[[^\n]*\], "leftOut": \["Orders: [^\n"]*would allow it\."\]\}`\.\n/);
+  assert.match(plan, /\n`leftOut` is what the user reads beside the plan: one line for each thing the plan does not cover although the product has it or the user asked for it, 8 at most, the most important first\. A line names what is left out, why no test can do it here, and what would allow it: an account in `\.omniqa\/test-accounts\.yaml`, a switch of `\.omniqa\/product\.yaml` \([^\n)]*\), an environment[^\n]*\. Leave it out when the plan leaves nothing out[^\n]*\n/);
+  // The two places that sent it elsewhere: the sign-in rule ("the user is told") and a round with feedback ("your summary says").
+  assert.match(/\n- Sign-in: [^\n]*/.exec(plan)?.[0] ?? "", /What no test can do is not in the plan: `leftOut` names it, with what would allow it\.$/);
+  assert.match(plan, /What it asks for and no test can do here stays out, and `leftOut` says in one line why and what would allow it[^\n]*\. The task lists what your previous plan left out: name again what is still left out, and drop what the plan now covers\.\n?$/);
+  for (const gone of ["the user is told", "your summary says"]) assert.ok(!plan.includes(gone), `test-plan.md still says ${JSON.stringify(gone)}`);
+});
+
+test("the planner plans an action and its reaction, never an element's presence, and has no size to reach; the plan's reviewer judges by the same rule (a plan of 'a guest sees …' cases padded to a size)", async () => {
+  const plan = await loadSkill("test-plan");
+  assert.match(plan, /\n- A case is an action and the product's reaction: what the actor does \(follows a link, submits a form, picks an option, signs in, calls an endpoint\) and what the product does in answer \(where the actor lands, what changes, what is confirmed or refused, what it shows for the actor's state: an empty list for a new account, the price of their plan\)\. /);
+  assert.match(plan, /That an element is there \(a button, a field, a heading, a text\) is never a case: it is a step of the case that uses the element\. `A guest sees a Sign up button on the home page` is not a case; `A guest signs up through the Sign up button on the home page` is, and seeing the button is its first step\. /);
+  assert.match(plan, /Wording and looks \(a title that reads differently, a colour, a spacing, an image, an order\) are never a case: a visual check covers them\./);
+  // a case that expects a defect would keep it: a sync once proposed `… remains on the landing page instead of jumping to its start section` for a link whose address a commit had removed
+  assert.match(plan, /An action the product does not answer is never a case either: a link that leads nowhere, a button that changes nothing, a form that does not send is a defect to report, and a case that expects it would keep it \(`A guest follows the Pricing link and stays on the home page` is not a case\)\./);
+  assert.match(plan, /A suite is a feature a user would name \(sign up, checkout, sharing\), not a page\. A first plan has at most 12 suites of at most 8 cases each: as large as the product's functionality and no larger\. A small product has a small plan; never add a case to reach a size\./);
+  // what a hand-written suite of the maintainer's tests per feature: the flow per kind of actor, the rules with the product's answer, round trips, one actor's effect on another, one walk for many pages
+  assert.match(plan, /\n- For each feature, plan in this order, as far as the knowledge shows them: the flow that makes the feature worth having, once for each kind of actor the product treats differently \(a guest, a member, a subscriber\); the rules it enforces, each with the answer the product gives \(a wrong password, an email already taken, a limit reached, a paid action asked of a free account\); the round trip of what it creates \(created, found where a user would look for it, removed and gone\); what one actor's action changes for another \(a link a member shares opens for a guest\)\. /);
+  assert.match(plan, /A flow the product offers in several ways \(signing in by password and by emailed code\) is a case for each way\. Where one check holds for many pages or items \(every menu entry opens its page, every category card opens its category\), plan one case that walks them, never a case each\./);
+  assert.match(plan, /Name the actor's state when the product answers differently for it: `A guest is asked to sign in at checkout`\./);
+  // a stage and production are two products to test: a case runs on one tier, prod holds the critical journeys alone, and every case carries its tags
+  assert.match(plan, /\n- A case runs on one tier \(`"tier": "dev"` or `"tier": "prod"`\), never both: [^\n]*plan the dev tier broadly[^\n]*give the prod tier the critical journeys alone: reaching the product, signing in, the core flow, paying\. [^\n]*a journey wanted on both is two cases\. Where the product has one tier, plan that tier in full\./);
+  assert.match(plan, /\n- Every case carries one to three tags \(`"tags": \["@auth"\]`\): the area of the product it exercises[^\n]*The same area carries the same tag in every suite, kind and tier[^\n]*Never tag the kind, the tier or the priority\./);
+  assert.match(plan, /On a read-only tier the actions are opening a page and following links, so its cases are navigations; a page that offers neither has no case there\./);
+  assert.match(plan, /\n- Titles name the actor, the action and the outcome in one sentence: `A guest opens a product from the search page and lands on its page`\./);
+  assert.match(plan, /"cases": \[\{"title": "A guest opens a product from the search page and lands on its page"/);
+  assert.match(plan, /\n- A link that leaves the product \(another site, or another tab\) is a case by where it points: a test stays on the product's own tab and cannot follow it, so the case is that the link carries the right address, never what the other side shows\. Title it so: `A guest finds the footer's chat link pointing to the support chat`\.\n/, "a case the writer cannot walk is not planned as a walk");
+  for (const gone of ["5 to 12 suites", "pages load", "reading content"]) assert.ok(!plan.includes(gone), `test-plan.md still says ${JSON.stringify(gone)}`);
+  const review = await loadSkill("review-plan");
+  assert.match(review, /\n- Functional: every case is an action and the product's reaction\. A case whose whole content is that an element, a text or a page is there \(`A guest sees the header links`\) leaves the plan, or is folded into the case that uses the element; what an actor sees is a case only as the product's answer to their state or action \(an empty list for a new account\)\. Wording and looks are never a case\. One case that walks many pages or items is fine; a case for each of them is not\./);
+  assert.match(review, /a case for each of them is not\. A link that leaves the product \(another site, another tab\) is a case by where it points, since a test cannot follow it\.\n/, "and the reviewer does not take it for a presence check");
+  assert.match(review, /\n- Size: a first plan has at most 12 suites of at most 8 cases each; more is a structure problem\. A small plan, or a suite of one case, is not: the plan is as large as the product's functionality\./);
+  assert.match(/\n- Coverage: [^\n]*/.exec(review)?.[0] ?? "", /\(sign in, the core flow, paying\) have P0 cases/);
+  for (const gone of ["the main content pages", "one-case suites", "5 to 12 suites"]) assert.ok(!review.includes(gone), `review-plan.md still says ${JSON.stringify(gone)}`);
+});
+
+test("a case is one journey from one page: the planner plans pages nothing links together as a case each, the plan's reviewer sends one case over them back, the writer ends such a case at once and the QA agent changes the plan instead of running the writer again (one case over three shops' own pages took the writer 46 calls to give up on, twice more from the chat, and a plan round that kept it)", async () => {
+  const plan = await loadSkill("test-plan");
+  assert.match(plan, /plan one case that walks them, never a case each\. A case is one journey: its test opens one page and reaches every other page by a link or a button[^\n]*Pages that nothing in the product links together \(each tenant's own address[^\n]*\) are never one case: plan the flow on one of them, and on another only where the product behaves differently there[^\n]*, a case each with its own route\.\n/);
+  assert.match(plan, /Feedback that asks for one case over pages nothing links together is answered with a case for each page\./);
+  assert.match(await loadSkill("review-plan"), /\n- One journey: an e2e case's test opens one page and reaches every other page by a link or a button[^\n]*a case whose routes are pages nothing in the facts links together[^\n]*cannot be written as one test: it becomes a case for each page, or stays on one of them\./);
+  assert.match(/\nA test reads like what a user does[^\n]*/.exec(await loadSkill("write-tests"))?.[0] ?? "", /no link or button that leads to a page the case names, the case cannot be written as one test: do not try other starting pages[^\n]*finish without writing, with one line that names the pages and says the plan needs a case for each\.$/);
+  const qa = await loadSkill("qa-agent");
+  assert.match(qa, /\n## A case that was not written\n\n- What a test can hold: an e2e test opens one page \(one `goto`, its first step\) and reaches every other page by clicking a link or a button[^\n]*A case that asks for more cannot be written, however often the writer runs\.\n/);
+  assert.match(qa, /\n- Why: `status` has the writer's own words for its last attempt under `Writer:`[^\n]*a step of the writer's attempt, not of a test on disk[^\n]*\n/);
+  assert.match(qa, /\n- What to do: a case that failed because of what it asks [^\n]*is fixed in the plan, never by another `write_tests`[^\n]*`propose_plan` with that as feedback once the user agrees\. Run `write_tests` again only after the case or the product changed[^\n]*\n/);
+});

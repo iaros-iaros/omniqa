@@ -1,0 +1,89 @@
+import type { FrameLike, PageLike } from "./driver.ts";
+import type { Snapshot, SnapshotElement } from "@omniqa/core";
+import { snapshot } from "./vendor/snapshot.js";
+
+export interface WebSnapshotElement extends SnapshotElement {
+  /** Id in `window.__omniqa.nodes` of the element's own frame. */
+  node: number;
+  /** Ids of the iframe hosts from the top document down, each in its parent frame's cache. */
+  frame: number[];
+  tag: string;
+}
+
+export interface WebSnapshot extends Snapshot {
+  elements: WebSnapshotElement[];
+}
+
+/** A visible iframe of another origin, which the page's script cannot read: its host as a row names one, and where what the frame shows belongs. */
+interface Hole {
+  frame: number[];
+  host: number;
+  row: number;
+  text: number;
+}
+
+/** The script's own limits (vendor/snapshot.js), held for the whole page: a frame's rows and words count as the page's. */
+const MAX_ELEMENTS = 250;
+const MAX_TEXT = 6000;
+
+/**
+ * How long a frame of another site has to answer a question of the page's, in ms. Such a frame is somebody else's script
+ * (an advertisement, a chat widget) in a process of its own: one that is busy for good holds nothing of the page, and must
+ * not hold each step of a test, or each page of a walk, until that one's own limit.
+ */
+export const FRAME_WAIT = 2_000;
+
+/** What `work` answers within `ms`, or null: when it is late, when it fails. */
+export function soon<T>(work: Promise<T>, ms = FRAME_WAIT): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  return Promise.race([work.catch(() => null), late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * One document as the script reads it, same-origin iframes included, and each frame of another origin in it as that frame's
+ * own script reads it, to any depth: its rows put where the iframe stands, their `frame` chains led by the iframe's hosts,
+ * and its words where the iframe is in the text. A frame that is gone, or does not answer in time (`FRAME_WAIT`: each
+ * frame its own, the frames in it theirs), is left as the iframe it was.
+ */
+async function read(frame: FrameLike, top = true): Promise<WebSnapshot | null> {
+  const asked = frame.evaluate(snapshot) as Promise<(WebSnapshot & { holes?: Hole[] }) | null>;
+  const raw = top ? await asked : await soon(asked);
+  if (raw === null) return null;
+  const { holes = [], ...page } = raw;
+  // From the last to the first: the places of the ones before stay what the script said.
+  for (const hole of holes.toReversed()) {
+    const inner = await enter(frame, hole)
+      .then((child) => (child === null ? null : read(child, false)))
+      .catch(() => null);
+    if (inner === null) continue;
+    const hosts = [...hole.frame, hole.host];
+    page.elements.splice(hole.row, 0, ...inner.elements.map((e) => ({ ...e, frame: [...hosts, ...e.frame] })));
+    page.text = [page.text.slice(0, hole.text), inner.text, page.text.slice(hole.text)].map((part) => part.trim()).filter((part) => part !== "").join("\n");
+  }
+  return page;
+}
+
+/** The frame a hole's iframe hosts: down the same-origin hosts that lead to it, each in its own frame, as the engine resolves a row's. */
+async function enter(frame: FrameLike, hole: Hole): Promise<FrameLike | null> {
+  let at: FrameLike | null = frame;
+  for (const id of [...hole.frame, hole.host]) {
+    const host = (await at.evaluateHandle((node) => window.__omniqa?.nodes.get(node) ?? null, id)).asElement();
+    at = host === null ? null : await host.contentFrame();
+    // Not waited for: beside a frame whose script is busy for good, Firefox answers no release of a handle of the page (measured on 159).
+    void host?.dispose();
+    if (at === null) return null;
+  }
+  return at;
+}
+
+/** The numbered element table and visible text the executor sees beside the screenshot. */
+export async function takeSnapshot(page: PageLike): Promise<WebSnapshot> {
+  const result = await read(page.mainFrame());
+  if (result === null) throw new Error("omniqa: the page has no document body; is it still navigating?");
+  result.elements = result.elements.slice(0, MAX_ELEMENTS).map((e, i) => ({ ...e, ref: `e${i + 1}` }));
+  result.text = result.text.slice(0, MAX_TEXT);
+  return result;
+}

@@ -1,0 +1,46 @@
+{
+  "name": "omniqa",
+  "version": "0.31.0",
+  "private": true,
+  "description": "OmniQA: agentic test framework and product knowledge base. SDK, runner and CLI.",
+  "license": "Apache-2.0",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "keywords": [
+    "testing",
+    "e2e",
+    "qa",
+    "agent",
+    "llm",
+    "browser",
+    "playwright-compatible",
+    "mcp"
+  ],
+  "type": "module",
+  "files": [
+    "dist",
+    "skills"
+  ],
+  "bin": {
+    "omniqa": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./test": {
+      "types": "./dist/test.d.ts",
+      "default": "./dist/test.js"
+    }
+  },
+  "dependencies": {
+    "@omniqa/browser": "workspace:^",
+    "@omniqa/core": "workspace:^",
+    "@omniqa/device": "workspace:^",
+    "@omniqa/github": "workspace:^",
+    "@omniqa/gitlab": "workspace:^",
+    "@omniqa/web": "workspace:^"
+  }
+}

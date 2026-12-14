@@ -1,0 +1,524 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { devices } from "@omniqa/browser";
+import type { BrowserLike, PageLike } from "../src/driver.ts";
+import { isFirefox, launchBrowser } from "./helpers.ts";
+import { gapped, PointRefused, pngSize, ReplayMiss, type Act, type Decision, type Engine } from "@omniqa/core";
+import { createShop } from "../../../examples/shop/shop.js";
+import { createWebEngine, explained, jpegWidth } from "../src/engine.ts";
+import { takeSnapshot, type WebSnapshot } from "../src/snapshot.ts";
+
+let browser: BrowserLike;
+let page: PageLike;
+let engine: Engine;
+let rootDir: string;
+before(async () => {
+  browser = await launchBrowser();
+  page = await browser.newPage();
+  rootDir = await mkdtemp(join(tmpdir(), "omniqa-engine-"));
+  await mkdir(join(rootDir, "fixtures"));
+  await writeFile(join(rootDir, "fixtures", "avatar.png"), "png");
+  engine = createWebEngine(page, { testIdAttribute: "data-testid", rootDir, missTimeout: 300 });
+});
+after(async () => browser.close());
+
+const APP = `<!doctype html><title>Shop</title>
+<main>
+  <form onsubmit="event.preventDefault(); out.textContent = 'submitted ' + this.name.value + ' ' + this.country.value + ' ' + this.agree.checked + ' ' + (this.avatar.files[0]?.name ?? 'nofile')">
+    <label>Name <input name="name"></label>
+    <label>Country <select name="country"><option>United States</option><option>Germany</option></select></label>
+    <label><input type="checkbox" name="agree"> Agree</label>
+    <label>Avatar <input type="file" name="avatar"></label>
+    <button type="submit">Save</button>
+  </form>
+  <p id="out"></p>
+  <iframe name="pay" srcdoc="<button onclick=&quot;this.textContent='Paid'&quot;>Pay now</button>"></iframe>
+  <div style="height:3000px"></div>
+</main>`;
+
+/** A decision as the agent hands it to the engine: the point in CSS pixels, -1 without one. */
+const decide = (verb: Decision["verb"], ref = "", value = "", at = { x: -1, y: -1 }): Decision => ({ verb, ref, value, reason: "", ...at });
+
+/** The centre of row `ref`'s element in CSS pixels of the top viewport, where a model reads it off the screenshot. */
+async function centre(snap: WebSnapshot, ref: string, on: PageLike = page): Promise<{ x: number; y: number }> {
+  const row = snap.elements.find((e) => e.ref === ref);
+  assert.ok(row, `no row ${ref}`);
+  let frame = on.mainFrame();
+  for (const id of row.frame) frame = (await (await frame.evaluateHandle((n) => window.__omniqa?.nodes.get(n) ?? null, id)).asElement()?.contentFrame()) ?? frame;
+  const box = await (await frame.evaluateHandle((n) => window.__omniqa?.nodes.get(n) ?? null, row.node)).asElement()?.boundingBox();
+  assert.ok(box, `${ref} has no box`);
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+async function fresh() {
+  await page.setContent(APP);
+  const snap = await takeSnapshot(page);
+  const ref = (name: string) => snap.elements.find((e) => e.name === name)?.ref ?? "";
+  /** `verb` on the element named `name`, at its centre. */
+  const on = async (verb: Decision["verb"], name: string, value = "") => decide(verb, ref(name), value, await centre(snap, ref(name)));
+  return { snap, ref, on };
+}
+
+test("perform fills, selects, checks, uploads and clicks, returning recordable actions", async () => {
+  const { snap, on } = await fresh();
+  const fill = await engine.perform(await on("fill", "Name", "Alice"), snap);
+  assert.deepEqual(fill, {
+    verb: "fill",
+    targets: [{ kind: "role", role: "textbox", name: "Name" }, { kind: "label", value: "Name" }, { kind: "css", value: "body > main:nth-child(1) > form:nth-child(1) > label:nth-child(1) > input:nth-child(1)" }],
+    fingerprint: { tag: "input", text: "Name", attrs: { name: "name" } },
+    value: "Alice",
+  });
+  assert.equal((await engine.perform(await on("select", "Country", "Germany"), snap)).value, "Germany");
+  assert.equal((await engine.perform(await on("check", "Agree"), snap)).value, undefined);
+  const upload = await engine.perform(await on("upload", "Avatar", "fixtures/avatar.png"), snap);
+  assert.equal(upload.value, "fixtures/avatar.png");
+  const click = await engine.perform(await on("click", "Save"), snap);
+  assert.deepEqual(click.targets?.map((t) => t.kind), ["role", "text", "css"]);
+  assert.equal(await page.locator("#out").textContent(), "submitted Alice Germany true avatar.png");
+  assert.equal((await engine.perform(await on("check", "Agree", "off"), snap)).value, "off");
+  assert.equal(await page.locator("input[name=agree]").isChecked(), false);
+});
+
+test("upload takes a file of the test directory and no other: a path a page talked the model into is refused before the page gets a file", async () => {
+  const { snap, on } = await fresh();
+  // /etc/hosts is there on every machine the suite runs on: unrefused, the page would hold it.
+  for (const path of ["/etc/hosts", "../../../../../../../../etc/hosts", "fixtures/../../outside.png"]) {
+    await assert.rejects(async () => engine.perform(await on("upload", "Avatar", path), snap), new RegExp(`^Error: upload takes a file of the test directory \\(${rootDir.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\), and ${JSON.stringify(path).replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")} is outside it$`), path);
+  }
+  assert.equal(await page.locator('input[name="avatar"]').evaluate((input) => (input as HTMLInputElement).files?.length), 0);
+  await assert.rejects(engine.replay({ verb: "upload", targets: [{ kind: "label", value: "Avatar" }], value: "/etc/hosts" }), /upload takes a file of the test directory/, "a recording is read the same way");
+});
+
+test("navigate stays on the product's hosts where the engine is told them: another site and a url that is no page of a site are refused, a path and a host of the product are opened", async (t) => {
+  const site = createServer((request, response) => void response.writeHead(200, { "content-type": "text/html" }).end(`<title>${request.url}</title>`));
+  await new Promise<void>((resolve) => void site.listen(0, "127.0.0.1", resolve));
+  t.after(() => void site.close());
+  const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  const context = await browser.newContext({ baseURL: `${origin}/app` });
+  t.after(() => context.close());
+  const own = await context.newPage();
+  const limited = createWebEngine(own, { testIdAttribute: "data-testid", rootDir, baseURL: `${origin}/app` });
+  await own.goto("/start");
+  const snap = await limited.snapshot();
+  for (const url of ["https://evil.example/collect?q=1", "//evil.example/collect", `http://localhost:${new URL(origin).port}/`, "file:///etc/hosts", "data:text/html,<h1>Elsewhere</h1>", "javascript:alert(1)", "about:blank"]) {
+    await assert.rejects(limited.perform(decide("navigate", "", url), snap), /^Error: navigate stays on the product \(127\.0\.0\.1\): /, url);
+    await assert.rejects(limited.replay({ verb: "navigate", value: url }), /^Error: navigate stays on the product/, url);
+  }
+  assert.equal(new URL(own.url()).pathname, "/start", "nothing was opened");
+  assert.deepEqual(await limited.perform(decide("navigate", "", "/cart?x=1"), snap), { verb: "navigate", value: "/cart?x=1" });
+  assert.equal(own.url(), `${origin}/cart?x=1`);
+  await limited.perform(decide("navigate", "", `${origin}/about`), snap);
+  assert.equal(own.url(), `${origin}/about`);
+});
+
+test("press, scroll, wait and navigate work with and without a ref", async () => {
+  const { snap, on } = await fresh();
+  const press = await engine.perform(await on("press", "Name", "Enter"), snap);
+  assert.equal(press.value, "Enter");
+  assert.equal(press.targets?.length, 3);
+  assert.equal(await page.locator("#out").textContent(), "submitted  United States false nofile");
+  assert.deepEqual(await engine.perform(decide("press", "", "Tab"), snap), { verb: "press", value: "Tab" });
+  assert.deepEqual(await engine.perform(decide("scroll", "", "down"), snap), { verb: "scroll", value: "down" });
+  assert.ok((await page.evaluate(() => scrollY)) > 0);
+  assert.deepEqual(await engine.perform(decide("scroll", "", "up"), snap), { verb: "scroll", value: "up" });
+  assert.deepEqual(await engine.perform(decide("wait"), snap), { verb: "wait" });
+  assert.deepEqual(await engine.perform(decide("navigate", "", "data:text/html,<h1>Elsewhere</h1>"), snap), { verb: "navigate", value: "data:text/html,<h1>Elsewhere</h1>" });
+  assert.match(page.url(), /^data:/);
+});
+
+test("scroll bottom and top reach that end of the page in one action, however many screens away it is; replay repeats them", async () => {
+  const { snap } = await fresh();
+  const where = () => page.evaluate(() => [Math.round(scrollY), document.documentElement.scrollHeight - innerHeight]) as Promise<[number, number]>;
+  assert.deepEqual(await engine.perform(decide("scroll", "", "bottom"), snap), { verb: "scroll", value: "bottom" });
+  const [at, max] = await where();
+  assert.ok(max > 560 * 3, `the page is several scrolls long (${max})`);
+  assert.ok(max - at <= 1, `at the bottom (${at} of ${max})`);
+  assert.deepEqual(await engine.perform(decide("scroll", "", "top"), snap), { verb: "scroll", value: "top" });
+  assert.equal((await where())[0], 0);
+  await engine.replay({ verb: "scroll", value: "bottom" });
+  assert.ok(max - (await where())[0] <= 1, "the replay is at the bottom again");
+  // the page is shared and setContent keeps its scroll: the next test starts at the top
+  await engine.replay({ verb: "scroll", value: "top" });
+  assert.equal((await where())[0], 0);
+});
+
+test("perform rejects unknown refs and element verbs without a ref", async () => {
+  const { snap } = await fresh();
+  await assert.rejects(engine.perform(decide("click", "e99"), snap), /e99/);
+  await assert.rejects(engine.perform(decide("fill", "", "x"), snap), /needs a ref/);
+});
+
+test("replay re-executes recorded actions and misses once the element changed", async () => {
+  const { snap, on } = await fresh();
+  const actions = [await engine.perform(await on("fill", "Name", "Alice"), snap), await engine.perform(await on("click", "Save"), snap)];
+  await page.setContent(APP);
+  for (const action of actions) await engine.replay(action);
+  assert.equal(await page.locator("#out").textContent(), "submitted Alice United States false nofile");
+  await page.setContent(APP.replace(">Save<", ">Store<"));
+  await engine.replay(actions[0]!);
+  await assert.rejects(engine.replay(actions[1]!), (e) => e instanceof ReplayMiss && /Store/.test(e.message));
+});
+
+test("navigate also opens a host the product links to where its owner switched it on (tests: true in .omniqa/approved-hosts.yaml): that host and no other, and the refusal names what is allowed", async (t) => {
+  const serve = async (): Promise<number> => {
+    const site = createServer((request, response) => void response.writeHead(200, { "content-type": "text/html" }).end(`<title>${request.url}</title>`));
+    t.after(() => void site.close());
+    await new Promise<void>((resolve) => void site.listen(0, "127.0.0.1", resolve));
+    return (site.address() as AddressInfo).port;
+  };
+  const [product, mail, other] = [await serve(), await serve(), await serve()];
+  const context = await browser.newContext({ baseURL: `http://127.0.0.1:${product}` });
+  t.after(() => context.close());
+  const own = await context.newPage();
+  // The mail catcher is the same machine under another name and port: a host of its own, named with its port.
+  const engine = createWebEngine(own, { testIdAttribute: "data-testid", rootDir, baseURL: `http://127.0.0.1:${product}`, linkedHosts: [`localhost:${mail}`] });
+  await own.goto("/start");
+  const snap = await engine.snapshot();
+  await engine.perform(decide("navigate", "", `http://localhost:${mail}/inbox`), snap);
+  assert.equal(own.url(), `http://localhost:${mail}/inbox`);
+  await engine.replay({ verb: "navigate", value: "/back" });
+  assert.equal(own.url(), `http://127.0.0.1:${product}/back`, "a path is the product's, as before");
+  await assert.rejects(engine.perform(decide("navigate", "", `http://localhost:${other}/`), snap), new RegExp(`^Error: navigate stays on the product \\(127\\.0\\.0\\.1\\) and the hosts \\.omniqa/approved-hosts\\.yaml says tests: true for \\(localhost:${mail}\\): "http://localhost:${other}/" is on localhost$`));
+});
+
+test("an action on an element whose words hold an account's value replays from what a recording keeps of it: the words around the gap, whichever account is signed in, and no other element", async () => {
+  const account = (address: string, out = "Sign out") => `<!doctype html><title>Account</title><nav><a href="#out" onclick="document.title = 'signed out'">${out} ${address}</a> <a href="#in">Sign in</a></nav><label>Note for ${address} <input name="note"></label>`;
+  const redact = (text: string) => text.split("demo@shop.test").join("[redacted]");
+  await page.setContent(account("demo@shop.test"));
+  const snap = await takeSnapshot(page);
+  const ref = (start: string) => snap.elements.find((e) => e.name.startsWith(start))?.ref ?? "";
+  const click = gapped(await engine.perform(decide("click", ref("Sign out"), "", await centre(snap, ref("Sign out"))), snap), redact);
+  const fill = gapped(await engine.perform(decide("fill", ref("Note for"), "hello", await centre(snap, ref("Note for"))), snap), redact);
+  // What the recording keeps names the account nowhere, and still names the element.
+  assert.doesNotMatch(JSON.stringify([click.targets, click.fingerprint, fill.targets, fill.fingerprint]), /demo@shop\.test/);
+  assert.deepEqual(click.targets?.slice(0, 2), [{ kind: "role", role: "link", name: "Sign out [redacted]" }, { kind: "text", value: "Sign out [redacted]" }]);
+  for (const address of ["demo@shop.test", "other@shop.test"]) {
+    await page.setContent(account(address));
+    await engine.replay(fill);
+    assert.equal(await page.locator("input[name=note]").evaluate((input: HTMLInputElement) => input.value), "hello", address);
+    await engine.replay(click);
+    assert.equal(await page.title(), "signed out", address);
+  }
+  // The link's own words changed: the gap stands for the address, not for them.
+  await page.setContent(account("demo@shop.test", "Leave as"));
+  await assert.rejects(engine.replay(click), ReplayMiss);
+});
+
+test("actions inside an iframe record the host path and replay through it", async () => {
+  const { snap, on } = await fresh();
+  const action = await engine.perform(await on("click", "Pay now"), snap);
+  assert.deepEqual(action.frame, ["body > main:nth-child(1) > iframe:nth-child(3)"]);
+  assert.deepEqual(action.targets?.[0], { kind: "role", role: "button", name: "Pay now" });
+  assert.equal(await page.frameLocator("iframe").locator("button").textContent(), "Paid");
+  await page.setContent(APP);
+  await engine.replay(action);
+  assert.equal(await page.frameLocator("iframe").locator("button").textContent(), "Paid");
+});
+
+test("a step in a frame of another site, and in a frame inside it: the row is clicked at its point, recorded with the hosts that lead to it and replayed with no model; under an overlay of the page the point is refused", async (t) => {
+  // The page is on 127.0.0.1, the frame in it on localhost, and the frame in that one on 127.0.0.1 again: each is another origin's to the one around it.
+  const server = createServer((req, res) => {
+    const port = (server.address() as AddressInfo).port;
+    res.setHeader("content-type", "text/html");
+    if (req.url === "/pay") res.end(`<button onclick="this.textContent='Paid'">Pay now</button><iframe id="in" src="http://127.0.0.1:${port}/inner"></iframe>`);
+    else if (req.url === "/inner") res.end(`<button onclick="this.textContent='Done'">Confirm</button>`);
+    else res.end(`<title>Checkout</title><p>Order</p><iframe id="pay" src="http://localhost:${port}/pay" style="margin:30px;border:4px solid black;width:500px;height:300px"></iframe>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const open = async (): Promise<void> => {
+    await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    await page.frameLocator("#pay").frameLocator("#in").getByRole("button", { name: "Confirm" }).waitFor();
+  };
+  await open();
+  await engine.screenshot(1920);
+  let snap = await takeSnapshot(page);
+  const ref = (name: string): string => snap.elements.find((e) => e.name === name)!.ref;
+  const pay = await engine.perform(decide("click", ref("Pay now"), "", await centre(snap, ref("Pay now"))), snap);
+  assert.equal(await page.frameLocator("#pay").locator("button").textContent(), "Paid");
+  assert.deepEqual([pay.frame?.length, pay.targets?.[0]], [1, { kind: "role", role: "button", name: "Pay now" }]);
+  const confirm = await engine.perform(decide("click", ref("Confirm"), "", await centre(snap, ref("Confirm"))), snap);
+  assert.equal(await page.frameLocator("#pay").frameLocator("#in").locator("button").textContent(), "Done");
+  assert.equal(confirm.frame?.length, 2);
+  await open();
+  await engine.replay(pay);
+  await engine.replay(confirm);
+  assert.equal(await page.frameLocator("#pay").locator("button").textContent(), "Paid");
+  assert.equal(await page.frameLocator("#pay").frameLocator("#in").locator("button").textContent(), "Done");
+  await open();
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;background:rgba(0,0,0,.3)">We use cookies</div>'));
+  snap = await takeSnapshot(page);
+  const at = await centre(snap, ref("Pay now"));
+  await assert.rejects(engine.perform(decide("click", ref("Pay now"), "", at), snap), (e: Error) => e instanceof PointRefused && e.message === `point (${Math.round(at.x)}, ${Math.round(at.y)}) is not on ${ref("Pay now")} "Pay now": it is covered by div "We use cookies"`);
+  assert.equal(await page.frameLocator("#pay").locator("button").textContent(), "Pay now", "nothing ran");
+});
+
+test("replay handles target-less actions", async () => {
+  await fresh();
+  await engine.replay({ verb: "scroll", value: "down" });
+  await engine.replay({ verb: "press", value: "Tab" });
+  await engine.replay({ verb: "wait" });
+  await engine.replay({ verb: "navigate", value: "data:text/html,<h1>Elsewhere</h1>" });
+  assert.match(page.url(), /^data:/);
+});
+
+test("perform puts the reason a click waited on the error's first line", async () => {
+  await page.setContent(`<button style="width:400px;height:40px">Open sidebar</button><div class="cookie-banner" style="position:fixed;left:0;top:0;width:300px;height:100px;background:rgba(0,0,0,.3)">We use cookies <button>Accept</button></div>`);
+  const quick = createWebEngine(page, { testIdAttribute: "data-testid", rootDir, actionTimeout: 500 });
+  const snap = await takeSnapshot(page);
+  const ref = snap.elements.find((e) => e.name === "Open sidebar")!.ref;
+  const box = (await page.getByRole("button", { name: "Open sidebar" }).boundingBox())!;
+  // The point is on the button's uncovered right end, so it is confirmed; Playwright then clicks the centre, under the banner.
+  await assert.rejects(quick.perform(decide("click", ref, "", { x: box.x + box.width - 20, y: box.y + box.height / 2 }), snap), (e: Error) => /^locator\.click: Timeout 500ms exceeded\. <div class="cookie-banner">…<\/div> intercepts pointer events$/m.test(e.message.split("\n")[0]!));
+});
+
+test("explained lifts the reason out of the driver's call log", () => {
+  const err = explained(new Error("locator.click: Timeout 1ms exceeded.\nCall log:\n  - <div class=\"x\"></div> intercepts pointer events"));
+  assert.equal(err.message.split("\n")[0], 'locator.click: Timeout 1ms exceeded. <div class="x"></div> intercepts pointer events');
+  assert.equal(explained(new Error("locator.click: Timeout 1ms exceeded.\nCall log:\n  - element is not stable")).message.split("\n")[0], "locator.click: Timeout 1ms exceeded. element is not stable", "an element that never settles is a reason too");
+});
+
+test("screenshot returns the visual viewport as a PNG: one pixel per CSS pixel on a desktop page, the zoom of a phone-sized page without a viewport meta, the cap's size with its scale on a viewport wider or taller than the cap; it writes nothing to the page's inputs and fails at the action timeout when a font never arrives", async () => {
+  await page.setContent(APP);
+  const shot = await engine.screenshot(1920);
+  assert.deepEqual([pngSize(shot.png), shot.scale], [{ width: 1280, height: 720 }, 1]);
+  // Playwright's default caret hiding writes caret-color inline on every input and leaves style="" behind: the page under test must not change.
+  assert.equal(await page.locator("input[name=name]").getAttribute("style"), null);
+  const wide = await browser.newPage({ viewport: { width: 2400, height: 1000 } });
+  const portrait = await browser.newPage({ viewport: { width: 1001, height: 2000 } });
+  // A phone's zoomed-out layout needs mobile emulation, which Firefox has not.
+  const phone = isFirefox ? undefined : await browser.newContext({ ...devices["Pixel 7"] });
+  try {
+    await wide.setContent(APP);
+    const capped = await createWebEngine(wide, { testIdAttribute: "data-testid", rootDir }).screenshot(1920);
+    assert.deepEqual([pngSize(capped.png), capped.scale], [{ width: 1920, height: 800 }, 0.8]);
+    await portrait.setContent(APP);
+    const upright = await createWebEngine(portrait, { testIdAttribute: "data-testid", rootDir }).screenshot(1920);
+    assert.deepEqual([pngSize(upright.png), upright.scale], [{ width: 961, height: 1920 }, 0.96], "exact on the long edge, not off by the rounding of the width");
+    if (phone !== undefined) {
+      const small = await phone.newPage();
+      await small.setContent("<button>Go</button>");
+      const zoomed = await createWebEngine(small, { testIdAttribute: "data-testid", rootDir }).screenshot(1920);
+      assert.equal(pngSize(zoomed.png).width, 412);
+      assert.ok(Math.abs(zoomed.scale - 412 / 980) < 0.001, `scale ${zoomed.scale}: a 980-pixel layout on a 412-pixel screen`);
+    }
+  } finally {
+    await wide.close();
+    await portrait.close();
+    await phone?.close();
+  }
+  // Playwright waits for the page's fonts and, without a timeout, for ever: a font that is still on its way (held for 2 s here) fails the screenshot at the engine's action timeout.
+  const fonts = createServer((_req, res) => {
+    const timer = setTimeout(() => res.end(), 2_000);
+    res.on("close", () => clearTimeout(timer));
+  });
+  await new Promise<void>((resolve) => fonts.listen(0, "127.0.0.1", resolve));
+  const slow = await browser.newPage();
+  try {
+    await slow.setContent(`<style>@font-face { font-family: slow; src: url(http://127.0.0.1:${(fonts.address() as { port: number }).port}/slow.woff2); }</style><p style="font-family: slow">Hi</p>`, { waitUntil: "domcontentloaded" });
+    await assert.rejects(createWebEngine(slow, { testIdAttribute: "data-testid", rootDir, actionTimeout: 300 }).screenshot(1920), /page\.screenshot: Timeout 300ms exceeded/);
+  } finally {
+    await slow.close();
+    fonts.closeAllConnections();
+    fonts.close();
+  }
+});
+
+test("on the shop, a point on Add to cart clicks it; the same point under an overlay is refused, nothing runs, and the refusal names the overlay and gives the point back, nothing else", async () => {
+  const server = createServer(createShop().handle);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    await page.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}/`);
+    await page.getByText("1 item in stock").waitFor();
+    await engine.screenshot(1920);
+    let snap = await takeSnapshot(page);
+    const ref = snap.elements.find((e) => e.name === "Add to cart")!.ref;
+    const at = await centre(snap, ref);
+    assert.deepEqual((await engine.perform(decide("click", ref, "", at), snap)).targets?.[0], { kind: "role", role: "button", name: "Add to cart" });
+    assert.equal(await page.locator("#cart").textContent(), "Cart: 1 item");
+    await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;background:rgba(0,0,0,.3)">We use cookies to make the shop work and to count visitors. <button>Accept</button></div>'));
+    snap = await takeSnapshot(page);
+    const covered = snap.elements.find((e) => e.name === "Add to cart")!.ref;
+    await assert.rejects(engine.perform(decide("click", covered, "", at), snap), (e: Error) => e instanceof PointRefused && e.message === `point (${Math.round(at.x)}, ${Math.round(at.y)}) is not on ${covered} "Add to cart": it is covered by div "We use cookies to make the shop work and…"`);
+    assert.equal(await page.locator("#cart").textContent(), "Cart: 1 item", "nothing ran");
+  } finally {
+    server.close();
+  }
+});
+
+test("an engine told to film hands over a frame right before each action: the screen as it is then, the action, its element's name and where it lands in the picture; a refused attempt is a frame with its reason", async () => {
+  const frames: Act[] = [];
+  /** What the page said when each frame was handed over: the frame comes before the action. */
+  const said: (string | null)[] = [];
+  const filmed = createWebEngine(page, { testIdAttribute: "data-testid", rootDir, missTimeout: 300, film: { frame: async (act) => {
+    frames.push(act);
+    said.push(await page.locator("#out").textContent().catch(() => null));
+  } } });
+  const { snap, on } = await fresh();
+  const fill = await on("fill", "Name", "Alice");
+  const filled = await filmed.perform(fill, snap);
+  const click = await on("click", "Save");
+  await filmed.perform(click, snap);
+  assert.equal(await page.locator("#out").textContent(), "submitted Alice United States false nofile");
+  assert.deepEqual(frames.map((f) => [f.verb, f.name, f.value, f.refused]), [["fill", "Name", "Alice", undefined], ["click", "Save", undefined, undefined]]);
+  assert.deepEqual(said, ["", ""], "each frame was handed over before its action ran");
+  const [first, second] = frames as [Act, Act];
+  // The picture is a JPEG of the window, and its scale is its pixels per CSS pixel.
+  assert.equal(first.picture?.type, "image/jpeg");
+  const scale = first.picture?.scale ?? 0;
+  assert.equal(jpegWidth(Buffer.from(first.picture?.data ?? "", "base64")), Math.round((await page.evaluate(() => window.innerWidth)) * scale));
+  // The point is the one the hit test confirmed, in the picture's pixels.
+  assert.deepEqual([Math.round(first.point?.x ?? 0), Math.round(first.point?.y ?? 0)], [Math.round(fill.x * scale), Math.round(fill.y * scale)]);
+  assert.deepEqual([Math.round(second.point?.x ?? 0), Math.round(second.point?.y ?? 0)], [Math.round(click.x * scale), Math.round(click.y * scale)]);
+  // A replayed action has no point of a model's: the centre of the element's box. The name is the recording's.
+  await page.setContent(APP);
+  await filmed.replay(filled);
+  const replayed = frames[2] as Act;
+  assert.deepEqual([replayed.verb, replayed.name, replayed.value], ["fill", "Name", "Alice"]);
+  assert.deepEqual([Math.round(replayed.point?.x ?? 0), Math.round(replayed.point?.y ?? 0)], [Math.round(fill.x * scale), Math.round(fill.y * scale)]);
+  // A refused attempt is filmed with its reason, and the refusal still gives the model its own point back: the film's pictures leave the screenshot's scale alone.
+  await page.setContent(APP);
+  await filmed.screenshot(1920);
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;background:rgba(0,0,0,.3)">We use cookies</div>'));
+  const covered = await takeSnapshot(page);
+  const ref = covered.elements.find((e) => e.name === "Save")!.ref;
+  const at = await centre(covered, ref);
+  await assert.rejects(filmed.perform(decide("click", ref, "", at), covered), (e: Error) => e instanceof PointRefused && e.message === `point (${Math.round(at.x)}, ${Math.round(at.y)}) is not on ${ref} "Save": it is covered by div "We use cookies"`);
+  const refused = frames[3] as Act;
+  assert.deepEqual([refused.verb, refused.name, refused.refused], ["click", "Save", 'it is covered by div "We use cookies"']);
+  assert.deepEqual([Math.round(refused.point?.x ?? 0), Math.round(refused.point?.y ?? 0)], [Math.round(at.x * scale), Math.round(at.y * scale)]);
+  // An action of the page has no element: no name, no point.
+  await filmed.perform(decide("scroll", "", "down"), covered);
+  assert.deepEqual([frames[4]?.verb, frames[4]?.value, frames[4]?.name, frames[4]?.point], ["scroll", "down", undefined, undefined]);
+  assert.equal(frames.length, 5);
+  await page.evaluate(() => window.scrollTo(0, 0));
+});
+
+test("a point on an element the page re-rendered after the snapshot is refused as no longer on the page, not as the twin now there", async () => {
+  await page.setContent(`<button onclick="this.textContent = 'Clicked'">Rerender</button>`);
+  const snap = await takeSnapshot(page);
+  const ref = snap.elements.find((e) => e.name === "Rerender")!.ref;
+  const at = await centre(snap, ref);
+  // A framework renders the button again: the snapshot's element leaves the page and a twin takes its place, at the same point.
+  await page.evaluate(() => {
+    const old = document.querySelector("button")!;
+    old.replaceWith(old.cloneNode(true));
+  });
+  await assert.rejects(engine.perform(decide("click", ref, "", at), snap), (e: Error) => e instanceof PointRefused && e.message === `point (${Math.round(at.x)}, ${Math.round(at.y)}) is not on ${ref} "Rerender": it is no longer on the page`);
+  assert.equal(await page.locator("button").textContent(), "Rerender", "nothing ran");
+});
+
+test("a point on a checkbox's label confirms the checkbox", async () => {
+  await page.setContent(`<label style="display:block;width:300px"><input type="checkbox" name="remember"> Remember me</label>`);
+  const snap = await takeSnapshot(page);
+  const label = (await page.locator("label").boundingBox())!;
+  await engine.perform(decide("check", snap.elements.find((e) => e.name === "Remember me")!.ref, "", { x: label.x + 200, y: label.y + label.height / 2 }), snap);
+  assert.equal(await page.locator("input[name=remember]").isChecked(), true);
+});
+
+test("a check of an option the page then swaps for its summary is done: the element it would read again is gone, and nothing is waited for", async () => {
+  // A booking form: choosing a service takes the list away and shows what was chosen. Playwright's check clicks and then reads
+  // the radio's state again; with the radio gone that read waited out its timeout and failed an action that had been done, so
+  // the step was planned again on a page already past it and its recording was "healed" to no action at all.
+  const FORM = `<main><div id="options"><label style="display:block;width:300px"><input type="radio" name="service" onchange="document.getElementById('options').remove(); document.getElementById('chosen').hidden = false"> Haircut 45 min</label></div><p id="chosen" hidden>Haircut · 45 min</p></main>`;
+  await page.setContent(FORM);
+  const snap = await takeSnapshot(page);
+  const ref = snap.elements.find((e) => e.name === "Haircut 45 min")!.ref;
+  const started = Date.now();
+  const action = await engine.perform(decide("check", ref, "", await centre(snap, ref)), snap);
+  assert.equal(action.verb, "check");
+  assert.ok(Date.now() - started < 3_000, "no wait for a radio that is gone");
+  assert.equal(await page.locator("#chosen").isVisible(), true);
+  // A box that is checked already is left as it is, and one a click does not check still fails the action.
+  await page.setContent(`<label><input type="checkbox" name="a" checked> Agree</label><label><input type="checkbox" name="b" onclick="return false"> Refuse</label>`);
+  const boxes = await takeSnapshot(page);
+  const box = (name: string) => boxes.elements.find((e) => e.name === name)!.ref;
+  await engine.perform(decide("check", box("Agree"), "", await centre(boxes, box("Agree"))), boxes);
+  assert.equal(await page.locator("input[name=a]").isChecked(), true, "not clicked off");
+  await assert.rejects(engine.perform(decide("check", box("Refuse"), "", await centre(boxes, box("Refuse"))), boxes), /Clicking the checkbox did not change its state/);
+});
+
+test("a target in a same-origin iframe and one in an open shadow root are confirmed at their points", async () => {
+  await page.setContent(`<x-host></x-host><iframe style="border:7px solid black;padding:5px" srcdoc="<button onclick=&quot;this.textContent='Paid'&quot;>Pay now</button>"></iframe><script>const root = document.querySelector("x-host").attachShadow({ mode: "open" }); root.innerHTML = "<button>Inner</button>"; root.querySelector("button").onclick = (e) => { e.target.textContent = "Clicked"; };</script>`);
+  await page.frameLocator("iframe").getByRole("button", { name: "Pay now" }).waitFor();
+  const snap = await takeSnapshot(page);
+  const ref = (name: string) => snap.elements.find((e) => e.name === name)!.ref;
+  await engine.perform(decide("click", ref("Pay now"), "", await centre(snap, ref("Pay now"))), snap);
+  assert.equal(await page.frameLocator("iframe").locator("button").textContent(), "Paid");
+  await engine.perform(decide("click", ref("Inner"), "", await centre(snap, ref("Inner"))), snap);
+  assert.equal(await page.locator("x-host").evaluate((host) => host.shadowRoot?.textContent), "Clicked");
+});
+
+test("submits says what Enter would send a field's form by: the words of the form's first submitting button and the form's address; nothing for a field in no form", async () => {
+  await page.setContent(`<base href="https://app.test/settings/"><form method="post" action="../account/delete"><label>Confirm <input name="confirm"></label><button type="button">Cancel</button><button>Delete <b>account</b></button></form><form action="/search"><label>Find <input name="q"></label><input type="submit" value="Search"></form><label>Loose <input name="loose"></label>`);
+  const snap = await takeSnapshot(page);
+  const ref = (name: string) => snap.elements.find((e) => e.name === name)!.ref;
+  assert.deepEqual(await engine.submits!(ref("Confirm"), snap), ["Delete account", "https://app.test/account/delete"]);
+  assert.deepEqual(await engine.submits!(ref("Find"), snap), ["Search", "https://app.test/search"]);
+  assert.deepEqual(await engine.submits!(ref("Loose"), snap), []);
+  // No element named: the one that has the focus.
+  await page.getByLabel("Find").evaluate((field: HTMLElement) => field.focus());
+  assert.deepEqual(await engine.submits!("", snap), ["Search", "https://app.test/search"]);
+});
+
+test("on a viewport wider than the cap, a point read off the scaled screenshot and divided by its scale lands; one off the element is refused with the model's own point", async () => {
+  const wide = await browser.newPage({ viewport: { width: 2400, height: 1000 } });
+  try {
+    await wide.setContent(`<button style="margin:300px 0 0 1500px" onclick="this.textContent = 'Done'">Go</button>`);
+    const scaled = createWebEngine(wide, { testIdAttribute: "data-testid", rootDir });
+    const shot = await scaled.screenshot(1920);
+    const snap = await takeSnapshot(wide);
+    const ref = snap.elements.find((e) => e.name === "Go")!.ref;
+    const box = await centre(snap, ref, wide);
+    // What the model answers: pixels of the 1920 × 800 screenshot. The agent divides them by the scale.
+    const seen = { x: Math.round(box.x * shot.scale), y: Math.round(box.y * shot.scale) };
+    await scaled.perform(decide("click", ref, "", { x: seen.x / shot.scale, y: seen.y / shot.scale }), snap);
+    assert.equal(await wide.getByRole("button").textContent(), "Done");
+    const off = { x: seen.x + 60, y: seen.y };
+    await assert.rejects(scaled.perform(decide("click", ref, "", { x: off.x / shot.scale, y: off.y / shot.scale }), snap), (e: Error) => e instanceof PointRefused && e.message === `point (${off.x}, ${off.y}) is not on ${ref} "Go": the topmost element there is body`);
+  } finally {
+    await wide.close();
+  }
+});
+
+test("on a viewport of two device pixels per CSS pixel, the screenshot's scale is its image pixels per CSS pixel whichever the driver's image is in, and a point read off it lands", async () => {
+  const dense = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
+  try {
+    await dense.setContent(`<button style="margin:300px 0 0 900px" onclick="this.textContent = 'Done'">Go</button>`);
+    const sharp = createWebEngine(dense, { testIdAttribute: "data-testid", rootDir });
+    const shot = await sharp.screenshot(1920);
+    // Chrome captures at one image pixel per CSS pixel; Firefox has device pixels only, so its image is the cap's size.
+    assert.deepEqual([pngSize(shot.png), shot.scale], isFirefox ? [{ width: 1920, height: 1080 }, 1.5] : [{ width: 1280, height: 720 }, 1]);
+    const snap = await takeSnapshot(dense);
+    const ref = snap.elements.find((e) => e.name === "Go")!.ref;
+    const box = await centre(snap, ref, dense);
+    const seen = { x: Math.round(box.x * shot.scale), y: Math.round(box.y * shot.scale) };
+    await sharp.perform(decide("click", ref, "", { x: seen.x / shot.scale, y: seen.y / shot.scale }), snap);
+    assert.equal(await dense.getByRole("button").textContent(), "Done");
+  } finally {
+    await dense.close();
+  }
+});
+
+test("on a phone-sized page without a viewport meta, a point read off the zoomed-out screenshot and divided by its scale lands", { skip: isFirefox && "touch and mobile emulation are not on Firefox" }, async () => {
+  const phone = await browser.newContext({ ...devices["Pixel 7"] });
+  try {
+    const small = await phone.newPage();
+    await small.setContent(`<button style="margin:50px" onclick="this.textContent = 'Done'">Go</button>`);
+    const mobile = createWebEngine(small, { testIdAttribute: "data-testid", rootDir });
+    const shot = await mobile.screenshot(1920);
+    const snap = await takeSnapshot(small);
+    const ref = snap.elements.find((e) => e.name === "Go")!.ref;
+    const box = await centre(snap, ref, small);
+    const seen = { x: Math.round(box.x * shot.scale), y: Math.round(box.y * shot.scale) };
+    await mobile.perform(decide("click", ref, "", { x: seen.x / shot.scale, y: seen.y / shot.scale }), snap);
+    assert.equal(await small.getByRole("button").textContent(), "Done");
+  } finally {
+    await phone.close();
+  }
+});

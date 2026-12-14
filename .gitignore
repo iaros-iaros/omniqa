@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.omniqa/index.sqlite
+test-results/
+playwright-report/
+.DS_Store
+/bin/
+packages/web/image/target/

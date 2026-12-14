@@ -1,0 +1,1831 @@
+# OmniQA reference
+
+Every command, file and switch in detail. Start with the [README](../README.md) and the
+[install guide](install.md); come here when you need the exact behaviour.
+
+- [Commands](#commands) · [Model roles](#model-roles) · [QA agent](#qa-agent)
+- [Onboarding and the test plan](#onboarding-and-the-test-plan) · [Plan review page](#plan-review-page) · [Coverage tree](#coverage-tree) · [Project README](#project-readme)
+- [Test writer](#test-writer) · [API tests](#api-tests) · [Visual tests](#visual-tests) · [On a schedule](#on-a-schedule) · [In Docker](#in-docker) · [Knowledge base](#knowledge-base)
+- [Environments and tiers](#environments-and-tiers) · [Where tests live](#where-tests-live-and-what-a-run-takes) · [Test accounts](#test-accounts) · [Hosts the product links to](#hosts-the-product-links-to) · [Agentic runs and cached runs](#agentic-runs-and-cached-runs) · [What a run prints](#what-a-run-prints) · [The report of a failed run](#the-report-of-a-failed-run) · [A step's reaction](#a-steps-reaction) · [What the executor sees](#what-the-executor-sees)
+- [Mobile web](#mobile-web) · [Firefox](#firefox) · [Native apps](#native-apps-device-projects) · [Changelog maintenance](#changelog-maintenance-omniqa-sync-omniqa-serve) · [Proposed tests](#proposed-tests) · [MCP](#mcp)
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `omniqa init [folder]` | in the current folder, or in `folder` (created with its parents; the output ends with `cd <folder>`): the interview (environments with tiers, repos, docs, scope, native apps, models, notes for the agents; no account: the plan stage looks for them, [test accounts](#test-accounts); in seven numbered parts, each question a block with its title, what the answer is for, its choices in a column and the answer Enter takes in brackets, each model role with what it does; laid out to the terminal's width, 100 columns at most, with colours at a terminal only and none under `NO_COLOR`; what it wrote is then listed in two columns, each file with what it is and its notes under it, and what the files ask of you (a secret to add, a setting to flip) as a numbered To do) that writes `omniqa.config.ts`, `.omniqa/product.yaml`, `.env.example`, `.mcp.json`, a `README.md` about the product ([project README](#project-readme)), the CI files at the repository root (`--ci github\|gitlab\|none`: `.github/workflows/omniqa.yml`, or `.omniqa/ci/gitlab-ci.yml` with an including `.gitlab-ci.yml`; that file has a job per tier, `dev` and `prod`, which runs nothing and starts the tier's own file, `.github/workflows/omniqa-<tier>.yml` or `.omniqa/ci/<tier>.yml`, with a job per test type: `e2e`, and `api` with `scope.api`; a job runs `omniqa test <tier> <type> --pass-with-no-tests` in the project's folder, the jobs start together, and only `e2e` can push; a tier whose environments all run on this machine, `localhost`, gets no job and no file, with a line under the CI file, and one whose first environment does names another: `omniqa test dev e2e --env staging`) and, when a `repos:` entry is a GitHub or GitLab url, the `changelog` block and the deploy job (`.github/workflows/omniqa-deploy.yml`, or an `omniqa deploy` job in `.omniqa/ci/gitlab-ci.yml`) that the product's deploy pipeline starts with one `curl`; the interview then asks where the product is deployed from (GitHub Actions, GitLab CI, or elsewhere: a script, a server, by hand; the product repository's host by default) and, under the listing of the files, init prints the three setup steps of the deploy flow (the secrets of the QA repository, each explained; `OMNIQA_TRIGGER_TOKEN` and the `curl` for where the product deploys from; a first run by hand), which `omniqa doctor` prints again ([changelog maintenance](#changelog-maintenance-omniqa-sync-omniqa-serve)); `.omniqa/serve/compose.yaml` ([in Docker](#in-docker)), a git repository when the folder is in none (`main`, or `init.defaultBranch`; nothing committed), then the planning stages; resumes at the first unfinished stage, and on a project past its plan goes back to the plan stage for accounts added since ([test accounts](#test-accounts)); `--yes` scaffolds with defaults and stops (`--url` and `--prod-url` take the url where the product is running, never an `example.com` host; `--repo <path\|url>`, repeatable, names the repositories, and `--deploy-from github\|gitlab\|other` answers where the product deploys from, which needs a `--repo` url on GitHub or GitLab); `--pages` (or the interview's question after CI) publishes the scheme page on the host's Pages: `.github/workflows/omniqa-pages.yml`, or a `pages` job in `.omniqa/ci/gitlab-ci.yml`, with the setting to flip said under To do and the site linked from the README; `--jobs` adds the CI job a project set up by an older OmniQA is missing (the one that writes the tests chosen on a pull request) and changes nothing else |
+| `omniqa add api` | a testing kind turned on in a project `omniqa init` has finished (before that: `omniqa add: this project's setup is not finished (stage plan): run omniqa init`), with what the kind needs, each step only where it is still missing, so a run that stopped is continued by the same command and a setting made by hand gets the rest: `api` (`scope.api`; while the plan has no api case, one planner round on top of the plan as it stands, under the plan stage's header, with the feedback `API tests were added to the scope: plan the api cases the endpoint map allows, and keep every case of the plan as it is`, which needs the writer's and reviewer's keys in `.env` and a plan (`no plan at tests/plan.md; run omniqa plan`); then one line says what the round did to the cases that were there, `omniqa add: the round planned 1 api case; every other case is as it was`, or the cases it dropped, retitled or changed, and where it planned no api case, the planner's reason; the earlier approval is taken back before the round, a round that fails puts the plan file and its state back, approval included, and a round that leaves the plan's body as it was gives the approval back and asks nothing; the accounts the plan was made with are left as they were, so an account added since is still owed its cases, which `omniqa init` plans; then the `approval` stage, page or question, where a declined approval leaves a draft, says what the next run does (`omniqa add api asks for the approval again, then writes the api cases.`) and ends the api work, not the run; then `omniqa write --type api`; an `api` job in each tier's CI file). `api` and `visual` are the kinds the command takes: without a kind it prints the usage and exits 1, and another word is refused (`omniqa add: unknown kind "e2e": api and visual are the kinds it takes`). The setting comes first, edited on the line `omniqa init` writes (the `scope` object on one line, or init's commented line where the file has no live `scope`): the edit is tried before any file is written and the file is loaded again after it, so a file the command cannot edit that way is left as it was and the command stops with the line to write (`omniqa add: could not set api in the scope of omniqa.config.ts: write scope: { api: true } there, then run omniqa add api again`); a config or a `product.yaml` that does not load stops it with the file named. Then the CI files `omniqa init` writes for the tests (`.github/workflows/omniqa.yml` and a tier's `omniqa-dev.yml` and `omniqa-prod.yml`; or `.omniqa/ci/gitlab-ci.yml` and a tier's `dev.yml` and `prod.yml`; `omniqa-deploy.yml` and the job that writes the tests chosen on a pull request are not touched), rendered for the environments `product.yaml` has now and passing the variables of the test accounts; where an environment's name is one a CI job cannot take (letters, digits, `.`, `_` and `-` only), they are rendered for the environments init was answered with, with a note. A file is replaced without a question where it is what OmniQA writes for init's stored answers, with the environments init was answered with or as they are now; one changed since is asked about (`.github/workflows/omniqa-prod.yml was changed since OmniQA wrote it.`, `1` replace it with OmniQA's file, `2` leave it and print the job to paste; Enter, or input that ends, leaves it); one with changes that are not committed and one git does not keep (no repository, or ignored) are left without the question, with the kind's job printed (`Its api job, as OmniQA writes it:`); one that already holds that job is done. The file that starts the tiers decides for a tier's file that is not there: the tier's file is written where that file starts it, and left out where that file is gone (a project that moved off this CI) or left as it is. That file is itself asked about where it does not start the tier's file a job goes into: a project set up before the tiers had files of their own, whose one workflow is then replaced by the files above or left as it is, the tiers' files then not written, and a tier that came since init. What is OmniQA's own among these files is written as init writes it now, so one tier's jobs are not left without a variable the other tier's were given. A project that keeps no answers of init has its CI files left, with a note. The stored answer in `.omniqa/state.json` (`api`) follows the setting once the CI files are through. What changed is listed under `Changed`, then the notes (a secret a written file reads that it did not, with where it is set); a run that changed a file of the project ends with the To do `commit and push what changed (git status shows it)`, and one that found nothing missing says `omniqa add: nothing to do: api is set up`. There is no `omniqa remove`: off is an edit of the same line |
+| `omniqa add visual` | the [visual tests](#visual-tests) turned on in a project `omniqa init` has finished: `scope.visual` on the line init writes (as `omniqa add api` sets `api`), `.omniqa/visual-pages.yaml` where it is missing, from two questions (the pages: `1` every page of the product's sitemap, the default; `2` only the pages listed in the file, the start page to begin with; their devices: `1` desktop, the default, `2` mobile, `3` both, kept as the file's `devices:`, and a device whose project the config has commented, as init writes it, is turned on there and checked by loading the file again, else its line is a To do) and with the `timezone:` of the machine, `.omniqa/visual/` in `.gitignore`, and the visual roles at the top of the `models` block, as init writes them ([model roles](#model-roles)), where the config names none of them (checked by loading it again; a file it cannot edit that way is left as it was, the lines printed to paste and a To do to paste them); then where the tests run (`1` this machine, the default; `2` Docker, with `.omniqa/serve/compose.yaml` where it is missing: [in Docker](#in-docker)), the note on `.omniqa/visual-hooks.ts` (`A cookie bar, an age gate or a popup that the environment's cookies and localStorage cannot close is closed by code in .omniqa/visual-hooks.ts before each capture: ask omniqa chat to write it.`) and the To do: the list to fill in where one was chosen, the key of the visual roles' models where `.env` has none (`add OPENROUTER_API_KEY=<your key> to .env: the visual tests' models; a key is made at openrouter.ai/keys`), at a terminal each project whose start page still shows a cover (a dialog, a layer over half the screen, or a bar at the bottom or in the middle with a sentence and a button; nothing where `.omniqa/visual-hooks.ts` exists or the page does not open in 30 s), `omniqa test visual`, which takes each page's baseline on its first run on the machine (not for Docker), the times of the [schedule](#on-a-schedule) where the pages file has none, `SLACK_WEBHOOK_URL` (the name `notify.webhookEnv` gives) where `.env` has none, `omniqa serve`, which runs the schedule, or for Docker its steps (Docker on the machine, a clone with `.env` on another one, `rm -rf .omniqa/visual` where baselines were taken here outside Docker, `docker compose -f .omniqa/serve/compose.yaml up -d`), and the commit. No CI job: the baselines are the machine's. A run with nothing missing says `omniqa add: nothing to do: visual is set up` |
+| `omniqa plan` | the planning stages on an existing project: groundwork, planner and reviewer, approval, keys gate; `--feedback "<text>"`, `--approve` |
+| `omniqa plan review` | `tests/plan.md` as a page in your browser: uncheck what should not be covered, rename a tag, switch the devices an e2e case runs on, add feedback, Apply; `--static` writes `tests/plan.html`; `--port`, `--timeout <minutes>` |
+| `omniqa plan add "<suite-slug>: <title>"` | append a planned case (ids continue the suite's numbering, a new slug creates the suite), anchored in one planner round; `--type`, `--tier` (one), `--tag` (repeatable), `--device <project>` (repeatable: the devices an e2e case runs on, the plan's own where it is left out), `--priority`, `--note`; prints the `omniqa write --case` command |
+| `omniqa write` | the test writer: one `test()` per planned case, walked in a browser session on its own tier (a prod case on a production-tier environment that explores) and on the first of its devices, run once there and then on each other web device of its row (a test is kept once it passed on all of them), judged by the reviewer; `--suite`, `--case`, `--priority`, `--tier`, `--type`, `--env`, `--project` (the one device to write a case on, which its row must name), `--budget N`, `--persist` / `--no-persist`, `--dry-run`; `--selected` writes the tests ticked under "Proposed tests" on the open pull request of the branch under test, marks the unticked ones skipped and replaces that section with what became of each ([Proposed tests](#proposed-tests)) |
+| `omniqa knowledge build` | the knowledge base: repo maps with their dissection and an analyst summary, docs in full, a crawl of the dev tier (else of the production tier) as a guest and as each account with network capture, `xref.md`, `scheme.md` behind the reviewer, the index; one line per pass; `--skip-crawl`, `--skip-static` (each keeps what an earlier build made of that pass), `--budget N` (default 80 model calls), `--env <name>` (the environment to crawl) |
+| `omniqa knowledge review` | re-run the reviewer on the current `scheme.md`; `review.md` and the state follow |
+| `omniqa test` | the suite on OmniQA's runner (one process per spec file, fresh fixtures per attempt): each test under its file with its time and its model calls, then a summary with each failure's reason, the flaky tests, what a call limit left unrun, the counts and the model calls in all ([what a run prints](#what-a-run-prints)), and where a test failed [a report](#the-report-of-a-failed-run) in `report/` with a page per kind of test and a failed e2e test's steps, frames and their animation; the words `dev` or `prod` (the tier: its tests, on the first environment of that tier unless `--env` says otherwise; `--tier dev\|prod` says the same), `e2e`, `api` (only the tests of these kinds, by their file's suffix), `visual` (the [visual tests](#visual-tests), alone where it is the only kind named; with no kind, file or tag named they run after the others where `scope.visual` is on) and `@name` (only the tests that carry the tag, a `test.describe` block's tags included; several tags, like several kinds, mean any of them), in any order, each narrowing the run further, as a `--grep` beside them does; a folder called like a word is written as a path (`./dev`); `--env`, `--replay` / `--no-replay` (cached or agentic for this run), `--max-calls N`, `--heal`, `--allow-explore <env>`, `--project`, `--persist` / `--no-persist`, `--scheduled`; the runner's own `--grep`, `--grep-invert`, `--workers`, `--retries`, `--repeat-each`, `--timeout`, `--reporter list\|line\|dot\|json`, `--headed`, `--debug`, `--list`, `--shard i/n`, `--max-failures`, `-x`, `--screenshot`, `--pass-with-no-tests`; files or directories narrow the run; a run in which no test ran says why, and exits 1 where a file, a word or a pattern that was named (a kind, a tag, the tier, `--grep`, `--grep-invert`) matched nothing, unless `--pass-with-no-tests` says that no test is fine (the jobs `omniqa init` writes say so: a tier may have no test yet); after the run `tests/coverage.md` and the README block are refreshed with the tests on disk and the last results, and persisted with the heals and the new recordings (a run that healed and recorded nothing persists nothing: its results are no change of the tests); after the counts each failed test is listed with its reason, and in GitHub Actions each failure is also an error annotation on its test file (the Checks tab and the pull request show it) and the run writes a job summary (the counts, the failures with their reasons, the flaky tests, the heals, what was persisted); the commit or pull request a run persists leads with the counts and the failures, its title counting the failed tests. A run in which no test ran ends `0 passed` and exit 0 (a project without tests is no failure) and says why on stderr: no test file, no test that matches the `--grep`, or `test.only(` in a file, which the run names since it leaves every other test out |
+| `omniqa visual report` | `.omniqa/visual/` served on 127.0.0.1, the latest visual run's report of each project opened in your browser, where Accept and Accept selected replace a changed page's baseline with its capture from that run ([visual tests](#visual-tests)); `--env <name>`, `--project <name>` (repeatable), `--port <n>`; Ctrl-C stops it. Without a run: `omniqa visual report: no visual run in .omniqa/visual yet: omniqa test visual takes one`, exit 1 |
+| `omniqa generate` | a quick suite outside the plan: `agent.do` tests from the crawl (`--from-crawl`), a markdown spec file (`--from-ticket <file.md>`) or a sentence; run once, failures dropped. `omniqa write` is the way to write the plan's cases |
+| `omniqa ingest <repo>…` | `.omniqa/knowledge/repos/<name>/map.md`, incremental by commit, and `docs/<name>/` from the repository's top-level README.md and the markdown under its `docs/`, incremental by content hash (a file a `docs:` entry of `product.yaml` names is left to that entry) |
+| `omniqa crawl` | read-only crawl into `.omniqa/knowledge/crawl/*.md`, logged in as the crawl account, diffed on re-crawl; a walk that cannot be made (the base url does not load, its start page answers a 4xx or a 5xx or sends the visitor to another site, `crawl.exclude` or the deny list keeps the crawl from it, the account has a password and does not sign in) writes nothing, keeps the earlier crawl, says why and exits 1 |
+| `omniqa index` | rebuild `.omniqa/index.sqlite` (also done before every `omniqa test` and before the tests of every `omniqa sync`) |
+| `omniqa status` | environments with tiers, projects, every test file with its titles and recorded steps, the knowledge base and its index with the knowledge commit, the scheme state and the section counts, the plan (suites, cases by tier, priority and type; written, skipped and needs-human per suite and tier; approved or draft), the last runs, the last sync with its counts, the pending changes, the coverage counts line; `--json` |
+| `omniqa coverage` | what is covered: scheme part → feature → test file → test with status, tags, recorded steps and last result, the uncovered parts, routes and endpoints, the counts; at a terminal as a page in your browser, a card per tier, then per kind, then the tests by tag with an Add test form per group (`--page` asks for it anywhere), else as the tree (`--tree` at a terminal; a piped or redirected output, CI, `OMNIQA_NO_OPEN=1`, `--tier` and `--feature` get it); `--json`, `--md` (`tests/coverage.md`), `--port`, `--timeout` |
+| `omniqa scheme` | the product scheme as a page in the browser, `.omniqa/knowledge/scheme.html`, written without a model call from `scheme.md`, the repo maps, the crawl and the plan: the tiers (frontend, backend, datastore, third party) as blocks on a board (fitted to the window as it opens; a scroll or a pinch zooms it, a drag moves it, `Fit` brings the whole back), each opening into its parts with the arrows between them, each part into what it does, who it talks to and why, its pages and routes, the endpoints it serves, its entities and its tests with their status; refreshed wherever the README block is and committed with it; `--no-open` writes it only |
+| `omniqa doctor` | Bun, config and `product.yaml` load, the env var each model role needs (names, never values), the pinned Chrome for Testing (installed and starts) and the tier of each web project (what a descriptor emulates; the pinned Firefox, installed and starting, of a project on a Firefox descriptor; `adb`, the device and Chrome's version of an `android` project), agent-device with the device and the app of each device project (a browser app's line names its tier), the git remote (a repository without one yet is information, not a problem: `git remote add origin <url>` before the first persisting run) and the git-host tokens when persistence or a changelog is configured (with a changelog also, as information, whether `PRODUCT_REPO_TOKEN` and `SLACK_WEBHOOK_URL`, or the names `changelog.tokenEnv` and `notify.webhookEnv` give instead, are set), index and `.omniqa/instructions.md`; exit 1 with the problems. With a changelog it ends with the three setup steps of the deploy flow as `omniqa init` printed them, the QA repository's path read off the remote and where the product deploys from off the stored answers. In a folder without `omniqa.config.ts` it checks the machine instead (Bun, the omniqa build and whether it predates the sources, the pinned Chrome, git, what native apps need on this host, the model key the default config reads) and ends with `run omniqa init here to start a project`; with a deploy job and without the job that writes the tests chosen on a pull request, one more line names `omniqa init --jobs` |
+| `omniqa migrate` | moves a project written for the Playwright runner: relative imports in the test files get their `.ts` extension (the form OmniQA writes them in), types imported from `@playwright/test` come from `omniqa/test`, init's `playwright.config.ts` is deleted, and the lines using what the runner does not offer (`expect.soft`, `toHaveScreenshot`, `toMatchSnapshot`, `toMatchAriaSnapshot`, `test.describe.configure`, `test.slow`, `beforeAll`, `afterAll`) are listed; `omniqa doctor` points at it while something is left |
+| `omniqa install [firefox]` | downloads the Chrome for Testing build this OmniQA pins (`packages/browser/browsers.json`) into `~/.cache/omniqa/browsers` (`OMNIQA_BROWSERS_PATH` overrides it) and unpacks it, or with `firefox` the pinned Firefox release from Mozilla's archive (the gecko tier, below); the pinned Firefox is checked against the sha256 pinned beside its version (Mozilla's own checksum), and a download that does not have it installs nothing; `--with-deps` installs the browser's shared libraries on Ubuntu and Debian through `sudo apt-get`; `--force` downloads again. The tests, the crawl, the knowledge build, the plan, the sync, the writer and the MCP session run on it through `@omniqa/browser` (contexts, pages, frames, navigation, network, screenshots, keyboard and mouse, locators and Playwright's action loop, emulation) |
+| `omniqa ask "<question>"` | one question to the QA agent (below) |
+| `omniqa chat` | a conversation with the QA agent; `/status`, `/runs`, `/quit`. At a terminal each tool prints dim under the question as it starts, and a status line shows what the agent is doing (thinking, or the tool that runs) until the answer |
+| `omniqa sync` | the maintenance pipeline: `--suite` (a deploy, what the deploy job runs: the whole suite of the environment first instead of the impacted cases, then the passes; alone, `--to` is the head of `changelog.branch` through the host, or the HEAD of a local `repos:` path, and `--env` the first production-tier environment, else the product's default environment), `--to <sha>` (`--from` defaults to the last synced commit, else the knowledge commit), `--from <sha> [--to <sha>] [--repo <name>]`, `--poll`, or the pending webhook changes; `--dry-run`, `--budget N` (default 150 model calls; the test runs are outside it), `--env <name>` (the environment the deploy landed on: the suite, the crawl and the production-only cases), `--persist` / `--no-persist` (below) |
+| `omniqa serve` | where `changelog` is set, the change webhook listener, job queue and workers, each job an `omniqa sync` (below); where `.omniqa/visual-pages.yaml` has a `schedule:`, the visual tests at its times, their reports served with Accept and a Slack message after each run ([on a schedule](#on-a-schedule)); one of the two at least; in Docker, `.omniqa/serve/compose.yaml` ([in Docker](#in-docker)). `--port`, `--host`, `--report-port`, `--report-host` |
+| `omniqa mcp` | the same tools for an IDE agent over stdio (below) |
+
+```bash
+omniqa init                                       # the interview, the plan, the knowledge base, the review page, the suites
+omniqa plan review                                # uncheck what should not be covered, then Apply
+omniqa write --priority P0 --tier dev             # the P0 cases that run on the dev tier, budget 160 model calls a case (at least 400)
+omniqa test                                       # the dev tests (tests/dev) on the first dev environment, agentic: about 2 to 4 model calls per e2e test
+omniqa test dev --env staging --replay            # the same tests on staging, replayed from their recordings, keyless
+omniqa test prod                                  # the prod tests (tests/prod) on the first production environment, agentic there too (explore: false replays only)
+omniqa test prod api @auth                        # of those, the API tests tagged @auth
+omniqa test --env production                      # the prod tests: an environment's tier is the folder a run takes
+omniqa test tests/prod/e2e/landing.e2e.ts         # one file, on the environment of its folder's tier
+omniqa test --max-calls 200                       # stop cleanly at 200 model calls and list what did not run
+omniqa test --persist                             # commit healed recordings on the branch under test (on by default in CI); PR when protected
+```
+
+Persistence reads `persist.protectedBranches` (default `main`, `master`) and
+`gitHosts.github` / `gitHosts.gitlab` (`url`, `tokenEnv`) from
+`omniqa.config.ts`; tokens come from the named environment variables and are
+never logged. A folder that is no repository, a repository without a commit and one without a remote (what
+`omniqa init` makes, before its first push) persist nothing: one line says so, what changed stays in the work tree, and
+the run's exit is its tests'.
+
+A run leaves its JSON report at `test-results/omniqa-run.json` (the shape of Playwright's JSON report; `omniqa status`
+and the run summary read it); `OMNIQA_JSON_OUTPUT_FILE` names another path.
+
+A command that drives a browser itself (a crawl, a knowledge build, a sync, the MCP server) gives up one the
+page left unanswered for two minutes and ends saying which: its script is busy for good, or something of the browser's
+own holds the page. `OMNIQA_ANSWER_TIMEOUT` sets another limit in milliseconds (`0`: none). A call to agent-device (a native app, a
+browser app on a device) has the same two minutes, and the same variable, on top of the wait the call names itself (a
+simulator's cold boot): a device that stops answering ends the call with `agent-device <call> gave no answer within …`. A test has its own timeout
+instead (`--timeout`). A crawl that a page cuts short this way names the page and writes nothing, so the earlier crawl
+stays whole.
+
+A driven browser follows no link to another application (`tel:`, `mailto:`, an app's own scheme): Chrome would ask in a
+prompt of its own that nobody can answer and that holds the tab from then on. The click's handlers run and see
+`defaultPrevented` set; nothing else happens. A click none of whose events arrive (a tab held by such a prompt after
+all: a script that sends the tab there itself, or on Chrome a sign-in a fetch or an image asks for) fails at once and
+says so. Other keys of `omniqa.config.ts`:
+
+| Key | Default | Effect |
+|---|---|---|
+| `testDir` | `tests` | where the tests, their recordings, the plan and the coverage live |
+| `testIdAttribute` | `data-testid` | the attribute read as an element's test id: where an element has one, a recorded step can find it by that |
+| `scope` | `{ e2e: true, api: false, visual: false }` | the kinds of tests that are planned and written; `e2e` is always on (a `false` there is read and changes nothing); on a project that exists, `omniqa add api` and `omniqa add visual` set `api` and `visual` with what each kind needs |
+| `engines` | `["web"]` | the one value this version takes; a native app is a project with a `platform` ([docs/devices.md](devices.md)) |
+
+At a terminal, a command's progress (every kernel step, session step, crawled page and line of a test run, which a
+writer run produces by the hundred) shows on one status line at the bottom of the screen, rewritten in place with a spinner
+and the seconds since the last step; what was done and any warning print above it. In a pipe or in CI the same lines go to
+stderr under the command's name (`omniqa init:`, `omniqa write:`), and the transcript under `.omniqa/runs/` has every step
+either way.
+
+### Model roles
+
+`models` in `omniqa.config.ts` names a model per role; unset roles fall back to `default`:
+
+| Role | Used by |
+|---|---|
+| `executor` | the step executor and the assertion verifier (`agent.do`, `agent.assert`) |
+| `reviewer` | the heal verdict, and every reviewer of the kernel's creator and reviewer loop (`explain_run`, the plan reviewer, the knowledge reviewer, the test reviewer of `omniqa write` and of the fixer in `omniqa sync`) |
+| `writer` | the planner (`omniqa plan`, and the cases `omniqa sync` adds for new routes), the test writer (`omniqa write`), the fixer (`omniqa sync`), `omniqa generate` and `omniqa ingest --deep` |
+| `analyst` | the knowledge creator (`omniqa knowledge build`: the scheme; `omniqa sync`: the statements a change touched) and the overview of each repository map the build writes |
+| `chat` | the QA agent (`omniqa ask`, `omniqa chat`, `omniqa_ask`) and `agent.ask()` |
+| `visual` | the judge of a changed page in a [visual run](#visual-tests) |
+| `visualProber` | the judge's checks: whether an element said to be added or removed shows in the other capture; the notes of the regions the verdict did not name |
+| `visualConfirmer` | confirms what the prober saw, and answers where the prober could not |
+
+The shipped defaults (`omniqa init`), on Anthropic's API: `default` on Sonnet 5.5 (`claude-sonnet-5-5`; a model written without
+`apiKeyEnv` reads `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` for anthropic) at effort `high`, an `executor` on the same model at
+effort `medium` (one action or one verdict a call, where more effort buys nothing measurable; the writer's long tool loop and the
+reviewer's judgment keep `high`) and a `reviewer` on Opus 5.5 at `high`, all written so they show. Through OpenRouter
+(`--provider openai-compatible` writes its url, `OPENROUTER_API_KEY` and its models unless `--base-url`, `--key-env` or `--model`
+names another): `default` on Kimi K3.1 Pro (`moonshotai/kimi-k3.1-pro`) at effort `high`, which every role but two runs on,
+an `executor` on DeepSeek V4.1 Flash at `high` (`deepseek/deepseek-v4.1-flash-1017`: a small model that reads images, named by its snapshot) and a `reviewer` on Opus 5.5 (`anthropic/claude-opus-5.5`) at `high`; OpenAI's url (`--base-url https://api.openai.com/v1`)
+suggests GPT-6.1 Sol as Anthropic's API does Sonnet 5.5 (the executor at `medium`), with a GPT-6 Astra reviewer, and another url suggests none, so `--yes` needs `--model`
+there. The interview asks for each role, showing the model and the effort Enter writes. `--model` names the default model
+alone, without an effort or the reviewer. An OpenAI-compatible request caps the answer with `max_completion_tokens`, which
+OpenAI's reasoning models take instead of the deprecated `max_tokens`, and goes over HTTP/1.1, a call holding its connection
+alone: over one HTTP/2 connection kept to a host for every call, OpenRouter stopped answering a long run's calls. The v1 names `generator` and `ticket` still load, as `writer` and `chat`,
+with a one-line deprecation warning.
+
+A model may name a `fallback`, another model of the same provider and key: `reviewer: { provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", model: "anthropic/claude-opus-5.5", effort: "high", fallback: "anthropic/claude-opus-4.8" }`. The fallback is asked once when the first model declines a request or its provider fails on it (a 5xx): through the provider's own mechanism where it has one (Anthropic's `fallbacks`, OpenRouter's `models`), else by one more call. A model that declines is an outcome of the call, never retried on the same model: an agent of the kernel records the step as declined and goes on, and ends its run when two steps in a row are declined. Each answered call names the model that answered.
+
+`fallback` may also be a list: the models asked in turn whenever the one before gave no usable answer (an error, a decline, no answer by its deadline, an answer that is not what the schema asks for), each with its own `effort`, `hosts` and `deadline` and the role's provider, base url and key. What no model of the list can change ends it at once: a 402, a provider out of reach, a refused key. A model may also say `hosts`, the OpenRouter providers that may serve it, tried in that order and only where they take every field of the request (OpenRouter's `provider.only`, `order` and `require_parameters`; another API ignores it), and `deadline`, the seconds it has to answer, its retries included, after which the call ends without an answer. `effort: "none"` turns reasoning off (`reasoning: { enabled: false }` to OpenRouter, `reasoning_effort: "none"` to another OpenAI-compatible API, no effort to Anthropic's). The visual roles, as `omniqa init` and `omniqa add visual` write them where the visual tests are on, whatever the provider of the other roles:
+
+```ts
+visual: { provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", model: "deepseek/deepseek-v4.1-flash-1017", effort: "low", hosts: ["inference-net/fp8", "pareto-inference/fp8", "primalabs"], deadline: 125,
+  fallback: [
+    { model: "deepseek/deepseek-v4.1-flash-1017", effort: "none", hosts: ["deepinfra"], deadline: 95 },
+    { model: "~moonshotai/kimi-latest", effort: "low", hosts: ["parasail", "atlas-cloud", "streamlake"], deadline: 125 },
+  ] },
+visualProber: { provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", model: "~deepseek/deepseek-flash-latest", effort: "none", hosts: ["deepinfra"], deadline: 50 },
+visualConfirmer: { provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", model: "~moonshotai/kimi-latest", effort: "low", hosts: ["parasail", "atlas-cloud", "streamlake"], deadline: 65 },
+```
+
+The interview asks for them after the other roles, Enter keeping each line; another model, or another effort, writes that
+model of the provider above, as the other roles' lines are. `.env.example` then has `OPENROUTER_API_KEY` beside the project's
+own key.
+
+Every call sends the role's system prompt (the skill, the product summary, the project instructions) marked for the
+provider's prompt cache (`cache_control: ephemeral` on the system text, which Anthropic's API honours, and OpenRouter for
+the Anthropic models it serves; any other OpenAI-compatible host gets the request as before), so the calls after the first
+read it from the cache at a fraction of the input price. An agent that works in steps (the planner, the test writer, the
+knowledge build, the chat) sends its task and every step so far again with each call: each of them goes out as a block of
+its own with the newest marked, so a call reads all that the calls before it sent from the cache and pays in full for its
+one new step (on Sonnet 5.5, a round of six calls read 80% of its input from the cache instead of 68%, and a call cost
+the same at the sixth step as at the second where it had cost three times as much). The mark goes where the system
+text's goes, and a model whose provider caches by itself (Kimi) reads what it read before. One kind of call is left as
+it was: the executor's and the verifier's, whose user message is another page and screenshot every time. The token counts the provider reports come back with every answer: each
+`step` line of a transcript under `.omniqa/runs/` carries `tokens` (`input`, every input token; `output`; `cacheRead` and
+`cacheWrite`, the part of the input the cache served or stored), and the summary line of `omniqa write` ends with the
+run's tokens in, read from the cache, and out, summed over the writer's, the session's and the reviewer's calls (the first
+runs' calls are made by the runner's test processes, which report their count, not their tokens). `cacheRead` stays 0 when the
+system prompt is under the provider's minimum cacheable length (about a thousand tokens on Claude) or the host ignores the
+mark.
+
+Through OpenRouter a model is served by several providers, each with a prompt cache of its own, and a request that lands
+on another provider than the one before reads nothing from a cache. So every request of one command carries the same
+random `session_id`, by which OpenRouter keeps them on the provider that answered first (it moves them itself when that
+provider fails; the first call after a move reads nothing, the next ones do again). The id says nothing of the project,
+and no other host is sent one.
+
+The executor and the verifier read a screenshot of the page with every call ([what the executor sees](#what-the-executor-sees)),
+so the `executor` model, or `default` when no `executor` is set, must read images. One that does not fails the step on its
+first call: `the executor model llama3.1 answered HTTP 400 to a request with a screenshot: the executor role needs a model that
+reads images (set models.executor in omniqa.config.ts); …`. `maxImageEdge` on a model is the long edge, in pixels, its
+screenshots are scaled down to (default 1920); one whose base64 is still over 5 MB, the most Claude on Amazon Bedrock takes,
+is taken again with a shorter edge. A model resizes an image over either of its own limits, the long edge and the
+visual tokens (one per 28 × 28 pixels), and its points would then shift: current Claude models read up to 2,576 pixels and 4,784
+tokens as they are, so 1920 fits at any aspect ratio and a full-HD desktop goes out unscaled, while Opus 4.6, Sonnet 4.6 and
+older stop at 1,568 pixels and 1,568 tokens, which 1092 fits at any aspect ratio:
+
+```ts
+executor: { provider: "anthropic", model: "claude-sonnet-4-6", maxImageEdge: 1092 },
+```
+
+A screenshot costs about one input token per 28 × 28 pixels: roughly 1,200 tokens at 1280 × 720 and 2,700 at 1920 × 1080.
+
+## QA agent
+
+`omniqa ask "what is covered and what failed last?"` and `omniqa chat` run the QA agent: the `chat` role on the agent
+kernel, with the shipped skill `skills/qa-agent.md` as its system prompt plus a summary of `product.yaml` (environments
+with tiers, projects), of `.omniqa/state.json` (last runs, knowledge, pending changes) and `.omniqa/instructions.md`. Each
+step is one model call that picks a tool or answers; the tools are read-only apart from `run_tests`:
+
+| Tool | Does |
+|---|---|
+| `status` | the same data as `omniqa status` |
+| `search_knowledge(query, limit)`, `read_knowledge(path)` | hits from the knowledge index, then a file under `.omniqa/knowledge` (nothing outside it) |
+| `list_tests()`, `read_test(path)` | the test files with their titles and recorded steps, then a file under the test directory (nothing outside it) |
+| `run_tests({ project?, env?, files?, heal? })` | `omniqa test` as a child; returns the run summary. `heal` on a production-tier environment whose `explore` is off is refused unless you confirm it in `omniqa chat` |
+| `explain_run(index?)` | an explanation of a recorded run from its summary, the JSON report and the heal log, drafted by the `chat` role and checked by the `reviewer` role with `skills/review-answer.md` (up to three rounds; "needs a human" when none is approved) |
+| `read_plan()` | `tests/plan.md` with its counts and whether it is approved or a draft |
+| `read_coverage({ feature?, tier? })` | the coverage tree (the test files first, then the plan and the last runs), the uncovered parts, routes and endpoints, the counts; the skill tells the agent to answer "what is covered" from it |
+| `read_scheme()` | `knowledge/scheme.md` with its state line (approved, draft or needs a human, and the knowledge commit it describes); the skill tells the agent to read it first when asked how something works and to cite the scheme, `xref.md`, `api/endpoints.md` and the crawl pages by file and section |
+| `read_endpoints({ prefix? })` | `api/endpoints.md`, or the groups under a path prefix |
+| `propose_plan({ feedback?, add? })` | `omniqa plan` as a child (groundwork, planner, reviewer), leaving a new draft for you to approve; with `feedback`, one revising round. Overwriting an approved plan is refused unless you confirm it in `omniqa chat`. With `add` (cases as `{ suite, title, type?, tier?, tags?, priority?, note? }`), `omniqa plan add` per case instead: appended to the current plan, anchored in one planner round, the approval kept |
+| `review_plan_page()` | opens the plan review page in your browser and returns its url; Apply on the page writes the selection (and, with feedback, runs one planner round) while the chat goes on |
+| `write_tests({ suite?, case?, priority? })` | `omniqa write` as a child, after your confirmation in `omniqa chat` (model calls, minutes); returns the writer's summary |
+| `read_pending_changes()` | the changes `omniqa serve` received that nothing has synced yet |
+| `read_visual()` | `.omniqa/visual-pages.yaml` and `.omniqa/visual-hooks.ts` as they are on disk |
+| `try_visual({ page, project?, env?, lang?, twice? })` | one page captured as a visual run captures it, nothing kept: what a run would make of it against its baseline, and where it changed; what is still fixed over the page once the hooks ran (each layer's place, share of the screen and text, the selectors that find it alone, its buttons and links with the `page.getByRole` call or the selectors that find each alone); whether an overlay keeps it scroll-locked; each kind of video player once, with the controls over its video (shown while it is paused) by their class; with `twice`, the elements where two captures differ |
+| `write_visual({ file, text })` | `.omniqa/visual-hooks.ts` (`hooks`) or `.omniqa/visual-pages.yaml` (`pages`) written whole once you answer y to the change it shows in `omniqa chat`; a pages file that does not parse is refused before the question, a hooks file that does not load after it, and the file is put back |
+| `read_sync(index?)` | the report of the last sync (or the one `index` syncs before): the change set, the impact table, the knowledge rewritten, the tests healed, fixed, skipped or flagged, the model calls |
+| `run_sync({ from?, to?, repo? })` | `omniqa sync` as a child after your confirmation in `omniqa chat` (model calls, minutes, the knowledge and tests change on disk, nothing persisted); `to` alone starts from the last synced commit (a deploy), else the commit the knowledge was built from; with neither, the pending webhook changes |
+
+Under each answer: the tools that ran and the model calls. Every run writes a transcript, one JSON line per step
+(decision, tool, args, result or error, timings), under `.omniqa/runs/` (a folder git ignores, which keeps its last 50 transcripts: a command that opens one more takes the oldest away; `<timestamp>-chat.jsonl`; `omniqa chat` keeps
+one `chat-<timestamp>.jsonl` per session with the turns); the values of the env vars `omniqa.config.ts` names and the
+account values of `product.yaml` are redacted before a line is written. `.omniqa/instructions.md` (`omniqa init` writes
+a commented example and, outside it, the interview's notes) is appended to every model's system prompt: the executor,
+the reviewer, the writer, the analyst and the chat agent. `omniqa test` records a summary of every run under `lastRuns` in
+`.omniqa/state.json` (the last 20: time, projects, environment, files, counts, each failure's first error line, the heal
+lines, the model calls) and each test's last outcome under `results` (by its file and title, once, whatever the number
+of runs), and `ingest`, `crawl` and `index` record `knowledge` (last ingest, crawl and index, repos, pages,
+chunks).
+
+## Onboarding and the test plan
+
+`omniqa init` is a scripted interview over stdin (no model call; every answer but an environment's url has a default in
+brackets, so a prepared answers file can be piped in; the end of the input takes the defaults that are left, and Ctrl-C
+at a question stops the command there, with nothing asked or run after it): the product name; the environments one by one (a name of letters,
+digits, `.`, `_` and `-` that no other environment has: it is a key of `product.yaml` and what `--env` takes; the url where the
+product is running, a local run included, asked until one is given and never an `example.com` host, the documentation's
+placeholder, nor a url that carries a name and a password (`user:password@`), a query or a fragment: the url is
+written to `product.yaml` and `state.json`, printed by `omniqa status` and shown to the models, and no page under it
+would carry a query (a site behind an HTTP sign-in gets `httpAuth` on its environment instead, below); tier `dev` or `prod`; whether exploration is allowed; whether mutations are allowed: `n` makes the
+environment read-only); repositories as local paths
+or git urls (urls are cloned shallowly into `.omniqa/repos/`, gitignored) and, when one is on GitHub or GitLab, where the product
+is deployed from (`1` GitHub Actions, `2` GitLab CI, `3` elsewhere: a script, a server, by hand; a number or a name, the product
+repository's host by default); documentation as local paths or urls (markdown,
+HTML, text; PDFs through `pdftotext` when it is installed) besides each repository's top-level README.md and the markdown
+under its `docs/`, which are read without an entry; the testing kinds, by number or name (`1` e2e,
+which is always on; `2` or `api` for deterministic API tests, `scope.api`; `3` or `visual` for [visual tests](#visual-tests),
+`scope.visual`, then where their pages come from: `1` every page of the product's sitemap, the default, `2` only the pages
+listed in `.omniqa/visual-pages.yaml`, and where they run: `1` this machine, the default, `2` Docker ([in Docker](#in-docker)), with the note on `.omniqa/visual-hooks.ts` under the file in the listing and, at a
+terminal, a To do for each project whose start page still shows a cover once the environment's cookies and `localStorage`
+are set (`mobile: the start page still shows "Are you over 18? Yes · No": ask omniqa chat to close it`), and the
+[schedule](#on-a-schedule)'s To do of that answer as `omniqa add visual` gives it; several as
+`2 3`, all three as `all`; the answers `e2e`, `both` and `e2e and api` of earlier versions still mean what they meant; kinds
+left off are turned on later with `omniqa add api` and `omniqa add visual`); the devices of the e2e tests (`1` or `desktop`, the
+default: a desktop browser window; `2` or `mobile`: a phone, the iPhone 17 emulated on the pinned Chrome; `3` or `both`), and
+with visual tests the devices of theirs, asked apart after their pages ([devices](#the-devices-of-a-test)); native apps, none or per platform the app id and where it runs (`devices.<platform>.runner`
+local, remote or cloud); the model
+provider by number, 1. Anthropic (`ANTHROPIC_API_KEY`), 2. OpenAI (`https://api.openai.com/v1`, `OPENAI_API_KEY`), 3. OpenRouter
+(`https://openrouter.ai/api/v1`, `OPENROUTER_API_KEY`) or 4. another OpenAI-compatible API, whose base url and key env var name
+it asks; the model and effort per role (`<model id> [effort]`, a refused effort asked again; with visual tests, their three
+roles after the others, Enter writing their own models on OpenRouter); and anything else the agents
+should know, one note a line (production signs in through Google only), written outside the comment of
+`.omniqa/instructions.md`. It asks for no account: the `plan` stage looks for them first ([test accounts](#test-accounts)),
+and the accounts in answers an older OmniQA stored are written to `.omniqa/test-accounts.yaml`. Piped input that ends before a question without a default (an environment's url, another API's
+url or model) stops the interview there. The answers write the files above, `repos:` and `docs:` source lists into
+`product.yaml`, and `onboarding: { stage, answers, updatedAt }` into `.omniqa/state.json` (names only, no secrets).
+`state.json` and `tests/plan.md` are written whole (beside the file, then moved over it), so a run stopped while it
+writes leaves the earlier file; a `state.json` that is not JSON all the same (edited by hand, cut short by an older
+version) stops every command with one line that names it and what to do. Then
+the stages run, each under a header that says where the onboarding stands (`Stage 1/5  Plan`, `Stage 2/5  Approval`,
+`Stage 3/5  Keys`, `Stage 4/5  Knowledge`, `Stage 5/5  Tests`) and a rule. What the plan stage found and made is laid out
+in blocks under it: the groundwork as a table (crawl, repos, docs, index), the test accounts, a row for each round of the
+planner and the reviewer under a line that names the two models at work, and the plan as a table. A line is laid out to
+the terminal's width, 100 characters at most; the few colours are off on a pipe and under `NO_COLOR`:
+
+| Stage | Does |
+|---|---|
+| `plan` | groundwork without the knowledge base: a 15-page guest crawl of every environment, the dev tier first, whatever its `explore` says (kept when one exists; the first crawled environment, a dev-tier one where there is one, owns `crawl/` and each further one `crawl/<name>/`; the crawl follows links and sends no form, whatever `mutations` says; the environment's `cookies:` and `localStorage:` are the visitor's; a base page that does not load, or answers a 5xx, stops the stage before any model call, with one line naming the environment, its url and the error, and the stage stays `plan`; a product that answers and gives a guest no page, a 401 or another site to sign in on, stops nothing: the groundwork's row reads `crawl  0 pages  staging gives a guest no page: …; …`, with what would get it crawled (the knowledge build as an account that signs in, an account or `cookies:` where there is none, the url to check for a 404, the list entry to take out), and the plan is made from what else is known; where nothing else is, no repository and no documentation, the stage stops with `nothing to plan from: …` before any model call), a structural map of each repository (`omniqa ingest`), each documentation source in full (`.omniqa/knowledge/docs/<name>/<file>.md`: the `docs:` entries, and each repository's README.md and `docs/` markdown without an entry), the index; then, on a project with no account, the look for test accounts and its question ([test accounts](#test-accounts)); then the planner, the `writer` role with `skills/test-plan.md` (a case is an action and the product's reaction: `A guest signs up through the Sign up button on the home page`, where the button being there is the first step; that an element, a text or a page is there is never a case of its own, and wording or looks never are, since a visual check covers them; for each feature the flow that makes it worth having for each kind of actor, the rules it enforces with the product's answer, the round trip of what it creates and what one actor's action changes for another; a first plan has at most 12 suites of 8 cases and no size to reach; titles promise only what visible text, a url or a title can prove, never the console, the network or timing; what a test cannot set up itself goes into the preconditions; a case with a signed-in actor is planned only where a test can sign in: as an account of `product.yaml`, or, without one, by typing a sign-in that takes no password and whose values the knowledge states, a seeded user's phone and a fixed one-time code, on the tiers where they hold. `read_product` and the reviewer's facts say which holds in a `Sign-in:` line (the cases `omniqa sync` proposes for a change get it too); a project with no account is told once, before the planner, what it gets and what would allow more, as the `none` row of the `Test accounts` block: `No signed-in page is tested, and what changes or deletes something is done as a guest only. Add accounts to .omniqa/test-accounts.yaml any time, then run omniqa init.`) and the tools `read_product`, `search_knowledge`, `read_knowledge`, `list_routes` and `write_plan`, judged by the `reviewer` role with `skills/review-plan.md`, up to three rounds; exhaustion, or a reviewer verdict with `needsHuman`, marks the plan "needs a human" and says why; what the planner leaves out although the product has it or you asked for it (a signed-in page where no test can sign in, a form on a read-only environment) it says in `write_plan`'s `leftOut`, a line each with why no test can do it here and what would allow it, 8 at most: the lines are the `left out` rows of the plan's table and a block of the plan review page, and `state.json` keeps them as `plan.leftOut` (`tests/plan.md` does not carry them); a revision is shown the lines of the plan before it and says again what still holds, and a plan that leaves nothing out clears them |
+| `review` | a draft exists: it goes to the reviewer first, the planner revises only on a revise verdict |
+| `approval` | the plan as a table, where the stage before has not just printed it (suites, cases, the tiers that have cases, the priorities, the types once a case is not an e2e one, the statuses once a case is written, skipped or needs a human, the reviewer's verdict with the first sentence of its evidence, what the planner left out), then the answer: at a terminal (stdin a TTY, `OMNIQA_NO_OPEN` unset) the plan review page (below) opens in your browser with an Approve button, and the terminal says where it is (`› Review and approve it at http://127.0.0.1:<port>/ (opened in your browser)`, with what the buttons do under it): unchecked cases become `skipped`, feedback is one more planner round after which the page reopens with the revised plan, Cancel or 30 minutes leave the draft on disk; otherwise (piped input, `OMNIQA_NO_OPEN=1`) the question `Approve this plan? [y/N/feedback]`: `y` approves (`plan.approvedAt` in state.json), free text is one more planner round with that feedback and the question repeats, `N` or EOF leaves the draft on disk; `--approve` approves without either |
+| `keys` | `omniqa doctor`, then the `.env` lines still needed (names only: model keys, account fields, git-host and device tokens); stops here until they are set; it leads to `knowledge` where there is no build yet, or the build was made before an account was added, and to `tests` otherwise |
+| `knowledge` | `omniqa knowledge build` (below); `omniqa init` goes on from the keys gate into it and into `tests` when it completes; a build the budget stopped keeps the stage, and so does one that found no site to crawl (it is down, or an account does not sign in). A build stopped or failed after its walks names the command that goes on without them (`omniqa knowledge build --skip-static --skip-crawl --budget 160`); `omniqa init` run after that command finished takes its build for the stage's own (`built since by omniqa knowledge build (…); nothing is built again`, under the stage's header) and goes on into `tests` |
+| `tests` | `Review the plan in your browser? [Y/n]` (the page below; `n` or EOF skips it), then `omniqa write` for the dev cases, and after a question for the prod ones, on a production environment that explores (all priorities, the default budget: 160 model calls a case, each case's cap, and at least 400); the stage moves to `done` and prints the `omniqa test dev` and `omniqa test prod` commands; a run the budget stopped keeps the stage, and so does one in which a case failed (a model that does not answer, a site that is down): it ends with `omniqa init: stage tests: N cases failed …` and exit 1, and the next `omniqa init` writes what is still planned, or leaves out what you untick on the review page; a case that needs a human is written (a `test.fixme`) and holds nothing up |
+| `done` | prints the commands per tier again |
+
+The `plan` stage needs the writer's and reviewer's key in `.env`: an interactive run names it and waits, re-reading `.env`
+at each Enter; `--approve`, Ctrl-D and piped input stop there instead. A key the provider refuses (HTTP 401) stops the
+stage naming the env var and the key that goes there; `omniqa init --force` asks for the provider again. `omniqa init` run again resumes at the first
+unfinished stage and says so; a flag that answers the interview (`--url`, `--provider`, `--ci` and the others) is
+refused there, since nothing would read it. `omniqa init --force` asks the interview again with the earlier answers as
+its defaults (Enter keeps each; with such a flag, the flags' defaults as on a first init) and writes the files again: one
+that was changed by hand since is kept under `.omniqa/runs/<timestamp>-init/`, and the run says so. An init stopped
+while it set the project up (the answers given, its files not all written) goes on from its answers and asks
+nothing. A folder that holds a project `state.json` knows nothing of is named before the first question. `omniqa plan [--feedback "<text>"] [--approve]` runs the
+`plan`, `approval` and `keys` stages on any project with a `product.yaml`; on a project whose onboarding is done the
+stage stays `done` (the plan's own approval says where the plan stands, and the last line names `omniqa write` for the cases the plan added)
+(the QA agent's `propose_plan` calls it with stdin closed, so it leaves a draft). The transcript of each planning run lands
+under `.omniqa/runs/<timestamp>-plan.jsonl`, redacted like the chat's.
+
+`tests/plan.md` is the suite's maintenance index, written by the planner and readable by humans and `omniqa status`:
+
+```markdown
+# Test plan: Shop
+
+- product: Shop
+- date: 2026-10-17
+- product commit: shop-web 9d7af12, shop-api f4d650d
+
+## cart — Browse and add to the cart
+
+Tiers: dev, prod
+
+| id | title | type | priority | tiers | tags | devices | mutates | preconditions | knowledge | routes | status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| cart-1 | A guest adds a widget to the cart | e2e | P0 | dev | @cart | desktop, mobile | mutating | none | crawl/home.md › Page; repos/shop-web/map.md › Routes | / | planned |
+| cart-4 | A guest opens the cart from the header | e2e | P0 | prod | @cart | desktop | read-only | none | crawl/home.md › Page | / | planned |
+```
+
+One table per suite; a case has an id (`<suite>-<n>`), a title, a type (`e2e` or `api`), a priority (`P0`, `P1`, `P2`),
+the one tier it runs on (`dev` or `prod`), its tags, the devices its test runs on (an e2e case: [devices](#the-devices-of-a-test);
+an api case has none), `read-only` or `mutating`, preconditions (account role, data), the
+knowledge sections and routes it depends on, a status and, once written, its test file. A case runs on one tier: a stage
+and production are two products to test, so the dev tier is planned broadly and the prod tier with the critical journeys
+alone, and a journey wanted on both is two cases with their own ids (two cases of a suite may carry one title on
+different tiers). The tags are the groups a case belongs to (`@cart`, `@auth`): the planner gives every case one to
+three, the same tag for the same area of the product in every suite, kind and tier, and a tag is `@` and lowercase
+letters, digits and dashes. The statuses: `planned`; `written` (the writer wrote and the reviewer
+approved its test, `file` names it); `skipped` (unchecked on the plan review page: the writer
+writes it only when `--case` names it, a re-plan never reintroduces it, `checkPlan` ignores it; or accepted in `tests/accepted-cases.yaml`, [Test writer](#test-writer)); `needs-human` (the reviewer never approved it: its test is a `test.fixme`
+with the last feedback as a comment; or the writer ended without a test, and the row names no file). A re-plan keeps the id, the title as it was spelled, the status and the file of every
+case whose title and tier match a case of the previous plan (one of its own suite first, then of any other), its devices, and the tags of one that has its test, gives a case that
+plan did not have its suite's next free number, never one a case keeps or a test on disk carries (`omniqa plan add` and a
+sync's proposals number the same way), and re-appends a skipped case the planner dropped; the planner's prompt lists
+the skipped titles as excluded.
+Edit it by hand freely: the parser matches columns by their header names, ignores bold and backticks, gives a row without
+an id its suite's next free number and skips sections without a table. `write_plan` validates a plan before it is written: a mutating case cannot run on a
+production tier whose environments are read-only, `api` cases need `scope.api`, every case names a knowledge section (an
+existing file under `.omniqa/knowledge`) or a route, and tiers must exist among the environments. Its optional `leftOut`,
+what the plan leaves out, is no part of the file: `state.json` keeps it (`plan.leftOut`), absent where there is none.
+
+## Plan review page
+
+`omniqa plan review` renders `tests/plan.md` as one self-contained page (inline CSS and script, no external asset, dark
+like the scheme page), serves it from a `node:http` server bound to 127.0.0.1 on a free port (or
+`--port`), opens it with the platform opener (`open`, `xdg-open`, `start`) and prints the url for a headless terminal. The
+header shows the product, the plan date and the product and knowledge commits. A summary follows: the cases selected, per
+tier and per priority (live, as boxes are ticked), in a project with two devices or more the selected e2e cases of each
+device, and per status (how many are planned, written, need a human or are skipped); then the reviewer's last verdict from `state.json` in a block of its own, its text open while the plan needs a
+human and folded once it is approved; under it, where the planner left something out, a `Left out` block with its numbered lines
+(`plan.leftOut`), each saying what would allow it. On the page a plan is approved on, after a round with feedback (yours at
+the approval or `omniqa plan --feedback`, or `omniqa add`'s own), a `Last round` block follows: the cases the round added, each
+a link that opens its tier, its kind and its group and brings its row into view, and the titles of the cases it dropped
+(`plan.round` in `state.json`, gone once the plan is approved). An added case's row carries a `new` mark, its group stands
+open, and the cards of its tier and its kind and the line of its group say how many they hold (`3 new`); where the new cases
+stand under one kind the page opens there by itself. Then the plan's tags, in the order the plan first names them, each with the
+number of selected cases it groups and, on the served page, as a field with a pencil: a name typed there is the tag's on every case at
+once, a name that is no tag (`@` and lowercase letters, digits and dashes) is marked and not kept, Escape drops what was
+typed, and two tags given one name count as one group, the field of the one that took the name dimmed. A plan without tags
+has no such block. The cases follow where their tests stand, as the folders do, a level at a time, so a plan of a hundred
+cases fits a screen: a card per tier (`dev`, `prod`) with its cases, how many of them are selected and its kinds; a click
+on it opens, under it, a card per kind (`e2e`, `api`) with the tags that head its groups; a click on that opens the
+kind's groups, each a panel that is shut until its line is clicked. An open card is marked in a pale purple, and what it
+opened stands in a box of that colour whose top edge points up at it. Where there
+is one choice it is open by itself: the one tier of a project, a tier's one kind, a kind's one group. The address keeps
+the place (`#dev/e2e`), for a reload and the browser's back. A group is the cases that carry the same tag first: the tag
+heads the panel, beside the titles of the suites its cases come from, and a rename in the row of tags reaches it, and the
+cards, at once; cases without a tag (a plan from before the tags) are a group of their suite. A tier,
+a kind and a group each say how many of their cases are selected.
+A group's line has a checkbox that toggles its cases, opened or not, and unfolds a table of them whose columns line up from panel to panel: the checkbox,
+the id, the title with, under it, the tags the case carries besides its group's and the preconditions, then the
+priority, read-only or mutating and the status as labels; a case that changes data on production is flagged
+in red. In a project with two devices or more (the projects of `omniqa.config.ts`), an e2e case has a `Runs on` line under
+its title, with the name of each device as a toggle and no box to tick: the name is lit in the accent's colour while the
+case runs on that device and hollow with a dashed edge while it does not, and a click on it, or the Space key, switches
+it ([the devices of a test](#the-devices-of-a-test)). A group's line has the same names for its cases, lit where all of
+them run on the device and dashed in that colour where some do: a click puts the device on every checked case of the
+group, and the next one takes it off the cases that keep another device, so a group's toggle drops no case. A case whose last device
+is taken off is unchecked, checked again it runs on every device, and the toggles of an unchecked case rest. An API case
+has no device. Below, a feedback box; the Apply and Cancel buttons sit in a bar that stays at the bottom of the window, with the
+count of the selection and what a click will do: the cases skipped, the tags renamed, the cases whose devices changed (with feedback typed at the approval stage the button reads Send feedback).
+Under 900 pixels a case stacks into a block: its id, its title, its labels; a group's devices stand on a line of their own in its header.
+`tests/plan.md` is yours to edit ("Edit by hand freely", its own intro says): a rewrite, by `omniqa plan`, `omniqa write`,
+`omniqa plan add` or Apply, renders the plan and keeps what a hand added besides it: lines above the suites, a suite's
+lines outside its table (they move below the table), a column of your own (a new case's cell is empty) and a section
+that is no suite (it moves below the suites). A file with Windows line ends reads the same.
+Apply posts the selection: the CLI writes the unchecked cases as `skipped` (a re-checked skipped case is `planned` again)
+into the plan as it is at that moment, so what `omniqa write` or `omniqa plan add` changed while the page was open stays
+(a case the page did not show is left as it is, one the plan no longer has is not brought back),
+gives a tag renamed on the page its new name on every case that carries it and in the test of a case that has one, where
+a run reads it (two tags given one name become one; `Plan review: renamed @auth to @login on 4 cases`),
+sets the devices of each case whose toggles were changed, in its row and as the marks of its test where it has one
+(`Plan review: the devices of 2 cases changed`),
+runs one planner and reviewer round when the feedback is non-empty (the plan is revised in place: the onboarding stage and
+your approval are kept), prints the new summary and stops (a round that fails at the approval question, typed there or
+sent from the page, leaves the plan as it was and prints the feedback back as `omniqa plan --feedback '<text>'`, the
+command that tries it again); Cancel or the timeout (`--timeout <minutes>`, default 30) leave
+the plan untouched; Apply and Cancel close the tab (a tab with history, such as one the url was pasted into, a script may
+not close: there the page shows a done message instead). `--static` writes `tests/plan.html` for a read-only look.
+The server answers its own page alone, as the coverage page's does: a request under another name than `127.0.0.1` or
+`localhost`, one that carries another site's `Origin`, and a POST whose body is not declared `application/json` are refused,
+so a script of another website open in the same browser can neither read the plan nor apply a selection.
+The `approval` stage of `omniqa init` and `omniqa plan` opens the same page with an Approve button and a Reviewer line (the
+verdict, the rounds, the model calls and the whole evidence) when a person is at the terminal; the `tests` stage asks
+`Review the plan in your browser? [Y/n]` for a second look after the knowledge build; the QA agent opens the page on request
+(`review_plan_page`), as does the MCP tool `omniqa_plan_review`, applying the selection in the background.
+
+## Coverage tree
+
+`omniqa coverage` answers "what is covered" at any time. The test files are the truth of what exists: every `test()` and
+`test.fixme()` in `tests/**/*.e2e.ts` and `*.api.ts` with its title, the plan id the title starts with, its tags,
+its file and line and the steps its recording holds, hand-written tests included (a test without a plan row is of the
+tier whose folder it sits in, `tests/dev` or `tests/prod`, and of none outside both: it runs on every environment); the plan adds the feature (the suite),
+the tier, priority, type, status and anchors; `results` in `state.json` adds how the test itself last ended (passed,
+failed or skipped, when and on which environment). A test a run left out (a pattern, a word, another tier's folder), cut short
+(`--max-calls`) or never loaded has no outcome from that run, so it is not passed because another test of its file
+ran: it keeps what it did when it last ran, or says `never ran`; a skip never replaces a pass or a failure. (For a test
+no run has an outcome for yet, a run recorded by an earlier build still answers by its file: failed when it names the
+test among its failures, skipped for a fixme, else passed.) The tree is Product → scheme part →
+feature → test file → test: a feature groups under the part every route its cases cite belongs to (a part's or a
+connection's crawl-page citations, the pages of a connection's endpoints; exact matches only), otherwise it stays flat; a
+hand-written test without a plan row sits under its file's feature as `unplanned`; a plan case without a test keeps its
+plan status; a test on disk whose row still says `planned` is a draft the writer left. One line per test:
+`✓ home-1: A guest sees the home page … · written · P0 · dev, prod · 5 steps · last: passed 2026-10-22`. A written
+e2e test that does not read as a user flow (a `page.goto` after its first step, a url checked by a pattern instead of a
+path, a `do` recorded as a navigation to an address) ends its line with `not a user flow` and is listed under "Not user
+flows" with why and the `omniqa write --case` command that rewrites it; `omniqa status`'s coverage line ends with their ids.
+Below the tree, what no case cites: scheme parts (a frontend no feature's routes belong to, a backend no api case requests, a data
+store or third party nothing reaches directly), crawled routes (with the page title; "cited only by skipped …" when only
+a skipped case named it) and the endpoints of `api/endpoints.md` no api case requests (by the `METHOD /path` in a case
+title or a test's `api.get(…)`); then the counts per status, tier, priority and last result. `--md` writes
+`tests/coverage.md` (nested bullets, tables for the uncovered items and the counts), also written at the end of the plan
+stage (`omniqa plan`), `omniqa plan add`, the plan review page's Apply, `omniqa knowledge build` and `knowledge review`,
+`omniqa write` and `omniqa sync` (each also refreshes the [project README](#project-readme)); `--json` prints the model;
+`--tier` and `--feature` narrow it; `omniqa status` prints the counts line; the QA agent reads it through
+`read_coverage` and MCP through `omniqa_coverage`.
+
+At a terminal `omniqa coverage` opens the page and says that `--tree` prints the tree there instead; `--page` asks for
+the page wherever the command runs. It serves the same tree as a page on 127.0.0.1 (the page code and the look the plan review page shares: inline CSS
+and script, no external asset, dark), opened with the platform opener: a summary (the cases written, a toggle per status
+that shows or hides its rows, the counts per tier, priority and last run, how much is uncovered), then the tests where
+they stand, a level at a time as on the plan review page: a card per tier with what its tests are (after `prod`, one for
+the tests of files outside both tier folders, which run on every environment), which opens a card per kind, which opens
+the kind's groups, each a panel that folds, shut until clicked: the tag its tests carry first with the features they come
+from, or their feature where they carry no tag. In a panel each test file heads its tests, each a row with its status and priority as labels, the tags it carries
+besides its group's, its line in the file, its recorded steps and its last run. Then the uncovered list. A group of e2e
+or api tests has an Add test line that unfolds a form (title, priority, a note): the case joins the group's suite on the
+tier and with the kind and the tag of where the form stands. Apply appends
+the case to `tests/plan.md` as `planned` with the suite's next id, the note as its precondition and `knowledge:
+user-added`, runs one planner round (the `writer` role with the test-plan skill and the read tools plus `anchor_cases`)
+that fills its knowledge sections and routes the way the suite's other cases cite theirs (a case the planner cannot
+anchor keeps `user-added`, and the writer reads the suite's other cases' anchors instead), rewrites `tests/coverage.md`
+and prints the `omniqa write --case <id>` command in the terminal and on the page; Ctrl-C or `--timeout <minutes>`
+(default 30) end the page. `omniqa plan add "<suite-slug>: <title>" [--type e2e|api] [--tier dev|prod]
+[--tag @name]... [--priority P0|P1|P2] [--note "…"]` does the same from the terminal (a new slug creates the suite; a
+dev case is marked mutating, a prod case read-only; `--tier` names the one tier, and without `--tag` the case takes the
+tags every case of its suite carries), the QA agent's `propose_plan({ add })` from a
+conversation, and `omniqa write --case a,b` writes the additions like any other planned case.
+
+## Project README
+
+`omniqa init` writes `README.md` next to the config: a page about the product under test, not about OmniQA. Its title
+and intro are written once and are yours; the rest is a block between `<!-- omniqa:begin … -->` and
+`<!-- omniqa:end -->` that OmniQA renders without a model call from the project's files:
+
+| Section | From |
+|---|---|
+| What `<name>` is | the Overview of `.omniqa/knowledge/scheme.md` without its `(source: …)` citations; under it `_Draft: …_` while the scheme is a draft or no review is recorded, or `_The reviewer did not approve …_` when it needs a human |
+| Environments | `environments` in `.omniqa/product.yaml` read as written, never an account or a `$VAR` value: name, url (trimmed, with any `user:password@` removed from its authority and the query and fragment dropped, since a share link carries a token), tier, and the notes `read-only` and `replay only` |
+| How the parts connect | a picture OmniQA draws without a model call, `.omniqa/knowledge/scheme.svg`, embedded as an image that scales with the page: the parts as cards in three columns (frontend; backend; datastore, third party and any other kind as groups of the last), an arrow per connection with its head at the part called (one arrow with two heads for a pair of connections, none to a part the scheme does not list), dark unless the system prefers light; under it one line per part with its kind and the first sentence of its responsibilities. The same scheme, interactive, is `.omniqa/knowledge/scheme.html`, written with the picture and opened by `omniqa scheme`. The coverage is not in the README (a big product would make it long): `tests/coverage.md` and `omniqa coverage` have it |
+| Working here | the commands and files of the project, linked from the config's `testDir`; while no test is on disk, the first line says that `omniqa write` writes the planned cases |
+
+Until the scheme exists, the Overview and the parts say "Filled in by `omniqa knowledge build`.".
+
+The block is refreshed wherever `tests/coverage.md` is written. `omniqa write`, `omniqa sync`, `omniqa plan add` and
+`omniqa coverage --md` print it on their coverage line (`wrote tests/coverage.md (21 plan cases, 9 tests on disk) and
+README.md` when README.md was written, with the problem named after the counts when it could not be refreshed); the plan
+stage, the plan review page's Apply, `omniqa knowledge build`, `omniqa knowledge review` and `omniqa test` after its run
+refresh it silently. The picture and the scheme page are written with the block, whenever the scheme has parts. `omniqa test`
+in CI, `omniqa write --persist` and `omniqa sync` commit README.md, the picture and the page with their other changes only
+while the README holds the block, as it is on disk, your notes outside the block included; with `testDir: "."` sync commits the whole
+project folder anyway. A project created before README.md existed gets it on its first refresh.
+
+`omniqa init` creates README.md. When it creates the project and a README of yours already exists, it appends the block
+after your text. Otherwise a README without the markers is yours: OmniQA never writes it, `omniqa init --force`
+included, and `write` and `sync` leave it out of their commits (except a sync with `testDir: "."`, see above). That is
+how to opt out: deleting README.md does not, since the next refresh creates it again, while a README without the
+markers does, an empty one included. To opt an existing README in, or back in, put these two lines where the block
+should go, each on a line of its own; the next refresh fills them:
+
+```text
+<!-- omniqa:begin -->
+<!-- omniqa:end -->
+```
+
+The begin line may carry any text after `omniqa:begin`. A README with a begin line but no end line, or one that is not
+UTF-8, is left as it is. Only a file named exactly `README.md` is managed: a README in another case (`readme.md`) or
+under another name (`README.rst`) is yours and is left alone; rename it to `README.md` to have the block there. While a
+`readme.md` is in the folder, OmniQA neither writes a `README.md` nor adds one to its commits (the pair would collide on
+a case-insensitive checkout); a `README.rst` does not stop it from writing its own `README.md`.
+
+Init lists README.md among the files it wrote: as created, as appended to ("your text kept; …"), or with its block
+refreshed (a README with the markers, on `--force`); it lists nothing when the block is current or the README is yours,
+and prints a "left as is" line for a begin line without an end line.
+
+## Test writer
+
+`omniqa write` turns the plan's cases into tests (`omniqa write --selected` takes the ones ticked on a pull request a sync
+opened: [Proposed tests](#proposed-tests)), in this order: by priority, dev cases before
+prod ones, then plan order; a skipped case only when `--case` names it; `--suite`, `--case`, `--priority`, `--tier`, `--type` narrow
+it and `--dry-run` lists it. For each case the `writer` role runs on the agent kernel with `skills/write-tests.md` and the
+tools `read_case`, `read_scheme`, `read_endpoints(prefix?)`, `read_knowledge(path)` (the crawl page of each route the case
+names, `api/auth.md`, `crawl/forms.md`, `xref.md`), `search_knowledge`, `list_tests` and `read_test` (reuse helpers, never a
+duplicate), `open_session(path?, account?)`, `do`, `assert`, `snapshot`, `close` (the MCP authoring session with exploration
+on, opened at the test's starting page, so the writer walks the flow once through the same executor the test will use: on
+its own tier: a dev case on the dev tier, a prod case on a production-tier environment whose `explore` is on, `--env` naming either;
+where production says `explore: false` a prod case is not written, and the command names the line to take out) and `write_test(steps)`. Every agentic test reads as a user flow: one `goto` opens the starting
+page and every later page is reached the way a user reaches it, with a `do` that clicks its link or button. A written case is one `test()` in `tests/<tier>/e2e/<suite>.e2e.ts` (the folder of its tier, `dev` or `prod`, and of its kind; one file per suite and tier, created or appended, the
+same case's block replaced; a block under the case's id that carries another title is another case's test, so the case
+fails before any model call, the line says which test to rename or remove, and the block stays) titled `<id>: <title>` with the tags of its row and a mark for each of its devices (`{ tag: ["@cart", "*desktop"] }`, and no option where the row has neither; a tag is a
+group of tests and says neither a kind nor a tier: those are the file's suffix and its folder; a mark says which projects the test runs on, [the devices of a test](#the-devices-of-a-test); a test that is written again keeps
+the tags and the marks its file has, so one a hand added or renamed there stays), built
+from `agent.do` and `agent.assert` steps, `expect` on the url and the title, the `logIn` fixture for a precondition that names a
+`product.yaml` account (the writer's task and the reviewer's facts list the accounts; an actor `product.yaml` lacks signs in
+as the case states it, typed as `do` steps when no password is involved: a seeded user's phone and one-time code)
+(a `wrongPassword` step signs in with a wrong one through `logIn(account, { password, expect: "failure" })`, which returns the
+error the page shows; for an account that signs in with a one-time code it types a wrong code of the code's shape; a `signUp` step creates a throwaway account through the `signUp` fixture from the sign-up spec
+`write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on), no selectors and no sleeps; the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
+test repeats verbatim, so the first run replays them for free. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
+a title that already exists in another test file, a second `goto`, a `do` the session walked as a navigation to an address
+and an `expectUrl` that is not a path or a path prefix (`/` renders as `toHaveURL((url) => url.pathname === "/")`), a step
+that quotes an account value or an env value the config names (the evidence the session, the first run and heals record has
+them as `[redacted]`, a gap the replay skips; `write_api_test` refuses them in a path or a body), and refuses a prod case while a step would log
+in, type or click a button (the recorded actions decide; a step without a recording has to be walked in a session first)
+unless the production environment allows mutations. Then the first run: `omniqa test --grep "<id>: "` on the same
+environment with exploration on, on the session's device and then on each other web device of the case's row, up to the
+first that fails ([the devices of a test](#the-devices-of-a-test)), recording what the session did not (on production each explored step prints its
+`omniqa: explored on production` line, kept with the run in `omniqa status`, and the case persists through a pull request); its result goes to the `reviewer` role with
+`skills/review-tests.md` (intent matches the case, assertions are meaningful, steps are observable actions, tier safety,
+preconditions honoured, the run passed); a red run is a revise verdict without a model call. The skill names what a test
+can say (the e2e step kinds; for an API test the status, the content type, the top-level keys, the cookies and, on an error
+answer, `values`) and every revise must fit it; a case whose title promises more (no console errors, network timing, the
+body of a successful HTML answer) gets a revise verdict with `needsHuman`, which ends the rounds at once. `withReview` runs
+up to three rounds, each revise round letting the writer edit the test (the feedback and the previous test in its prompt)
+and rerun; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
+in the plan and wraps the test in `test.fixme` with the reviewer's last feedback as a comment. A later round that ends
+without a test (the writer wrote none, or the case's cap was reached) keeps the last draft the reviewer judged the same way,
+its comment saying why the rounds ended and what the reviewer asked (the file and its recording as that draft's first run left
+them; `omniqa write --case <id>` writes the case again). A case whose writer ends before any review (it wrote no test, or the
+case's cap was reached) leaves no draft and is `needs-human` too, its row without a file: the writer has answered that the case
+cannot be written as it stands, so `omniqa write` takes it up again only when `--case` names it, after the case or the product
+changed (a written case named again by `--case` keeps its test and its row when its writer ends without one: it failed). Where two of the writer's steps fail in a row its run ends, and the reason says so and quotes the last of them
+(`the writer stopped after two failed steps in a row and wrote no test; the last: …`). Each written case updates
+`tests/plan.md` (`status`, `file`) and `tests` in `state.json` (written, needs-human,
+model calls, time; every draft's first run is counted per case, so `omniqa status` shows the first-run success rate under
+`Writer:` and `--json` carries `tests.firstRunRate`). One model call budget covers the writer's decisions, the session's executor
+and verifier, the first runs and the reviewer: `--budget N`, by default the worst case: 160 calls for every selected case (each case's cap) and at least 400, so a run is not
+stopped by its budget unless you pass a lower one (a written
+case costs about 35 calls, a round that writes nothing up to 60); the `write:` line prints it before the first call. One case
+may spend 160 calls at most (a flow of ten steps costs about 70 a round once its first run plans every step again, and the
+cap leaves it a second round; what the first runs on another device of the case cost is counted in the run's budget and
+not in this cap): at that cap it ends, `needs-human` with the last draft the reviewer judged, or, before any
+review, with none (`needs a human: case cap of 160 model calls reached (no test, …)`), and the run goes on to the next case. When the budget is reached the run stops cleanly with the summary of what was
+written (exit 1) and the next run picks up the remaining cases: the case it stopped in keeps its plan row `planned`, its
+unapproved draft block and recording are restored to what they were, and `state.json` notes the stop (`tests.lastStop`). A
+provider answering HTTP 402 (no credit left) stops the run the same way at the first occurrence, naming the provider. So
+does a provider that cannot be reached: a model call whose connection fails is tried three times (2 s and 4 s apart, as
+after a 429), and when the third fails the run stops with the reason (`could not be reached in 3 tries (…)`); no case is
+marked failed for it.
+Every case's last outcome stays in `state.json` (`tests.cases`: written with its file, needs a human with the reviewer's
+feedback or the writer's reason, failed with the reason: its test file holds another case's test under its id, or an error
+that says nothing of the case, and its row stays `planned`); `omniqa status` lists the ones that failed or need a human under `Writer:`, which is what
+`omniqa chat` reads to explain them, and the run's summary says so when there are any. A run in which a case failed exits 1,
+after what it wrote is kept and, with `--persist`, committed; a case that needs a human is no failure of the run.
+Where `omniqa init` stopped in its tests stage (a case failed there, or the budget stopped it, and its line names
+`omniqa write` for the rest), a run that leaves no planned case, with nothing failed and nothing stopped, finishes the
+setup as init's own stage would and says so (`setup: finished (…)`): `omniqa add` takes a finished
+setup only, and `state.json` is where it reads it (`onboarding.stage`).
+A case you take as it is (what its test would report is how the product is meant to work) is accepted in
+`tests/accepted-cases.yaml`, a file of its own beside `plan.md`: the case's id and the reason, one line a case
+(`access-2: The two accounts share one workspace, and both read it by design.`). `omniqa write` then leaves it out: no
+test is written and nothing is asked of the product or of a model, a draft, an earlier test or a `test.fixme` of it
+goes, its row in the plan is `skipped`, and the run says `access-2: accepted as it is (tests/accepted-cases.yaml: …): no test is written`.
+Without its line the case is written again by the next `omniqa write --case <id>`.
+`--persist` commits the written files, their recordings, `tests/plan.md` and `README.md` (while it holds the block) on
+the branch under test (a pull request on a protected branch), on by default in CI. The transcript of every run lands
+under `.omniqa/runs/<timestamp>-write.jsonl`, redacted like the chat's.
+
+## API tests
+
+An `api` case of the plan becomes a deterministic test in `tests/<tier>/api/<suite>.api.ts` on the `api` fixture:
+`omniqa/test` exports it (a request client on the environment's url, Bun's `fetch` with a cookie jar, or, where `api: { mode: page }` holds,
+the production tier's default, the test page's own request context after it opened the url) and `accountFields(name)` (a
+`product.yaml` account's fields from the environment). `write_api_test(method, path, actor, body?, status?, values?)` makes the
+request now, as a guest or as an account signed in through `tests/<tier>/api/_auth.ts`, and writes a test asserting the status
+(default: the one `api/endpoints.md` lists for that actor), the content type and the top-level JSON keys it observed. A
+redirect is the answer and is not followed: the test makes the request with `maxRedirects: 0` (an option of the fixture's
+calls; default 20) and asserts the redirect's own status and the path of its `Location`
+(`expect(response.headers()["location"]).toMatch(/\/login/)`), which is how a guest sent to the login page is proven turned
+away; where `api: { mode: page }` holds redirects are followed, since a page's fetch hides them, and a test that passes
+`maxRedirects: 0` fails there saying so. No
+response body is ever stored, only key names, status codes and, for an error answer, the text of the one or two top-level
+fields `values` names (`expect((await response.json())["error"]).toContain(…)`: the whole observed text or a part the writer
+picks; a text carrying an account value, an id or a token is refused), which the reviewer requires when the case's title names
+an error. A case that spans requests (log in, then read the profile; log out, then be refused) passes the earlier ones as
+`before`: they are made first on the same request context, in order, and written as plain steps, each asserting its observed
+status and the cookies it set or cleared (`expect((await api.post("/login", { data: { "email": fields["email"], … } })).status()).toBe(200);`),
+so the main request carries their session; one that answers 4xx or 5xx is refused. A mutating request (POST, PUT, PATCH, DELETE) is written
+only for a case the plan marks mutating, on an environment that allows mutations, and never for a case on the read-only
+production tier. `tests/<tier>/api/_auth.ts` is generated once per tier by `write_auth` (a stage and production may sign in differently) from `api/auth.md` and `crawl/forms.md`
+(the login endpoint and method, how the fields travel, which request field carries which account field, the session
+cookie, and `before`: the same-origin cookie-setting calls `api/auth.md` shows between the login page load and the login,
+made first on the same context so a two-step login works), tried with the case's account before it is written, and reviewed with the first case that needed it; its first
+line carries the spec (`// omniqa login: {…}`) so the CLI reads it back; `write_signup` adds the sign-up spec (`// omniqa signup: {…}`)
+and `apiSignUp(api, overrides?)`, which signs a throwaway account up with generated credentials and returns the response
+unjudged (a request on that endpoint renders through it; `account` and `fields` send an existing account's email for the
+already-registered case). The `signUp` fixture and `apiSignUp` refuse an environment whose mutations are off, on either tier. Every
+account they create with generated credentials is deleted after the test, passed or failed, through the sign-up spec's
+`teardown` (a self-deletion endpoint, `DELETE …/users/{id}` with the account's own session and its password as the
+confirmation, the id read from the sign-up answer), which `write_signup` derives from `api/endpoints.md` or the code's routes in `xref.md` and keeps only when its
+trial account deleted itself through it; the writer's trial and session accounts go the same way. A deletion the product
+refuses is a warning line in the report, never a failure; without a teardown the report says the account was left;
+`tearDown(api)` from `omniqa/test` deletes the accounts a request context of your own signed up. The first run and the reviewer round apply as for
+e2e cases; API tests never call a model. `omniqa test prod` on a read-only environment runs the
+prod folder's API tests, which the writer wrote as GET cases there.
+
+## Visual tests
+
+`omniqa test visual` (`omniqa test dev visual`, `--env`, `--project` as for the other kinds) captures every page of
+`.omniqa/visual-pages.yaml` on the projects its `devices:` names (each web project of `omniqa.config.ts` where the file has
+no such line) and compares it with that page's baseline. The baselines
+and the runs stay on the machine that takes them, in `.omniqa/visual/<environment>/<project>/`, which git ignores:
+`baseline/<page>.png`, and a folder a run under `runs/`, named by its start time (`2026-12-05T09-30-00-000Z`), with
+`results.json`, `report.html` and, for each page that failed, `<page>.png` (the capture Accept takes), `<page>.new.jpg` (the
+capture with what the judge reported boxed red and every other change dashed amber) and `<page>.baseline.jpg` (the
+baseline as it was compared), each at most 1,280 px wide and 3,000,000 px. A page's file name is its url without the
+scheme, the host and the trailing slash, `/` written `-` (`/help/returns/` is `help-returns`); the start page keeps its host
+(`shop.example.com`). A run older than a week is
+deleted, and so is an older run's capture of a page a later run captured again. With no kind, file or tag named, `omniqa
+test` runs the visual tests after the others where `scope.visual` is on (`omniqa add visual` sets it); named alone,
+`visual` is the run. An Android project, a native app's project and a Firefox project are left out, a line each.
+
+Under each project's heading, a line at the bottom of a terminal counts its pages as they are checked and names the last
+one (`desktop: 37 of 158 pages checked · /products`; none in a log). A failed or skipped page is printed above it as it
+ends, its reason under it; a new or passed page is only counted. The project closes with one line, `158 pages checked in 4 min 2 s: 150 passed · 6 failed · 2
+skipped`, and the run with the summary of every project. A page ends as one of four, as the report and `results.json`
+name it:
+
+- `NEW` (`+`) `Baseline Created`: the page's first capture, kept as its baseline.
+- `PASS` (`✓`) `Exact Pixel Match`: within the pixel gates: under 0.1% of its pixels changed (pixelmatch at a threshold of
+  0.1, the two captures the same size), and no cluster of changed pixels of 300 CSS px or more, counted in 16 px cells at
+  the device's scale. A page outside them goes to the judge (below), and passes with its reason where the judge finds the
+  change routine (cards reshuffled by a rotation, content pushed down by a taller banner).
+- `FAIL` (`✘`) the judge's reason: `The 'Add to cart' button is missing from the first product card. Also: The price under
+  it turned red.` A run with a failed page exits 1.
+- `SKIP` (`-`) `Capture Error: …`: no capture to compare: a page an overlay keeps scroll-locked (`page scroll-locked by an
+  overlay (document 600px vs content 3000px) -- fullPage would be viewport-only`), a viewport that did not take (`viewport
+  393@3x never established (tried: 980@3x)`: a phone lays a page without `<meta name="viewport">` out 980 px wide), a
+  browser without H.264 on a page with videos, a capture whose rows from 16,384 px down repeat the page's top, a page that
+  would not stay at its top for the shot, a hook that called `skip`, a page that did not load, a baseline that is no PNG
+  (the line names the file to delete). `AI API Error: No verdict model answered: …`: no model of the judge's list answered,
+  each one's error named. A skip does not fail the run; a run in which no page could be captured or judged does.
+
+The judge is the `visual` model ([model roles](#model-roles)): it is shown both captures, a close-up of each changed region
+and their list, numbered, with what the pixels prove (content pushed down by a given height, a page bottom that did not
+change), and answers PASS or FAIL with what changed, the region it is in and the other changes it saw. A FAIL is then checked
+before it stands: a claim against what the pixels prove is refused; an element said to be added or removed is looked for in
+the other capture, where the claim puts it and then across the whole page, by the `visualProber` model, with the
+`visualConfirmer` model asked where the prober saw it or could not answer. A claim refused is put once more, with the
+reason, to the judge's first model where that model gave it; refused again, the page fails with `Visual change detected
+in 2 region(s) — see highlighted region(s). The AI's description of it failed automated verification and was discarded
+(verification trail below).` Each further change
+the judge named in another region joins the reason as `Also: …` once a probe sees it where it should be and not in the other
+capture, five at most. In the picture the regions of what the reason names are boxed solid red and every other change dashed
+amber; the report says under the reason what changed in each amber region (`Possible noise:`) and what else changed inside a
+large red one (`Other changes:`), both from the `visualProber` model, with the model that answered, its reasoning and the
+trail of each check. A page's calls cost what OpenRouter bills for them, `aiCost` in `results.json`, summed in the report.
+
+Each page is captured in a context of its own, with the project's device and viewport and the environment's `cookies`,
+`localStorage` and `httpAuth`, as an e2e test's context has them, three pages at a time, in the pinned Chrome with its GPU
+compositing off. The page loads (45 s at most), its viewport is checked, Google's sign-in prompt (One Tap) is hidden for
+good (Google draws it in the page for Safari, which a phone device's user agent names), the hooks' `afterLoad` runs, the
+page is scrolled down so what loads on view loads and back to its top at once (no smooth scrolling), its lazy images load,
+`beforeShot` runs; an overlay that keeps the page scroll-locked is closed (its close button, else Escape); with each click
+of `dismiss` and of the overlay's close, and after each hook, the pointer is taken off the page through its bottom, since
+what lies under a click would be drawn hovered (and one that leaves through the top opens exit-intent popups); small fixed
+widgets stay where they sit, a phone's bottom bar moves below the footer, videos rest on their first frame, looping
+animations on one pose, and live values on fixed placeholders (a time of day as `00:00:00`, a date from yesterday on, and
+the text of the elements `mask` names, as `•••` in their own font); the whole page is then taken from its top with its
+scripts paused, so what is fixed to the screen is drawn on the first screen. It is still pictured as a visitor with scripts
+sees it: Chrome counts a paused page as a browser without scripts, so the page's styles for one (`@media (scripting: none)`)
+are kept from applying.
+
+`.omniqa/visual-pages.yaml`, which `omniqa init` (the third kind) or `omniqa add visual` writes:
+
+```yaml
+sitemap: true        # every page of /sitemap.xml
+translations: [/]    # and the language versions the sitemap names for these pages (hreflang)
+pages: []            # pages the sitemap misses; a language version as { path: /de/, lang: de }
+devices: [desktop]   # the projects of omniqa.config.ts the pages are captured on
+exclude: []          # paths left out: a page whose path starts with one of them
+mask: []             # CSS selectors of live values (a counter, a countdown) drawn as ••• in their own font
+schedule: {}         # when omniqa serve runs the visual tests: each project's times of day, as desktop: [10:30]
+timezone: Europe/Berlin # the clock of those times, on whichever machine runs them
+```
+
+`devices:` is the answer to `Devices of the visual tests` (`1` desktop, `2` mobile, `3` both), which `omniqa init` and
+`omniqa add visual` ask after the pages: every page is captured on each device named, and no page is marked for one of
+them. A run that names no project takes these; `--project` takes the one it names, whatever the line says. A name
+`omniqa.config.ts` does not have stops the run with a line that says which, an empty list is refused when the file is
+read, and without the line every web project is taken. The visual tests' devices are their own: a phone the pages are
+captured on runs no e2e test until a case is given it.
+
+`sitemap: false` takes the listed pages alone. Paths are on the environment's url; a full url is taken as it is. The
+sitemap is read through the browser, so it follows the machine's proxy, and as its XML where it names a stylesheet; a
+sitemap that cannot be read, or lists no page,
+stops the run, its line saying that `sitemap: false` captures the listed pages instead; a sitemap index is followed one
+level, a compressed one is not read; the pages come in the sitemap's order, then the language versions, then the listed pages, one page a url.
+
+`.omniqa/visual-hooks.ts` is the product's own code for what cookies and `localStorage` cannot close (an age gate, a consent
+dialog, a guide that opens late). `omniqa chat` writes it when asked ("close the age gate on mobile"): it captures the page
+as a run does (`try_visual`), reads what is still fixed over it with the selectors that find each layer and button, writes
+the code once you answer y to the change it shows (`write_visual`), and captures the page again to tell what closed; asked
+for live values, it captures a page twice and puts the selectors of what changed on its own under `mask:`. The file:
+
+```ts
+import type { VisualHooks } from "omniqa/test";
+
+export default {
+  // Once the page loaded at the project's width.
+  async afterLoad(page, ctx) {
+    await ctx.dismiss("#age-gate button.confirm");
+    await ctx.dismiss(page.getByRole("button", { name: "Accept all" }));
+  },
+  // After the scroll pass, before the shot.
+  async beforeShot(page, ctx) {
+    if ((await page.locator(".onboarding").count()) > 0) await ctx.dismiss(".onboarding .skip");
+  },
+} satisfies VisualHooks;
+```
+
+`ctx` holds `project`, `url`, `lang` (a language version's), `dismiss(target, appearMs = 2500)` (waits that long for the
+element, with `0` not at all, then clicks it up to six times until it is hidden) and `skip(reason)` (the page ends as a
+Skip with that reason). In `beforeShot` the page has settled: `dismiss(target, 0)` clicks what is there without holding a
+page that has none of it.
+`dismiss` takes a CSS selector (`:visible` too) or a locator such as `page.getByRole("button", { name: "Accept all" })`
+for an element known by its text; `:has-text`, `text=` and `>>` are not CSS, and a selector the driver cannot read ends the
+page as a Skip that says so. A hook that throws ends the page as a Skip naming it (`Capture Error: visual-hooks.ts
+beforeShot: …`); a file whose default export is not that object stops the run.
+
+Each run's `report.html` is one page a project: the failed, skipped, passed and new pages in four columns with their
+reasons, a chip a language where the run has language versions, a filter, Compare (both pictures side by side, zoomed
+together) and Accept on each failed page, Accept selected over the checked ones. `omniqa visual report` serves
+`.omniqa/visual/` on 127.0.0.1 and opens the latest report of each project (`--env`, `--project` repeatable, `--port`);
+Accept there writes the run's capture over the page's baseline, and a row a baseline newer than the report shows as
+accepted. Accept is refused, the row saying why, for a page a later run captured again (`The page was re-captured by a later
+run, AFTER this report was generated — …`), a run older than a week (`No current capture for <page> — runs are kept 7 days.
+…`), a capture that is no PNG and a page that did not fail; a report opened from its file cannot accept. The report carries a
+token of the server's own process, which an Accept must bring, and the server answers at 127.0.0.1 only.
+
+### On a schedule
+
+`omniqa serve` runs the visual tests at the times `schedule:` gives each project (`desktop: [10:30]`, `mobile: [09:00, 15:00,
+20:00]`; one time may stand without its list), as `omniqa test visual --project <name>` runs them, on the same environment.
+The times are on the clock of `timezone:`, a zone of the time zone database that `omniqa init` and `omniqa add visual` write
+from the machine they run on, whichever machine runs serve: serve takes that zone as its process's, and the browser of
+every visual run takes it, whether serve, `omniqa test visual` or `try_visual` starts the run, so a page that shows the time is
+captured the same on any machine; a file without one keeps the clock of the machine. Serve's first line names the zone (`visual tests at
+10:30 (desktop) on staging, Europe/Berlin time; reports on http://127.0.0.1:8788/`); a zone Intl does not know stops it.
+One run goes at a time: a time that comes during another run waits for it, and
+a time the machine slept through is skipped, a line saying so. A project the config does not have, or one the visual tests
+leave out, stops `omniqa serve` before it starts. The runs' reports are served as `omniqa visual report` serves them, on
+127.0.0.1:8788 (`--report-port`), for as long as serve runs. After each run one message goes to the webhook `notify.webhookEnv`
+names (`SLACK_WEBHOOK_URL`): `:eyes:  New Visual AI Test (DESKTOP)  :eyes:`, the Total, Passed, Failed and Skipped counts
+and a View Full Report button to the run's report, in Slack's blocks with a `text` line for notifications. A run that could
+not happen sends `Visual AI Test (DESKTOP) did not run: <why>`; a run started by hand sends nothing; without the variable
+serve says so as it starts and runs anyway. Ctrl-C stops a run that goes on: it keeps no report and sends nothing.
+
+The reports open elsewhere behind a password: `OMNIQA_REPORT_URL`, the https address where a tunnel or a proxy of yours
+serves them, and `OMNIQA_REPORT_PASSWORD`, 16 characters or more (`openssl rand -base64 18` makes one), which the browser
+then asks for under any user name. The buttons take that address, the reports bind `--host`, and the name they are reached
+by is not checked. An address that is not https, or has no password, stops serve as it starts. `--report-host` binds the
+reports on another address, with a password or without: `0.0.0.0` in a container, whose port is published on the
+machine's 127.0.0.1, where they still answer a page asked as 127.0.0.1 or localhost alone.
+
+### In Docker
+
+`omniqa init` and `omniqa add visual` ask where the visual tests run, after the pages: `1` this machine (`omniqa serve`) or
+`2` Docker, on this machine or another; the answer is kept with init's answers (`visual.docker`) and picks the steps of the
+To do. `omniqa init` writes `.omniqa/serve/compose.yaml` whatever the answer, and `omniqa add visual` writes it for `2`
+where an older init wrote none:
+
+```yaml
+name: omniqa-shop                     # a compose project a product, named after it
+services:
+  omniqa:
+    image: ghcr.io/iaros-iaros/omniqa:<version>   # the OmniQA that wrote the file
+    init: true
+    restart: unless-stopped
+    volumes:
+      - ../..:/app                    # the project's folder, mounted
+    ports:
+      - 127.0.0.1:8788:8788           # the reports, on that machine alone
+      - 8787:8787                     # the change webhooks, where the project has a changelog
+```
+
+`docker compose -f .omniqa/serve/compose.yaml up -d` in the project's folder starts it; it starts again with Docker. The
+image, which each release builds from the repository's `Dockerfile` and pushes as
+`ghcr.io/iaros-iaros/omniqa:<version>` and `:latest`, is Ubuntu 26.04 with the release's download for Linux (OmniQA and its Bun), the pinned Chrome for
+Testing and the libraries it needs (`omniqa install --with-deps`), git, and the Noto fonts (with CJK and color emoji) and
+Liberation, its text smoothed in grey (Ubuntu's smoothing for an LCD screen's sub-pixels, which colours the edges of letters in
+a capture, is off); its command is `omniqa serve --report-host 0.0.0.0`. The folder is mounted, not copied: a `git pull` reaches the
+next run, `.env` is read from it as on the machine, and the baselines stay in `.omniqa/visual/`. OmniQA runs as the owner
+of the folder (`root` where Docker Desktop shows every mounted file as root's; another user has `/tmp` as its home); it resolves the
+config's `import "omniqa"` from the image, so a `node_modules/omniqa` link of the machine that shares the folder is left as
+it is. The image is built for Intel and AMD (`linux/amd64`) and ARM (`linux/arm64`) processors, and Docker takes the machine's.
+
+## Knowledge base
+
+`omniqa knowledge build` fills `.omniqa/knowledge` from the sources `product.yaml` names and the running dev
+environment, in six passes, one line of output each:
+
+| Pass | Writes | What it does |
+|---|---|---|
+| static | `repos/<name>/map.md` | `omniqa ingest`'s map (stack, layout, components, test ids) plus a dissection of the code without a model: page routes (react-router objects and JSX, Vue and Angular route objects, Next, Nuxt and SvelteKit page files, path strings in route files), API handlers with their method, full path (league/route and Laravel group prefixes resolved, Symfony, NestJS, Flask, FastAPI, Django, Rails, Go, Spring, Next api and app routes; client and fetch calls marked), the controller and the models its code mentions, models and tables (Prisma, TypeORM, Doctrine, Eloquent, Django, Rails, Go, GraphQL, SQL, Phinx, Laravel, Rails, Django and Knex migrations), auth (middleware and guards, auth calls, auth endpoints, auth-named files), feature flags, integrations and data stores (dependencies, directories, compose services), env var names (never values; `.env` itself is never opened), pipelines (GitHub Actions, GitLab CI, Dockerfiles, compose, Helm) and test suites; every fact carries its `path:line`. A 20 000-file repository is listed once and only the files the heuristics select are read, with caps per section (`STATIC_CAPS`); the `Dissection` section says what was skipped. The `analyst` role then writes the map's overview (one model call per rewritten map) |
+| docs | `docs/<source>/<file>.md` | the `docs:` entries of `product.yaml`, and without an entry each repository's top-level README.md and the markdown under its `docs/` (into `docs/<repo>/`; a file a `docs:` entry names or contains is read once, under that entry; the block OmniQA writes into a project README is dropped): markdown, HTML (scripts, styles and chrome stripped), plain text, urls (the page and its same-origin links one level deep, 20 pages at most) and PDFs through `pdftotext` when it is installed; chunked by heading for the index; incremental by content hash |
+| crawl | `crawl/*.md` (the first account), `crawl/guest/*.md`, `crawl/<account>/*.md`, `api/endpoints.md`, `api/auth.md`, `crawl/scripts.md`, `crawl/navigation.md`, `crawl/forms.md` | the crawler of `omniqa crawl` with `product.yaml`'s `crawl` settings, once as a guest and once per account, recording every request in memory (HAR-shaped: method, url with ids replaced, status, content type, size, whether it carried a cookie or an authorization header, the page that made it; no bodies, no header values): the endpoints grouped by path prefix with the calling pages and the statuses per actor, the login flow (the requests between the login form submit and the first authenticated page, the cookie names that appeared, the pages guests were redirected away from), the first-party scripts with their declared source maps and, when a map is exposed, its original file names (never their content), the page graph and every form with the request its submit produced where the crawl submitted one (the login form, and no other). A page file also holds what the page's frames of another site show (a payment provider's card field): their elements among the page's, and their forms in a `Frames` section, by the frame's origin. The crawl reads there and does nothing else: no form of such a frame is sent, no button pressed, no link followed. Each page file gains a `Requests` section. A production-tier environment is crawled when it is named with `--env` or when there is no dev-tier environment, whatever its `explore` says: no model acts in a crawl, and it sends no form but the login form, whatever `mutations` says |
+| xref | `xref.md` | runtime endpoints matched to code handlers by method and path, crawled pages to declared routes and components, forms to the endpoints their submits hit, models to the endpoints whose handlers mention them; `exact` (equal once ids and placeholders are normalized), `pattern` (a declared placeholder took a concrete segment; a form linked by its action), `guess` (only the tail of the paths agrees: a proxy prefix, a relative client path); the unmatched endpoints, handlers and pages as their own lists |
+| scheme | `scheme.md`, `review.md` | the knowledge creator, the `analyst` role with `skills/knowledge.md` and the tools `read_product`, `list_knowledge`, `read_knowledge`, `search_knowledge`, `read_xref`, `read_endpoints` and `write_scheme`, writes the overview, the parts (frontend areas, backend services, data stores, third parties), how they connect (which pages call which endpoints, which handlers touch which models, where auth sits), the entry points per actor, the data entities and the limitations; `write_scheme` refuses a statement without a citation (the overview's sources go at its end as `(source: …)`, like every statement's in `scheme.md`), a citation to a file, section or `path:line` that does not exist, an endpoint that is not in `api/endpoints.md`, a part no connection names, or empty limitations, and the model fixes them. The knowledge reviewer, the `reviewer` role with `skills/review-knowledge.md`, judges structure, citations and consistency with `xref.md` and `api/endpoints.md`; up to three rounds; exhaustion marks the scheme "needs a human" |
+| index | `.omniqa/index.sqlite` | the FTS5 index over every knowledge file |
+
+Every file the build writes carries `<!-- knowledge: <commit> <time> -->` after its title, where the commit is the
+repositories' commits joined (`shop-api f4d650d, shop-web 9d7af12`), so a stale section is visible;
+`state.json`'s `knowledge` section records the commit, when it was built, the scheme state, the model calls and the
+section counts, `omniqa status` prints them, and `omniqa plan` writes the commit into the plan header
+(`- knowledge commit:`). Memories under `knowledge/memory/` are left alone. The whole build runs behind one model
+call budget (`--budget`, default 80, review rounds included): when it is reached the build stops with
+`stopped: model call budget of N reached (used N); raise it with --budget`, keeps what the finished passes wrote (a
+`scheme.md` the analyst already rewrote is recorded as a draft) and exits 1. A build stopped after its walks (the
+budget is mostly spent by the scheme's rounds, which come last) names the command that goes on:
+`go on with omniqa knowledge build --skip-static --skip-crawl --budget 160: what this build made stays,
+so no page is opened again` (twice the budget it had). Run again as it was, the build would walk
+the product again. A build that fails after its walks (the analyst wrote no scheme in its 24 steps, a model's key)
+names the same command, without a budget. The transcript of every build lands under
+`.omniqa/runs/<timestamp>-knowledge.jsonl`, redacted like the chat's.
+
+**Is there a site to crawl?** The build asks before it rewrites or pays for anything: as a guest and as each account it
+signs in and opens the first page the walk would, and writes nothing. It stops there, with one line and exit 1: the
+crawl, the request files, the cross-reference and the scheme on disk stay as they were, no model is asked, and
+`omniqa init` stays at the knowledge stage. What stops it, in this order:
+
+- **The product fails**: no answer, or a 5xx, for any actor (`environment staging at <url> did not load (is the product
+  running there?): …`, with `for <actor>` when the others were answered). A file written without the one actor who met
+  it would read as if that actor never asked.
+- **An account that has a password, or a one-time code, does not sign in** (`could not sign in as free on staging (…)`). A walk as a guest
+  in such an account's place would be written into the account's folder and remove every page only the account saw, so
+  that walk is never made, by the build, by `omniqa crawl` or by a sync.
+- **An account signs in and is given no page** (`… gave free no page to crawl: its start page answered HTTP 403`).
+- **No visitor is let in at all** (`… gives no visitor a page to crawl: …`): every walk is a guest's, and the start
+  page answers a 4xx, sends the visitor to another site, or is one `crawl.exclude` or the deny list keeps the crawl
+  from. The line says what would let it in: an account that signs in or the environment's `cookies:`, the url to
+  check (a 404), the entry to take out.
+
+A guest the product keeps out (a 401 for a product that signs its members in) stops nothing, nor does an account with
+nothing to type, which walks as a guest: those walks are not made, the members' are, and the crawl's line says so
+(`crawl staging as free: …; not walked as guest (its start page answered HTTP 401)`). The same is asked again after the
+crawl itself, should the site have gone meanwhile. `--skip-crawl` builds from the crawl on disk.
+
+What the dissection does not see: code outside the repositories you named, routes built from constants or closures
+the regexes do not follow (nested league/route and Laravel closure groups are noted as skipped), files past the caps,
+binaries and bundles (no decompilation; the repositories are the source), pages the crawl never reaches (menus that
+render on click need `crawl.seeds`), requests a user action would trigger (the crawl follows links and submits the login form, and no other), and whatever a guest and the accounts cannot reach. The scheme's `Limitations` section and `xref.md`'s unmatched lists say
+so per build. Two functions are ported from morluto/rea (MIT) to read exposed source maps (`NOTICE`,
+`DEPENDENCIES.md`); the rest of rea's ideas that shaped this (evidence per finding, limitations stated, no header
+values or bodies retained, observed and inferred facts kept apart) are re-implemented here with no code copied;
+`DEPENDENCIES.md` names them.
+
+## Environments and tiers
+
+`.omniqa/product.yaml` names the environments a run can target:
+
+```yaml
+environments:
+  staging:
+    url: https://staging.example.com
+    tier: dev             # first runs, heals and generated tests land here
+    explore: true         # true: the model plans a step without a recording and heals a stale one; false: replay only
+    replay: { desktop: false, mobile: false }   # each device's own (a project of omniqa.config.ts by its name): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models
+    deny: [/billing]      # url and text patterns the agent must never act on
+    cookies: [{ name: cookiesAccepted, value: "1" }]     # seeded on every browser context before its first page
+    localStorage: [{ key: hideNewsModal, value: "1" }]  # likewise; values may be $VAR references
+  production:
+    url: https://example.com
+    tier: prod            # same powers as dev behind its deny list; persistence through pull requests only
+    explore: true         # the default on both tiers; false makes it replay-only (--allow-explore production overrides that for one run, logged)
+    replay: { desktop: false, mobile: true }    # agentic runs on the desktop here too; the phone replays
+    mutations: false      # true: the agent may also fill, select, press and click; false: read-only
+    deny: [/checkout, "Delete account"]
+```
+
+The comments `omniqa init` writes on `tier` and these switches say what each value means, whatever the value; the models read
+`product.yaml` without the comment of a line that sets `tier`, `explore`, `mutations` or `replay`, so a comment left from an
+earlier value cannot mislead them.
+
+| Key | Default | Effect |
+|---|---|---|
+| `url` | required | where the product runs. It may hold `{branch}` (`https://{branch}.preview.example.com`), filled from `OMNIQA_BRANCH` for the run: a preview deployment per branch. A url with a placeholder and no value for it stops the command (`environment url needs a value for {branch}`) |
+| `tier` | `dev` | `prod` (`production`, as it was written before, is read as `prod`): heals and generated tests reach git as pull requests, never as commits on the branch; otherwise the same powers as `dev`, under the same switches. The tier is also the folder of an environment's tests: `omniqa test prod` runs `tests/prod` (and the files outside both tier folders) on the first production-tier environment, `omniqa test dev` runs `tests/dev` on the dev tier. The writer walks and first-runs a prod case on a production-tier environment whose `explore` is on, a dev case on the dev tier; the plan's groundwork crawls every one, and the knowledge build one when it is named or there is no dev tier; the sync runs the impacted prod cases there |
+| `explore` | `true` | may a model act there: first runs and heals allowed, on both tiers; `false` makes the environment replay-only (a recorded step replays, a step without a recording fails, and no test is written or fixed there). It has no say in a crawl, which is code that follows links: a replay-only environment is crawled like any other. `omniqa init` does not ask for it and writes the line only where it is `false`. A run that names no environment takes the first exploring dev-tier one, so production is reached when it is named |
+| `replay` | `false` where `explore` is on, else `true` | a device's name with `true` or `false` each, a device being a project of `omniqa.config.ts` by its name (`{ desktop: false, mobile: true }`); `false` for a device the line does not name, and one `true` or `false` in place of the mapping is every device's. `false`: agentic runs, every step planned and every assert verified through the models on every run, the recordings kept as the reference (below); `true`: cached runs, recorded steps replay with zero model calls and the model is asked only for a step without a recording or one that misses. `omniqa init` writes the line with the devices of the e2e tests and each native app's project, `false` each. An environment with `explore: false` replays on every device, and a `false` there is a config error: nothing could run. `omniqa test --replay` / `--no-replay` switches one run, on every device it takes |
+| `deny` | `[]` | substrings of urls, element names and recorded action texts the executor refuses, before any model call; a text is matched as written and as a server reads it (`/%61dmin` and `/admin;x=1` are `/admin`), a `navigate` as the browser opens it, and a press of Enter in a form's field by the words of the form's button and the form's address, as a click on that button would be |
+| `mutations` | `true` | `false` makes the environment read-only: the agent may `navigate`, `scroll`, `wait`, `search` and click links; `fill`, `select`, `check`, `press`, `upload` and clicks on anything but a link are refused before they are performed, recorded or not, and the executor prompt says so. The `api` fixture sends there what reads (`GET`, `HEAD`, `OPTIONS`) and the sign-in of the project's own `tests/<tier>/api/_auth.ts`, and refuses any other request before it leaves |
+| `httpAuth` | none | `{ username, password }`: the environment sits behind HTTP authentication (the sign-in prompt of a staging server). The password is a `$VAR` reference, never the value: `product.yaml` is tracked and the models read it. Every browser context opened for the environment (the tests, the authoring session, the crawl, a sync) answers the site's challenge with it, on the environment's own origin alone: another host's challenge is cancelled, and a password the site does not take leaves the 401 itself. The `api` fixture's own client sends it with every request to that origin that names no `Authorization` of its own. Without the setting no challenge is answered: Chrome fails the page's navigation (`net::ERR_INVALID_AUTH_CREDENTIALS`) and Firefox shows the 401. On Chrome a context that answers pauses every request and lets it go, one round trip a request, so only such an environment pays for it |
+| `ownCertificate` | `false` | `true`: the site's certificate is its own (self-signed, or of an authority this machine does not know) and is taken, by the browser contexts of this environment alone. Everywhere else a certificate nobody vouches for is refused, on production too. Such an environment's `api.mode` is `page` (the fixture's own client has no word for such a certificate; `request` there is refused when the file is read) |
+| `cookies` | `[]` | `{ name, value, domain?, path? }` cookies set on every browser context before its first navigation (the test fixtures, the authoring session, the crawler): what the product stores when a cookie banner is answered, so no step meets the banner. `domain` defaults to the url's host, `path` to `/`; a value may be a `$VAR` reference |
+| `localStorage` | `[]` | `{ key, value }` items set on every page of the environment's origin before it loads, the same way: a dismissed news or promo modal. A click an overlay covers is refused and planned again; a step that runs out of its budget fails with a hint naming both knobs ([what the executor sees](#what-the-executor-sees)) |
+| `api.mode` | `page` on the production tier, else `request` | how the `api` fixture and the writer's own requests reach the environment: `request` is OmniQA's request client (Bun's `fetch` with a cookie jar, no browser); `page` opens the url in the test's page once and issues the requests through that page's context, sharing its cookies and user agent, so a host behind bot management (one that stalls plain clients) answers; a page's fetch follows every redirect, so a test that asserts one (`maxRedirects: 0`) needs `request` |
+
+The `crawl:` block of `product.yaml` is for the walks: `omniqa crawl` and the knowledge build (a sync's re-crawl of the
+impacted pages takes `exclude` and `login_path` from it):
+
+| Key | Default | Effect |
+|---|---|---|
+| `max_pages` | `50` | the pages a walk visits at most |
+| `max_depth` | `3` | how many links deep it goes from the start page |
+| `exclude` | `[]` | path substrings never followed, on top of the built-in ones: `/logout`, `/sign-out`, `/signout`, `/delete`, `/remove`, `/payment`, `/pay/`, `/checkout`, `/billing`, `/purchase`, `/unsubscribe`, `/api/` |
+| `seeds` | `[]` | paths opened right after the start page: pages no link leads to (a menu that renders on click) |
+| `login_path` | `/login` | where the login form lives |
+| `signed_in` | none | what a signed-in visitor alone sees: a page (`/account`: a guest is sent elsewhere or refused) or a text (`"Sign out"`). Where it is named, a sign-in that does not show it is none: the crawl, the knowledge build and a sync do not walk as that account, and a test's `logIn` fails. A page is asked for by the page itself and nothing is opened, so a test goes on where the sign-in left it. Without it a sign-in is done when its password field is gone (without a password: when the page no longer asks for the code), which a product that sends a wrong password back to its start page also shows |
+| `account` | the first account | who `omniqa crawl` logs in as (`--account` names another); the knowledge build walks as a guest and as each account |
+
+### Where tests live, and what a run takes
+
+A test's folder says its tier and its kind, and its tags say nothing of either:
+
+```
+tests/
+  plan.md  coverage.md
+  dev/
+    e2e/cart.e2e.ts
+    api/orders.api.ts
+    api/_auth.ts
+  prod/
+    e2e/landing.e2e.ts
+  __recordings__/dev/e2e/cart.json
+```
+
+`omniqa write` puts a case's test in `tests/<tier>/<kind>/<suite>.<suffix>`: `e2e` or `api`, with the suffix
+`.e2e.ts` or `.api.ts` (a file's kind is its suffix). A recording follows its test under
+`tests/__recordings__`, and the sign-in helpers of the API tests are one file a tier (`tests/dev/api/_auth.ts`), since
+a stage and production may sign in differently.
+
+A run is on one environment and takes the tests of that environment's tier: its folder, and the spec files outside
+both tier folders, which are yours and run everywhere. The other tier's folder is not walked, and a path that names
+something in it is refused with the command that runs it. The environment is `--env`; else the first one of the tier
+word (`omniqa test prod`); else, where every file named sits in one tier's folder, the first one of that tier
+(`omniqa test tests/prod/e2e/landing.e2e.ts` runs on production); else the first dev-tier environment that explores.
+
+A tag is a group of tests with a name: `test("cart-1: …", { tag: ["@cart"] }, …)`, or on a `test.describe`. The
+planner gives every case its tags, the same tag for the same area of the product in every suite, kind and tier, and
+`omniqa test @cart` runs the group; several tags, like several kinds, mean any of them. A test is written with the tags
+of its plan row and keeps the ones its file has when it is written again. A tag is renamed on the
+[plan review page](#plan-review-page), in the plan and in the tests already written, or by hand in both.
+
+#### The devices of a test
+
+A device is a project of `omniqa.config.ts`, by its name: `desktop`, `mobile` (the phone: the iPhone 17, emulated on the
+pinned Chrome), or any other the file has (`firefox`, a native app's `ios`). `omniqa init` asks the devices of the e2e tests
+(`1` desktop, the default, `2` mobile, `3` both) and writes a project for each. An e2e case of the plan names the devices
+it runs on in its row's `devices` column: a new case takes the ones the plan's cases run on, and in a plan that names none
+the ones the interview was told, with the project of each native app (every project, where it was told none);
+`omniqa plan add --device <project>` names them for one case, and the [plan review page](#plan-review-page) sets them
+case by case. A test is written with a mark for each device of its row, `*` and the project's name, in its tag list after
+the tags:
+
+```ts
+test("cart-1: A guest adds a widget to the cart", { tag: ["@cart", "*desktop", "*mobile"] }, async ({ page, agent }) => {
+```
+
+A run reads the marks there: a test runs on the projects its marks name and on no other, and a test without a mark (one
+written by hand, or before the devices were asked) runs on every project. So a project added to the config later runs no
+marked test until a case is given it. A mark is no tag: `omniqa test @cart` takes tags alone, and a device is named to a
+run by `--project mobile`. Like its tags, a test's marks are its file's once it exists: written again it keeps them, and
+the plan's page changes the row and the file together.
+
+`omniqa write` walks a case in its session on the first of its devices, in the config's order, and first-runs the test
+there and then on each other web device of its row: a test is kept once it passed on all of them, so a case of both
+devices costs about twice the first run's model calls. A run that fails on another device goes back to the writer as its
+feedback (`first run failed on mobile`), whose session stays on the first device: it words the steps so they hold on
+both, and where the flow differs on that device the case ends as one that needs a human, to be given a case of its own
+there. `omniqa write --project mobile` writes a case on that device alone, which its row must name. The project of a
+native app is no part of this: a test meets it at `omniqa test`. A sync and the fixer run a case on the first of its
+devices, so a case that runs on the phone alone is written, healed and fixed on the phone.
+
+An API test has no device: a run gives each API file to one project, the first of the run's projects, so with two
+devices the API tests still run once (`omniqa test --project mobile` runs them with that project), and a mark on an API
+test says nothing.
+
+A project set up by an OmniQA from before the folders is set up again with `omniqa init`. Until then `omniqa test`
+stops where a spec file outside both tier folders still carries `@dev` or `@production`, the tags that said where a
+test ran: such a file would otherwise run on every environment, a dev-only test on production among them.
+
+### Test accounts
+
+`.omniqa/test-accounts.yaml` holds the accounts OmniQA signs in with: a name, and each field as the name of a variable
+of `.env`. It is committed; no value is written in it.
+
+```yaml
+# The accounts OmniQA signs in with. Each field names a variable of .env: no value is written here.
+# An account holds what its sign-in takes: an email, a username or a phone, with a password or a one-time code (code).
+# On an environment that allows mutations, a test may change or delete what these accounts own.
+demo: { email: $OMNIQA_DEMO_EMAIL, password: $OMNIQA_DEMO_PASSWORD }   # role member; values: docs/readme/readme.md › Accounts
+staff: { phone: $OMNIQA_STAFF_PHONE, code: $OMNIQA_STAFF_CODE }        # role admin: a phone and the fixed code the test environment takes
+mailed: { email: $OMNIQA_MAILED_EMAIL }                                # role member: a link is sent to its mailbox
+```
+
+An account in the file is a test account: on an environment with `mutations: true` OmniQA signs in with it and may
+change or delete what it owns. A project with no account does everything as a guest: no signed-in case is planned and
+the walks are a guest's. A role is the comment on the account's line, where the models read
+it, and an item of `roles:` in `product.yaml`; `crawl.account` names one of the accounts.
+
+**An account holds what its product's sign-in takes**, under any field names. The login step (a test's `logIn`, a
+crawl's or a session's sign-in) reads who signs in from `email`, `username` (`login`, `user`) or `phone`, and what
+proves it from `password` or `code`:
+
+| The account holds | The login step |
+|---|---|
+| a `password` | fills the field before the password field and the password, and presses Enter; it held when the password field is gone |
+| a `code` and no password (a one-time code that is fixed for testing) | types who signs in into the field of its kind (a phone field for a phone, an email field for an email; never a search box), then the code into the field that asks for it, on the same page or the next one, in one field or a box a character; it held when the page no longer asks for the code. A phone field that starts with the country's code and doubles it when the whole number is typed gets the rest of the number |
+| neither (the product sends a link, or a code, to a mailbox or a phone) | cannot sign in: the account is kept, a crawl walks in its place as a guest, no signed-in case is planned for it, and the plan stage says so in one line with what would change it (`code: $NAME` where the product takes a fixed code) |
+
+Either way `crawl.signed_in`, where it is named, has to show. A sign-in in a frame, one that takes its code in the
+field the phone was typed into, and a sign-in on another site are not made. Other fields are a test's to read through
+`accountFields`.
+
+The file is read wherever `product.yaml` is: its accounts are set into the product's `accounts`, so a test, a prompt
+and `accountFields` name them as they did when `product.yaml` held them. `accounts:` in `product.yaml` still loads;
+with both, every account is read, and the file's entry is the one read for a name they share. A file that is not this
+shape stops the command with one line that names the entry, never its value
+(`test-accounts.yaml: demo.password must be $NAME, the name of a variable of .env in capitals: no value is written in this file`).
+
+**`omniqa init` looks before it asks.** The interview has no account questions. In the `plan` stage, after the
+groundwork and where no account is known yet, the index is searched for the passages of the repositories and the
+documents that speak of signing in, seed data or test users (a handful; crawled pages are left out), and the `writer`
+model reads them in one call whose schema takes a name, the names of fields out of `email`, `username`, `phone`,
+`password` and `code`, and the number of a passage: there is no place for a value. Whatever way the product signs in
+counts: a password, a phone or an email with a fixed one-time code, an email or a phone alone. A proposal is kept where
+its passage is one of those shown, its name is one an account may have and is no word of the passage that is more than
+letters, and its fields say who signs in; five at most. Each is one question, under the `Test accounts` heading of the stage:
+
+```
+  Test accounts
+  › Found a test account in docs/readme/readme.md › Accounts. Add it as "demo", role member? [Y/n]
+```
+
+Yes (Enter) writes the entry: its variables named after the account (`OMNIQA_DEMO_EMAIL`, `OMNIQA_DEMO_PASSWORD`;
+`OMNIQA_ACCOUNT_<n>_…` where the name gives no variable name), the role `member`, and where its values are written as
+the line's comment. You paste the values into `.env`: none passes through a line OmniQA prints or a model's answer, and
+the transcript names the passages, not what they say. `.env.example` gets a line for each variable, and the keys step
+names those still missing. A name or a role is changed in the file. No, and the end of piped input, is no account.
+
+Where none is found, or each is refused:
+
+```
+  Test accounts
+    No test account found in the repository or the documents.
+    Add accounts to .omniqa/test-accounts.yaml now and press Enter, or press Enter to go on as a
+    guest only.
+  ›
+    none  No signed-in page is tested, and what changes or deletes something is done as a guest
+          only. Add accounts to .omniqa/test-accounts.yaml any time, then run omniqa init.
+```
+
+The second sentence and its wait are a terminal's (stdin a TTY): the file is read again at Enter, and a plan is made with
+what it holds. Piped or closed input is asked nothing. With no account either way, the stage says what the project
+gets (the `none` row) and goes on: nothing here stops it. `omniqa plan --approve` asks nothing and a round with
+`--feedback` revises the plan that is there, so neither looks for an account.
+
+**Accounts added later.** `state.json` keeps the names of the accounts the plan was made with (`plan.accounts`,
+written when a planner round ends) and of those the knowledge build had (`knowledge.accounts`); a plan or a build an
+older OmniQA made keeps no list and is taken to be made with the accounts the project has. Where the project has an
+account the plan lacks, `omniqa status`, `omniqa test` and `omniqa plan` say so and do what they were asked:
+
+```
+$ omniqa status
+2 accounts were added since the plan was made (pro, admin): run omniqa init
+$ omniqa init
+omniqa init: resuming at stage plan: 2 accounts were added since the plan was made (pro, admin)
+```
+
+`omniqa init` on a project past its plan then goes back to the `plan` stage with that sentence as the planner's
+feedback: one round on top of the plan as it stands (a case found again by its title keeps its id, its status and its
+test), your approval, the keys step for the new variables, the knowledge build (its walks as each account) and `omniqa write` for what was added. An account taken out of the file is not
+handled: its cases fail to sign in, and `omniqa plan --feedback` is the way.
+
+A GitHub workflow passes a job only what its `env:` names, and an account can reach a project after `omniqa init`
+wrote its workflows: `omniqa doctor` (and the keys step, which runs it) names what a workflow lacks, with the line to
+add: `--  .github/workflows/omniqa-dev.yml does not pass OMNIQA_DEMO_EMAIL, OMNIQA_DEMO_PASSWORD to its jobs, …` (a tier's
+workflow, where the jobs are; the workflow that starts the tiers hands its secrets over whole). A GitLab job gets every
+variable of its project.
+
+### Hosts the product links to
+
+A product reaches past its own hosts: a sign-in at an identity provider, a mail catcher a flow reads its code in, an API
+on another domain. `.omniqa/approved-hosts.yaml` holds them, and it is yours to edit. `omniqa init`, `omniqa knowledge build`,
+`omniqa crawl` and every `omniqa sync` add, at the end of the file, each host the product's pages link to or ask that it
+does not name yet, and say so (`hosts: 2 new in .omniqa/approved-hosts.yaml, switched off: auth.partner.example, cdn.assets.example (…)`).
+A line of yours is never rewritten, and a host no page leads to (the mail catcher) is a line you add.
+
+```yaml
+auth.partner.example:
+  tests: true        # a test's steps may open it: navigate goes there too
+api.shop-cloud.example:
+  tests: false
+127.0.0.1:8025:      # an address or localhost is named with its port
+  tests: true
+```
+
+Every host starts switched off: a product links to hosts that are not its owner's, and nothing is opened
+there before you say so. `tests: true` lets `navigate` open the host, in a web project, a device project and the
+authoring session. A name is that host alone, not the
+hosts under it, and a line that is no host (a url, a path, a pattern) is an error that names it. The hosts under the environment's own domain need no line, and on an address or `localhost` every port
+counts as the product. The file is committed with the project, and a sync's commit carries what it added.
+
+### Agentic runs and cached runs
+
+The shipped default is agentic runs: with a device's `replay` at `false` (what `omniqa init` writes for each device wherever
+`explore` is on, on both tiers, and the default of a device the line does not name) every `agent.do` plans through the executor and every `agent.assert`
+is checked by the verifier on every run: one executor call for each action of an `agent.do` step that repeats its recording
+(two or more for a step that has none yet or departs from it: its actions, then done) and one verifier call per
+`agent.assert`, about 2 to 4 model calls per e2e test (roughly 1 to 2 cents each at OpenRouter's prices for Sonnet 5.5)
+instead of 0. On a real product's production suite, 8 e2e tests took 18 calls in a run (27 while every step still cost a call
+to hear that it was done). Measured before that: on another suite, 11 e2e tests took 31 calls and about 40 seconds with 6
+workers per agentic run, against 0 calls and 20 seconds replayed. API tests and the `logIn` and `signUp` fixtures do not ask a model and stay deterministic.
+
+The recordings stay the reference. A step whose fresh plan repeats its recording (a recorded locator candidate resolves to the
+element the executor chose, its fingerprint holding the way replay checks it; scrolls and waits aside; a click and a check of
+the same radio or checkbox are one action, since a model takes either to select it, and a value a model answers with a
+click counts for nothing, since a click reads none) ends there: the executor is not asked
+whether anything is left to do, so it cannot go on into the next step or add an action nothing needs, and the recording
+is left alone. Where the product now needs one more action in that step, the next step meets the page as it was left and
+is healed there. A step that does not goes to the reviewer exactly as a replay miss does: test rot rewrites the
+recording (under the test: `healed  step 2 on desktop after 3 model calls (test rot: …)` with `this run planned the step afresh
+and differs from the recording at action 1: …`), a behaviour change fails the test, unsure fails and asks for a human. The
+reviewer is shown each element by every locator that finds it (its role and name, its text, its css path) and, for each
+recorded action the plan did not repeat, whether a recorded locator still finds an element the plan acted on. An element
+none of them finds is the recorded one only where the knowledge says so: where the control a step names is gone and the
+plan reached the step's goal through a look-alike elsewhere on the page, the product lost a control, which is a
+behaviour change and never a heal that calls the control renamed. A control renamed and moved in one change fails the same
+way, and `omniqa sync` hands it to the fixer, which reads the commits. An assert whose
+recorded evidence is gone while the claim still holds rewrites its evidence. The recordings stay current, so `true` for a
+device in `replay` (`replay: { desktop: false, mobile: true }`; `replay: true` for every device, or `omniqa test --replay`
+for one run) switches it back to cached runs at once, with zero model calls.
+
+Every run of `omniqa test` ends with a summary ([what a run prints](#what-a-run-prints)): the model calls in all (every attempt,
+failed and reviewed steps included; each test's own are on its line), the flaky tests and what a call limit left unrun;
+`state.json`'s `lastRuns` keeps them and `omniqa status` shows them.
+`--max-calls N` stops a run cleanly: once N calls are spent, a test that would make another is skipped at that call, the
+summary names it and the run exits 1. With replay off, CI retries a failed test once (`--retries` wins), and a test that passes on its retry is listed as flaky.
+
+Every step the model explores or heals on a production-tier environment is noted in one more line,
+`omniqa: explored on production (production): step 2 "click the Pricing link"`: the run's summary counts them
+(`Explored  7 steps on production, a production-tier environment`), and the lines are kept with the run summary (`omniqa status`
+lists them under the run) and in the body of the commit or pull request the run's `--persist`, the writer or the sync makes.
+
+A refused step fails the test with the environment and the switch named, the same way a denied page does:
+`blocked at step 1 ("enter the email"): fill "Email" would change environment "production", which is read-only (mutations: false in product.yaml)`
+and for a recording `denied at step 1 (…): recorded action 1 fill label "Email" = "a@b.c" would change …`.
+
+Two actions take a value that reaches past the page, and a page may hold text written for a model, so code keeps each
+inside what a test is about, on every environment. `upload` takes a file under the test directory (`tests/`): any other
+path is refused before the page gets a file (`upload takes a file of the test directory (…), and "../.env" is outside it`).
+`navigate` opens a page of the product's own hosts (the environment's url and the hosts under its registrable domain)
+and of the hosts `.omniqa/approved-hosts.yaml` says `tests: true` for ([Hosts the product links to](#hosts-the-product-links-to)):
+another site, a `file:` or a `data:` url is refused (`navigate stays on the product (shop.example): "https://other.example/" is on other.example`),
+and a written test's `goto` takes a path of the product. The executor reads the line and plans again; a link of the page
+that leads elsewhere is still a link it may click.
+
+### What a run prints
+
+`omniqa test` prints a heading per project, then each
+test under its file when it ends, then a summary:
+
+```
+Tests  desktop on production (production tier)
+────────────────────────────────────────────────────────────────────────────────────
+
+  shop.e2e.ts
+    ✓  shop-1: A guest adds a widget to the cart and sees it         4.2s    5 calls
+       there
+         recorded  steps 1 and 2
+    ✓  shop-2: A guest renames the cart                              6.5s    3 calls
+         healed  step 1 on desktop after 3 model calls (test rot: same flow, new
+                 label)
+                   replay missed action 1: no element matches role button "Rename"
+                   - click role button "Rename"
+                   + click role button "Rename cart"
+    ✘  shop-3: A guest checks out and sees the order confirmed       9.8s    4 calls
+         Error: assertion failed at step 3 ("the page says the order is confirmed")
+         on desktop: the page still shows the cart
+             at async tests/dev/e2e/shop.e2e.ts:21:3
+         screenshot  test-results/shop-shop-3-a-guest-checks-out-desktop/test-failed-1.png
+
+  api/shop-api.api.ts
+    ✓  shop-api-1: A guest GET /api/items lists the items            0.1s
+    -  shop-api-2: A buyer POST /api/orders places an order
+         planned for the dev tier alone: not run on production, a production-tier
+         environment
+
+Summary
+────────────────────────────────────────────────────────────────────────────────────
+  Failed       shop.e2e.ts › shop-3: A guest checks out and sees the order confirmed
+                 Error: assertion failed at step 3 ("the page says the order is
+                 confirmed") on desktop: the page still shows the cart
+
+  Tests        3 passed · 1 failed · 1 skipped
+  Time         14.3 s
+  Model calls  12
+  Explored     7 steps on production, a production-tier environment
+  Report       report/index.html
+```
+
+- **The heading** names the project and the environment once (`Tests  desktop on staging`), and says so where the
+  environment is of the production tier. No line repeats them.
+- **A test** is one line: `✓` passed, `✘` failed, `-` skipped; its title, wrapped under itself; its seconds; its model
+  calls, where it made any. A test that passed on a retry has a line per attempt (`(retry #1)`).
+- **Under a test** come only what changed its recording and what was noted: `recorded  steps 1 and 2` (a first
+  recording), `recorded  the reactions of step 1`, `healed  step 1 …` with the missed action and the difference,
+  `re-verified  step 5: …` with the verifier's reason, `note  …` for a throwaway
+  account's teardown. A step planned or verified again is every agentic run's routine and is no line: at a terminal one
+  line under the output says how many files are running and the step a test just finished, and the JSON report
+  (`test-results/omniqa-run.json`) keeps every step's line.
+- **Under a failed test**: its error, the lines of its stack that are in the project's own files (the report keeps the
+  whole stack), and where its screenshot is. Under a skipped one: the reason.
+- **Files** run side by side and print one after another: the first with a result prints as its tests end, a file that
+  ended meanwhile prints whole when its turn comes. What a test itself printed (`console.log`) is under its file's name.
+- **The summary** lists each failed test with its reason, the flaky tests and what a call limit left unrun, then the
+  counts, the time, the model calls in all and, on a production-tier environment, the steps the model explored there.
+  Its last row, in a run where a test failed or passed only on a retry, is the entry of
+  [the run's report](#the-report-of-a-failed-run).
+
+A pipe and a CI log get the same lines, without the colours and without the line of what is running. `--reporter=json`
+alone prints the summary only; `--list` prints the titles and runs nothing.
+
+### The report of a failed run
+
+A run of `omniqa test` in which a test failed, or passed only on a retry, writes a folder of pages, and so
+does the run of `omniqa sync` (the deploy job's) in which a test failed, whatever the fixer makes of it afterwards:
+
+```
+report/
+  index.html     the run: its counts, a card per kind of test with a link to its page, the failed tests by name
+  e2e.html       the e2e tests of the run (a browser's and a native app's)
+  api.html       the API tests
+  e2e/…          the pictures and the animations of the failed e2e tests
+```
+
+In GitHub Actions each kind's page is also written as one file that carries its pictures (below).
+
+A kind has its page when the run had tests of that kind. The page lists the failed tests, each a row with its title
+that opens into the whole of it when it is clicked, then the tests that passed only on a retry with the attempt that
+failed, then the others as a list. `← Back` returns to the run's page.
+
+| Page | A failed test on it |
+|---|---|
+| `e2e.html` | its error; its frames beside its steps in the test's own words, each step with what was done in it (`Click "Add to cart"`), how (replayed, planned, healed), its model calls and its seconds, the failed one marked with its reason; the frames play while the test is open (1.5 s a frame, 3 s on the last, then from the first again), the action of the frame on screen marked; a click on an action shows that action's frame, `‹` and `›` step through, Play starts again; `steps.webp` downloads the animation; Full screen shows the pictures as large as the window, up to 1920 pixels wide, with the same buttons (`✕` or Escape closes it, the arrow keys step); the console and the network lines of its page; the command that runs it again with the browser on screen. A test written by hand that acts through `page` itself has no steps: its error, the page as it was left, the console and the network lines |
+| `api.html` | its error and the requests the `api` fixture sent: method, path, status. No picture: there is no screen |
+
+**The frames.** A test that acts through `agent` is filmed while it runs: a frame right before each action and one when
+an assert ends, the last 40 kept, and dropped when the test passes. A frame is drawn with a ring and a dot where the
+action lands (the ring is drawn on the picture, never added to the page under test), red for an attempt that was refused
+or that failed, and two lines under the picture: the step, then the action or why it failed. A value that is a secret
+is `[redacted]` in a caption; the picture shows what the page shows. A frame costs a replayed action about 30 ms on the
+sample shop; beside a planned step's model calls it is nothing.
+
+**The pictures and the animation** are made when the report is written: OmniQA starts its pinned Chrome once after the
+run and draws the frames in a blank page of it, each as a WebP as wide as the window was (at most 1920 pixels, so the
+full screen view has nothing to stretch; quality 0.9, which looks as the JPEG at 0.82 of earlier versions and is half
+its size on a plain page) and all of a test's as the animated WebP `steps.webp` (1.5 s a frame, 3 s on the last, a loop;
+the stills themselves, drawn again narrower where it would pass 5 MB). A picture is loaded when its test is opened. On a
+machine without that Chrome (`omniqa install` was never run there) the frames are written as they were taken, with no
+ring and no animation, and the page says so. The first 30 failed tests of a run get pictures.
+
+- Nothing opens by itself: the summary's last row names `report/index.html`.
+- The report on disk is always the last run's: a run removes the older one before it starts, and a run in which every
+  test passed at once writes none.
+- `--screenshot off` leaves the report without pictures: the steps and the errors alone.
+- The report stays out of git: `report/` is in the `.gitignore` `omniqa init` writes, and the folder holds a
+  `.gitignore` of its own, so a project set up before the report existed needs no change.
+- In CI it is part of the artifact each job `omniqa init` writes keeps after a failed run (`omniqa-dev-e2e-results` and the
+  like, a name per tier and type; `omniqa-deploy-results`; a GitLab job's artifacts), and covers that job's tests. GitLab opens `report/index.html` in the browser from the job's
+  artifacts; GitHub hands an artifact over as a zip, to download and open. Both delete artifacts after their own
+  period. A CI file an earlier version wrote keeps `test-results` alone: add `report` to the paths its job keeps.
+- **A page in one file, in GitHub Actions.** There `omniqa test` also writes each kind's page as one file that carries
+  its pictures, `report/omniqa-<tier>-<kind>-report.html` (`omniqa-prod-e2e-report.html`: the tier of the run's
+  environment), and the deploy job's `omniqa sync` writes `report/omniqa-sync-<kind>-report.html`. The jobs `omniqa init`
+  writes keep each as an artifact of its own with `archive: false` (and leave it out of the zip): an artifact that is one
+  file opens in the browser from the run's page, for whoever can read the repository. That page has no `← Back` and no
+  animation (its frames play from the stills), and `omniqa test`'s job summary names it. A CI file an earlier version
+  wrote has no such step: add one per job, as `omniqa init` writes it.
+- A `report/` folder that holds something else is the project's own: a run neither removes it nor writes into it, and
+  the summary's row says the report was not written.
+- On a public repository's CI (GitHub's, or a GitLab project whose visibility is public) no report is written, and the
+  summary's row says so: an artifact there is anyone's to download, and a frame shows whatever the page showed.
+- The first runs `omniqa write` makes of a new test, the fixer's runs of a test it rewrote, and `omniqa generate`, write no report.
+
+### A step's reaction
+
+A recording keeps, with each action, what the page did in answer when it was recorded: `"reaction": "address"` (the url
+changed, a fragment included), `"screen"` (the url stayed and the title, the visible text or a row of the element table
+changed: a scroll the action caused is one) or `"none"`. A scroll and a wait have none. Only the word is kept, never the
+url.
+
+Every run holds an action to it, cached or agentic, on the web and on a device. An action recorded with a reaction that
+changes nothing within `missTimeout` fails its step, and nothing more is done in it:
+`behavior changed at step 1 ("click the Contact us link"): click role link "Contact us" changed nothing on the page; when recorded it changed the page's address`.
+Code decides this, so no reviewer is asked and nothing heals it; `omniqa sync` hands the case to the fixer as it does every
+behaviour change, and it is a regression unless the deploy's commits explain it. Only whether the page answered is
+checked: `address` against `screen` is not compared, and a reaction where `none` was recorded changes nothing.
+
+On an agentic run the executor is told after each action what it changed (`Last action: nothing on the page changed`),
+and never reaches a step's goal another way when the control the step names did nothing.
+
+A recording written before reactions were kept is filled in by the first run in which its step passes
+(`recorded  the reactions of step 1` under the test), and a persisting run commits it as it commits a first recording. The
+test run of `omniqa sync` is such a run: the first sync after the upgrade carries the recordings, though its deploy
+changed no test. A second project writes them only into a layer of its own; where it replays the default project's actions it is held to
+the reactions recorded there.
+
+What it does not see: a page that changes by itself (a carousel, a countdown) answers for a dead control, and a reaction
+the viewport does not show is recorded as `none` and never checked. A reaction recorded wrongly (on a product that was
+already broken, or a change that only happened to fall into the wait) is put right by deleting that step's entry in
+`tests/__recordings__/`: the next run records it again.
+
+### What the executor sees
+
+Every executor call carries a screenshot of the screen beside the numbered element table and the visible text; the table has
+no positions. On the web the screenshot is taken again until two in a row are the same picture, for a second and a half at
+most, and the table is read again where it moved: a page in the middle of a transition (one step of a form sliding out for the next) is painted as it
+was while its elements are the new ones already, and a model shown that picture answers for the old page. An action on an element (`click`, `fill`, `select`, `check`, `upload`, and `press` with a ref) also names the point
+where the model sees the element in the screenshot, and the engine confirms on the live page that a click there lands on that
+element before anything runs. A `check` leaves a box that is checked as it is, else clicks it, and reads its state again only
+where the element is still on the page: a form that swaps a chosen option for its summary has taken the radio away. On the web the table and the text hold what the page's iframes show too, those of another site
+among them (a payment provider's card field, an embedded sign-in), to any depth: a step on such an element is recorded with
+the frames that lead to it and replays like any other. A frame of another site that answers nothing within two seconds
+(its own script is busy) is left out of the table and the text, and of a crawled page's file. The topmost element at the
+point must be the element, inside it (open shadow roots, slotted content and iframes included) or a label of it; on a native app the point must be inside the node's bounds
+and agent-device must not report the node covered (a `press` names no point: its key goes to the app). The driver's own click
+follows the same rule: a hit on the element's label is a hit on the element, so a radio or a checkbox the page hides under its
+label (an `sr-only` input in a card) is checked through the label a user clicks. A refused point runs
+nothing: the executor reads one line naming what is there, never where the element is, and plans again on a fresh screenshot
+(it may scroll, close what is in the way or answer `blocked`). A point on another element names that one (`… the topmost
+element there is p "Cart: 0 items"`) and one on an element the page has since removed or rendered again says so (`… it is
+no longer on the page`); a point on the element under something else says what covers it, and on the web adds how to keep a
+cookie banner or a modal away:
+
+```
+point (812, 440) is not on e3 "Add to cart": it is covered by div "We use cookies…" (an overlay is in the way: a cookie banner or a modal the product hides behind a cookie or a localStorage item is seeded through cookies: or localStorage: of the environment in product.yaml)
+```
+
+The step budget (25 decisions by default) bounds the retries; a step that runs out fails with the last refusal as its reason:
+
+```
+step budget of 25 exhausted at step 2 ("add the product to the cart"); last error: point (812, 440) is not on e3 "Add to cart": it is covered by div "We use cookies…" (an overlay is in the way: …)
+```
+
+The table and the screenshot show the screen, not the whole page: what lies below is reached by scrolling, one decision a
+scroll. `scroll` takes `down` or `up` for a screen at a time (560 pixels on the web) and `bottom` or `top` for that end of the
+page, so a footer on a long page is one action and not a decision per screen. On a native app `bottom` and `top` are one
+swipe, as `down` and `up` are.
+
+The verifier reads a screenshot taken right before its call, once the picture stands still as above, and the screenshot decides for quotes of the page's text: one that
+the screenshot does not show (behind a dialog, covered, cut off) proves no claim, while the url, the title and the table's own
+attributes (a field's value, a checkbox's state, a link's target, a label) still count. The evidence it records is still
+a text quote, so a replayed assert matches text without a model. A confirmed action records the same locator candidates as
+before: replays and heals do not change, and a replay takes no screenshot. Where an element's words hold an account's
+value or a secret (a link that reads `Sign out demo@…`), the recording keeps a gap there, `[redacted]`, in the candidate's
+name or text and in the fingerprint: a replay matches the words around it, whichever account is signed in, and a candidate
+by test id or css path that held the value is not kept. A recording written before this loads as it is, and keeps the
+value until its step is recorded or healed again. The screenshots the model reads go to the model
+provider with the page text, and no transcript, recording or run summary holds them. A failed test still leaves its own images
+under `test-results/` (the failure screenshot on the web, a native test's `screenshot.png`, in `test-results/<file>-<title>-<project>/`), which
+`omniqa init` gitignores.
+
+## Mobile web
+
+```ts
+projects: [
+  { name: "desktop" },
+  { name: "mobile", device: "iPhone 17" },                                                    // the emulation tier: any vendored descriptor on the pinned Chrome (Firefox's two run on Firefox: see Firefox below)
+  { name: "android-web", android: { serial: "emulator-5554" } },                              // the chrome-on-android tier: the real Chrome of a device adb lists (serial optional)
+  { name: "ios-safari", platform: "ios", app: "com.apple.mobilesafari", device: "iPhone 17" }, // the ios-safari tier: Safari on a simulator through agent-device
+],
+```
+
+Three tiers, each a project:
+
+| Tier | Config | What is real | Needs | What the agent sees |
+|---|---|---|---|---|
+| emulation (default) | `device: "<descriptor>"` (any but `Desktop Firefox` and `Desktop Firefox HiDPI`, which run on Firefox, below) | The viewport, scale, five touch points, `pointer: coarse`, the user agent with its platform and client hints, on the pinned Chrome; an iPhone descriptor is a layout and user-flow check on Blink, not Safari's engine (the previous WebKit tier was Playwright's desktop WebKit with a mobile layout, not iOS Safari either) | nothing | the page as on desktop: DOM, network, console |
+| chrome on android | `android: { serial? }` | Chrome for Android itself, on an emulator or a device, driven over `adb forward` and the DevTools protocol; nothing is emulated over its screen, `--headed` means nothing there, Chrome keeps running after the run | the Android SDK's `adb` (`ANDROID_HOME`, or on PATH) and one booted device or emulator with Chrome (`serial` picks one of several); an environment served on this machine is reversed to the device (`adb reverse`, a port the device picks) | the page as on desktop: DOM, network, console |
+| ios safari | `platform: "ios", app: "com.apple.mobilesafari"` | iOS WebKit on a simulator: agent-device opens Safari on the environment's url, `navigate` opens a path of the site | a Mac with Xcode and its iOS platform, or a Mac behind `agent-device proxy` ([docs/devices.md](devices.md)) | the page's headings, links, buttons, fields and text as Safari's accessibility tree reports them, beside a screenshot; no DOM, network or console; `logIn` is not available (the form is on the page, `agent.do` fills it); `api` runs from this machine |
+
+`omniqa test` runs every project, each e2e test on the projects its marks name and each API file once ([the devices of a test](#the-devices-of-a-test));
+`omniqa test --project mobile` one of them. The same
+`agent.do` steps replay from the recording: a project without actions of its own follows the
+first project's (the default layer) and, when those miss, heals behind the reviewer into its
+own `projects.<name>` layer of that step, so a desktop heal never touches mobile's actions and
+vice versa; an assert's evidence is shared until a project's differs. A step's first run on a
+project other than the first writes only that project's layer. A recorded element the phone
+hides (a link behind a menu) misses within `missTimeout` instead of waiting out the action's timeout: the heal records the
+phone's own way. Reports and errors name the
+project (`healed step 1 ("…") on mobile after 4 model calls`). `omniqa generate --project mobile`
+records first runs in that layer. A typo in a device name fails at config load with suggestions; `android` with a `device`
+or a `platform` is refused. `omniqa doctor` names each tier: what a descriptor emulates, Chrome's version on the Android
+device, Safari on the simulator. `omniqa crawl` stays desktop-only: the generator plans from routes and forms, which do not
+change with the viewport.
+
+## Firefox
+
+```ts
+projects: [
+  { name: "desktop" },
+  { name: "firefox", device: "Desktop Firefox" },   // the gecko tier: stock Firefox over WebDriver BiDi
+],
+```
+
+A web project whose descriptor is Firefox's (`Desktop Firefox`, `Desktop Firefox HiDPI`) runs on the Firefox release OmniQA pins
+(`packages/browser/browsers.json`), downloaded by `omniqa install firefox` from Mozilla's archive into `~/.cache/omniqa/browsers`
+(the dmg on macOS, the tar.xz on Linux; `--with-deps` installs its libraries on Ubuntu and Debian) and driven over W3C WebDriver
+BiDi, which stock Firefox speaks natively: no patched build, no mapper. The fixtures, `agent.do`, the recordings, the netmap and
+the console lines are the ones Chrome's driver gives; the specs do not change; `omniqa doctor` checks the pinned Firefox for such a
+project and names the tier. What differs on Firefox:
+
+- No touch or mobile emulation: `isMobile` and `hasTouch` are refused (a mobile descriptor runs on the emulation tier, Chrome), as
+  are `permissions`, `colorScheme: "dark"` and `reducedMotion: "reduce"` (no WebDriver BiDi command for them; the browser runs light
+  with no reduced motion). The viewport, `deviceScaleFactor`, `userAgent`, `locale`, `timezoneId` and `geolocation` (granted on the
+  base url's origin) apply.
+- A refused navigation names Firefox's error (`NS_ERROR_CONNECTION_REFUSED at …`) where Chrome says `net::ERR_CONNECTION_REFUSED`; a
+  failed resource logs no `Failed to load resource` console line (the netmap sees its status); an uncaught error is a `pageerror`, a
+  CORS or mixed-content line a console error; console messages render objects as on Chrome (`{a: 1} [1, 2]`).
+- `fill` types key by key (Firefox has no insert-text command), so a controlled input sees one `beforeinput` per character; a
+  line break is put in by the document instead (typed, it would be Enter and submit a one-line input), with an `input` event and
+  no `beforeinput`. `press("Shift+a")` types `A` (WebDriver shifts the character), where Chrome's driver types `a`.
+- A string given to `addInitScript` runs inside a function: a top-level `var` or `function` of it is no global, as it is on
+  Chrome. Assign to `window` for a script that both browsers run.
+- `request.postData()` is `null`: WebDriver BiDi's request event carries the size of a body, not the body.
+- A drag from the page into a frame of another site is not one gesture: such a frame takes its input in its own browsing
+  context (the mouse where the point is, the keyboard where the focus is), so the moves on the way to a point in it are
+  sent as the last one. A click, a fill, a key and a hover there are what they are on Chrome.
+- A screenshot comes in device pixels; `scale: "css"` on a HiDPI viewport is not honoured (the executor's screenshot says
+  its own scale, so its points land).
+- A page that asks for a sign-in over HTTP (`401` with `WWW-Authenticate`) is the 401 itself; Chrome fails that navigation
+  (`net::ERR_INVALID_AUTH_CREDENTIALS`). An environment's `httpAuth` answers the challenge on both.
+- Windows is not supported (Mozilla ships an installer, not an archive), as Chrome's install is not either.
+
+CI runs the driver and web suites a second time on Firefox (`OMNIQA_DRIVER=firefox` picks the driver in the test helpers); the
+Firefox tests skip locally until `omniqa install firefox` ran.
+
+## Native apps (device projects)
+
+```ts
+projects: [{ name: "desktop" }, { name: "ios", platform: "ios", app: "com.apple.MobileAddressBook" }, { name: "android", platform: "android", app: "com.google.android.contacts", device: "Pixel_9" }],
+```
+
+A project with a `platform` (`ios`, `android`, `macos`, `linux`) runs its app natively through
+[agent-device](https://github.com/callstack/agent-device) (pinned, see `DEPENDENCIES.md`): `app` is a bundle id, package
+name or build path, `device` the simulator or emulator name (default: the booted one), `remote` the base url of an
+`agent-device proxy` on another host (its token in `AGENT_DEVICE_DAEMON_AUTH_TOKEN`). `product.yaml` environments may name
+the build per platform under `apps:` (`apps: { ios: com.example.staging }`), which wins over the project's `app`. An `app` that
+is a browser (`com.apple.mobilesafari`, `com.android.chrome`) makes the project a mobile web tier: the browser opens on the
+environment's url, `navigate` takes a path of the site, and the executor is told the page's rows come from the browser's
+accessibility tree ([Mobile web](#mobile-web)). Chrome this way is the tree-only route, unlike an `android` project (the full page
+model over the DevTools protocol), and it opens the url as given: an environment on this machine needs an address the device
+reaches (an emulator reaches it at `10.0.2.2`); only the `android` project reverses a loopback port. The same
+test files run: the `agent` fixture opens the app before the test, reads the accessibility tree as the numbered element
+table (refs are re-read before every action, agent-device's expire with each snapshot) beside a screenshot of the screen, taps
+only at a point inside the bounds of a node that agent-device does not report covered, records the same ranked candidates
+(accessibility identifier as the test id, role plus label, label, placeholder, text, a tree path) and fingerprints, so replay
+and heals work unchanged and a recording keeps a layer per project as for mobile web. `click` taps, `fill` types, `press
+"Enter"` confirms the keyboard, `press "Escape"` dismisses it, `press "Back"` goes back, `navigate` reopens the app or opens a
+deep link (a web url only on the product's hosts, by the environment's url, and those `.omniqa/approved-hosts.yaml` says `tests: true` for), `scroll` swipes once (`bottom` and `top` too); `upload` is refused and the executor is told so. On a failure a `screenshot.png` lands in the
+test's `test-results` directory. `omniqa doctor` runs agent-device's doctor per device project and checks the device is
+booted and the app installed; `omniqa_open` takes a device project. iOS needs a Mac with Xcode and its iOS platform
+installed (`xcodebuild -downloadPlatform iOS`); Android needs the SDK with `adb` and an emulator or device; an Android
+emulator on a Linux host needs KVM and is reached through `remote`. A device test launches no browser: fixtures are built
+when a test destructures them. Where each platform's apps run (this machine, a host running
+`agent-device proxy` such as a Linux VPS with KVM for Android emulators or a Mac mini for iOS, or a device cloud) is the
+`devices` block of `omniqa.config.ts`: see [docs/devices.md](devices.md).
+
+## Changelog maintenance (`omniqa sync`, `omniqa serve`)
+
+The product's changes keep the knowledge base and the suites current. A change reaches OmniQA four ways:
+
+- **a deploy**: the product's deploy pipeline starts the deploy job `omniqa init` wrote with one `curl` and no payload, the same from
+  GitHub Actions (a `run: |` step with the token in its `env:`), GitLab CI (a `- |` line of the deploy job's `script:`; block scalars
+  both, since a plain YAML scalar may hold neither the `curl`'s `: ` nor its quotes), a server script or a shell; the QA repository's
+  host picks its form. A QA repository on GitHub (`repository_dispatch` `omniqa-deploy`):
+  `curl -sS -X POST -H "Authorization: Bearer $OMNIQA_TRIGGER_TOKEN" https://api.github.com/repos/<owner>/<qa>/dispatches -d '{"event_type":"omniqa-deploy"}'`
+  (`OMNIQA_TRIGGER_TOKEN`: a fine-grained token on the QA repository with Contents: read and write, kept in the secret store of what
+  deploys). A QA project on GitLab (a pipeline trigger):
+  `curl -sS -X POST -F "token=$OMNIQA_TRIGGER_TOKEN" -F ref=main https://gitlab.com/api/v4/projects/<owner>%2F<qa>/trigger/pipeline`
+  (`OMNIQA_TRIGGER_TOKEN`: a pipeline trigger token of the QA project, Settings → CI/CD → Pipeline trigger tokens; `ref` is the QA
+  repository's branch, the url its instance). The job runs `omniqa sync --suite --to "$OMNIQA_SHA" --env "$OMNIQA_ENV"`, both empty
+  without a payload: the head of `changelog.branch` on the first production-tier environment (else the product's default environment),
+  the whole suite there first, then the passes below. A payload names another commit or environment: GitHub
+  `-d '{"event_type":"omniqa-deploy","client_payload":{"sha":"<commit>","environment":"<name>"}}'`, GitLab
+  `-F "variables[OMNIQA_SHA]=<commit>" -F "variables[OMNIQA_ENV]=<name>"`. By hand: Run workflow in the Actions tab, both inputs
+  optional; on GitLab New pipeline (Build → Pipelines) with a variable `OMNIQA_ENV` (and `OMNIQA_SHA` for another commit): the deploy
+  job runs on a `trigger` or `pipeline` source and on a web run with one of the two variables, and the test and pages jobs skip those.
+  GitHub's `concurrency` keeps one pending run, and the next sync compares from the last synced commit anyway. The setup (the secrets
+  of the QA repository, the token and the `curl` on the product side, a first run) is printed by `omniqa init` and again by
+  `omniqa doctor`. An `omniqa deploy` job written by 0.3.0 runs only with `OMNIQA_SHA` (its rules were
+  `($CI_PIPELINE_SOURCE == "pipeline" || $CI_PIPELINE_SOURCE == "trigger") && $OMNIQA_SHA` and `$CI_PIPELINE_SOURCE == "web" && $OMNIQA_SHA`),
+  so the payload-free `curl` starts a pipeline with no job: replace its two rules with the ones init writes now,
+  `$CI_PIPELINE_SOURCE == "trigger" || $CI_PIPELINE_SOURCE == "pipeline"` and `$CI_PIPELINE_SOURCE == "web" && ($OMNIQA_ENV || $OMNIQA_SHA)`;
+  the 0.3.0 GitHub workflow needs no change.
+- **webhooks**: `omniqa serve [--port 8787] [--host 0.0.0.0]` listens on `POST /webhooks/github` (`X-Hub-Signature-256`
+  over the raw body; events `push` to the configured branch, `release` `published`, `pull_request` `closed` with `merged: true`),
+  `POST /webhooks/gitlab` (`X-Gitlab-Token`; `Push Hook` on the branch, `Release Hook`, `Merge Request Hook` with action `merge`) and
+  `GET /healthz`. Both routes check the one secret named by `changelog.webhookSecretEnv`. A verified, accepted delivery becomes a `sync`
+  job in `.omniqa/jobs.sqlite`, queued once per body (the body is what the secret signed; a delivery sent again under another id is the
+  same change) and once per merge (the merged request and the push it makes on the branch name the same commit: the second
+  of the two, within a quarter of an hour, is that change again), answered `202 { message: "queued …" | "already queued …", created }`; other events, a change in another repository than
+  `changelog.repo` and a push to or a merge into another branch answer `202 { message: "ignored", reason }`,
+  a bad signature or token `401`, a non-JSON body `400`. A body may be as large as GitHub sends one (25 MB); one over
+  that is answered `413`, one that is not sent within 30 seconds `408`, and a delivery without a signature or with another
+  token `401` before any of its body is read (eight bodies are read at once at most; the ninth sender is answered `503`).
+  A worker runs the pipeline below for each job and persists the result, one
+  job at a time (two syncs in one folder would share its work tree, its report file and its index; `--workers` is still read, and
+  run as 1); a job the
+  pipeline cannot run (no token, no earlier commit known) fails and its change is kept under `pendingChanges` in `.omniqa/state.json`, which
+  `omniqa sync` without flags drains later.
+- **polling**: `omniqa sync --poll` asks `changelog.host` for the head of `changelog.branch` on `changelog.repo`, the merge requests merged
+  and the releases published since the last poll; the first poll records the head, the next ones compare `lastSeen..head` (the last
+  synced commit: the marker on the remote where a sync pushed one, else `state.json`; pass 6 says which answers). What a cron or a
+  CI schedule calls (`mode: "poll"`, `pollMinutes` are the schedule's hints).
+- **two commits**: `omniqa sync --from <sha> [--to <sha>] [--repo <name>]` compares them on a `repos:` path of `product.yaml` through git
+  on disk (no token needed; `--to` defaults to its HEAD), or on a `repos:` git url or `changelog.repo` through the host as a webhook's
+  change is (`--to` defaults to the head of `changelog.branch`; the url's clone under `.omniqa/repos/` answers instead when it has both
+  commits, and the knowledge pass clones or pulls it). `--to <sha>` alone (a deploy of that commit) starts from the last synced commit
+  of the repository (pass 6 says where it is kept), else the commit the knowledge was built from, else it asks for `--from`; `--suite` alone (what the deploy job runs
+  without a payload) takes the branch head as `--to`.
+
+```ts
+changelog: { host: "github", repo: "org/web", branch: "main" },   // PRODUCT_REPO_TOKEN reads a private product repository and SLACK_WEBHOOK_URL turns the notifications on; tokenEnv: and notify: { webhookEnv } rename them
+// or host: "gitlab", repo: "group/web"; mode: "webhook", webhookSecretEnv: "GITHUB_WEBHOOK_SECRET" for omniqa serve; mode: "poll", pollMinutes: 15 for a schedule
+gitHosts: { github: { tokenEnv: "GITHUB_TOKEN" } },   // this repository's pull requests; the product repository too while PRODUCT_REPO_TOKEN is not set
+// notify: { webhookEnv: "TEAM_WEBHOOK" },             // renames SLACK_WEBHOOK_URL; Mattermost, Rocket.Chat and Google Chat take the same { text } body
+```
+
+Two names work by convention, so there is nothing to uncomment. `PRODUCT_REPO_TOKEN` is the default of `changelog.tokenEnv`:
+wherever the product repository is read (the compare, the branch head, the merged requests and the releases through the host's API;
+the clone and pull of its git url), that variable is used when it is set, else the host's token (`gitHosts.<host>.tokenEnv`, else
+`<HOST>_TOKEN`; `GITHUB_TOKEN` on Actions). A public product repository needs nothing; a private one needs the one variable, in CI's
+secret store and in `.env` for a sync by hand. `tokenEnv` only renames it, and a name set by an earlier version keeps working.
+`SLACK_WEBHOOK_URL` is the default of `notify.webhookEnv`, and `notify` is always on: a set variable sends the one message of pass 7
+below after every sync, an unset one is one line in the log when a test failed or cases were proposed (`notify: SLACK_WEBHOOK_URL is
+not set; nothing sent`), nothing otherwise; `notify: { webhookEnv }` only renames it. Both names are redacted like the names the config gives.
+
+The clone of a private product repository takes that token (`PRODUCT_REPO_TOKEN`, else the host's) through git's environment
+(`GIT_CONFIG_*`, an `http.<host url>/.extraheader`, git 2.31 or later), never on a command line or on disk; a global `extraheader`
+for the same host would send two Authorization headers. Public product repositories need no token.
+
+The pipeline, one line per pass on stdout and the same lines under `## Log` in the report, `.omniqa/runs/<ts>-sync.md`, whose
+head is the summary of pass 6:
+
+1. **change set**: the files with their statuses and hunks and the commits (`sync: push on org/web (abc1234..def5678): 2 commits, 3 files`).
+2. **impact** (`.omniqa/runs/<ts>-impact.md`): from the changed files through the repository map (every fact carries its `path:line`),
+   `xref.md`, the crawl and `tests/plan.md` to the knowledge sections, routes, pages, endpoints, cases and scheme statements the change
+   touches, with a confidence per link as in `xref.md`: `exact` (the fact's line is inside a changed hunk, or the fact covers the whole
+   file), `pattern` (the file changed elsewhere), `guess` (no fact cites the file: the component or handler it is named after, a listed
+   component directory, a crawled route path in its hunks); files nothing reaches are listed as unmapped. `--dry-run` stops here.
+3. **run**: the impacted written cases, the dev ones on the dev tier and the prod ones on a production-tier environment
+   (`--env` when it is one); with `--suite`, every written case of `--env`'s tier, on `--env` (the first
+   production-tier environment when none is given, else the product's default environment). One `omniqa test` run per
+   environment (replay; a miss heals behind the heal reviewer's three-way verdict, on a production-tier environment only where its
+   `explore` is on); each case ends as pass, healed, behaviour changed, unsure, failed or not run. The runs' model calls count in the
+   sync's total, outside the budget. A run that leaves no report (no browser, a runner crash) fails the sync. A run in which a
+   test failed leaves the failure page as `omniqa test` does ([the report of a failed run](#the-report-of-a-failed-run)): one line,
+   `report: report/index.html`, the page of that run, before any fixer. The deploy job keeps it among its artifacts when it ends
+   red; where a sync fails on a dev and on a production environment at once the page is the last one's.
+4. **knowledge**: the changed repository's map is rewritten (its overview kept, no model call); the impacted pages are crawled again as a
+   guest and as each account (twenty at most, the exact ones first) and their rows in `api/endpoints.md` replaced; `xref.md` is rebuilt;
+   the scheme statements the impact names are revised by the analyst behind the reviewer (three rounds; nothing when no statement cites
+   the change); the index and the knowledge commit follow, every rewritten file with the new stamp. The crawl runs on `--env`, where the
+   change is live, whatever that environment's `explore` says; without `--env` on the dev tier, else on the production tier.
+   An impacted page that answers a 4xx (one the deploy removed, a member's page asked for as a guest) is written as what
+   it answers, and the others are walked, however many share a parent. When the walk cannot be made as one of the actors
+   (the site gives no answer or a 5xx at the first page, as while a deploy rolls out; an account does not sign in),
+   nothing of the crawl is rewritten, since the rows and pages only that actor's walk gave would be
+   replaced by what the others saw; one line says who and why (`crawl staging: not made: free (could not sign in as free (…));
+   the pages and the endpoints of the last crawl stay, and the next sync crawls /account, /`) and the sync goes on. Those
+   pages are owed: noted in `state.changelog.owedCrawl` and, where the sync persists, beside the marker on the remote
+   (`owed.json`), and the next sync crawls them with its own (`crawl: 2 pages an earlier sync could not crawl: …`),
+   whatever its change touches. The exit is 0 all the same.
+5. **fix**: every case that ended failed, behaviour changed or unsure goes to the **fixer** (the `writer` role with `skills/fix-test.md`)
+   on the environment it failed on, whether the impact reached it or not: with the change set (commit titles, the hunks of the mapped
+   files) and the rewritten sections it decides `intended` (the affected steps are reworded to the new behaviour, the test re-run with
+   explore allowed so the recording follows, and the test reviewer judges it against the case and the change, three rounds at most;
+   the summary gives its reasoning under the test as **Why**: what the change did as the commits show it, a removed control called
+   removed and never renamed, and which control the step uses instead),
+   `regression` (the case stays red, reported with the evidence) or `unsure` (needs a human: `test.fixme` with the reasoning, status
+   `needs-human`). A test the fixer cannot read (an API test, an e2e test with somebody's own lines in it) is not its to
+   rewrite: this failure needs a human, no model is asked, and the case stays `written`, so the next check runs its
+   test again and says the same until it passes. A production-tier environment with `explore` off gets no fixer: the case stays failed with the reason. A case on a
+   route the change removed is not fixed and is proposed as `skipped`. A route counts as removed, or added, by this change when
+   its row of the map is gone, or new, in a file the change touches: the map a checkout has is as old as the last sync that
+   committed, and what else differs from it is an earlier change's, which that change's sync acted on. Then, whenever the impact
+   names a route or a page or the map gained a route or a handler that way, one planner call (the `writer` role with `skills/test-plan.md`) **proposes cases** for the
+   functionality the change added: it reads the commit titles and the hunks (the mapped files first, 24,000 characters), the routes
+   and pages the change touches, the routes and handlers the map gained and where the change is live. A case is an action and the
+   product's reaction, so a change of wording or looks proposes nothing, and nothing is proposed that an existing case covers, a
+   skipped one included. What the change broke is reported, never planned: the call is given every test that failed on the change
+   with how it ended, and a regression's behaviour (a link that now leads nowhere) is no case, a fixed test's case covers the new
+   behaviour, and a test left to a human has no case yet. Each answered case is checked on its own (it cites a route the change touches or added, or an added handler
+   in its title; its knowledge references exist; the plan stays valid) and a refused one is dropped with a `proposal dropped:` line
+   while the others stay. The first ten are appended to `tests/plan.md` as `planned` cases, of the environment's tier when the sync
+   runs on an environment that explores (a job can write them there), and the titles beyond ten are named in the report:
+   `plan: 2 cases proposed for the change: cart-9 <title>, cart-10 <title>; 1 model call`, or `plan: nothing to propose (the change
+   adds no functionality a case would cover); 1 model call`. Nothing is written before someone chooses.
+6. **persist and report**: when the sync changed something to review (a test, a recording, a tier's `_auth.ts` or
+   `tests/plan.md`), everything it changed (`.omniqa/knowledge`, `tests/`, `.omniqa/state.json`, `.omniqa/approved-hosts.yaml`, and
+   `README.md` while it holds the block) goes in one commit on the branch under test, or into a pull request when the
+   branch is protected, the run is scheduled or a case ran on a production-tier environment, with the summary as the
+   commit's message and the request's description. What the sync itself changed counts: a test an earlier sync left changed in a work tree that stays (a
+   developer's machine, `omniqa serve`), its pull request not merged yet, is no reason for another commit. A sync that
+   changed none of those commits nothing and opens nothing (`omniqa persist: nothing to commit`): the state file, the
+   date and the commit in the knowledge, the coverage and the README change with every sync and are no commit by
+   themselves. In a work tree that stays they go along with the next commit that has a reason.
+
+   **The summary** is what a person reads of a sync: the head of the report, a commit's message, a pull request's
+   description and, on GitHub Actions, the job's own page (the job summary), whether or not a request was opened.
+
+   ```
+   ## ❌ 1 regression on prod after web `def5678`
+
+   Take the address off the Try link · 1 commit, 1 file (`src/app/page.tsx`)
+
+   | ✅ Passed | 🩹 Healed | ❌ Regression |
+   |:-:|:-:|:-:|
+   | 40 | 1 | **1** |
+
+   ### ❌ Regression: the product is broken
+
+   Merging this pull request does not fix it. The fix belongs in **web**: the test is unchanged and passes again once the product does.
+
+   - `trial-1` **A guest opens the trial form and sends a request that is confirmed**
+     - **Step 1**, *click the Try link in the header*: click role link "Try" changed nothing on the page; when recorded it changed the page's address
+     - **Why:** Commit def5678 changes the link's href from "#start" to "", and nothing else leads to the form.
+   ```
+
+   The result heads it: what is broken or waits for someone, else what was rewritten, else that the tests passed. Then the
+   change and the counts (a count that is zero has no column), and each test under what happened to it, with the step in the
+   test's own words, what happened in it and the fixer's reason: a regression, a test that needs a human, one still
+   failing, a fixed one, a healed one, a skipped case. What passed and what did not run are folded away. `What the sync
+   changed` (in a request, `What merging does`) lists the healed and rewritten tests, the cases set to skipped or proposed
+   and the knowledge brought up to the commit. The last line counts the model calls and the steps a model planned on a
+   production environment, and links the CI job, where the log is and, after a run that ended red, the failure page. The
+   lines of the passes and the impact tables are in the report alone.
+
+   **One pull request takes every sync of a branch until it is merged.** It comes from `omniqa/sync/<branch>/top`
+   (`…/in.<folder>` for a project in a folder). While it is open:
+   - A sync starts from its files: `sync: starting from <url>, which holds what earlier syncs changed: 14 files taken
+     from omniqa/sync/main/top`. A test an earlier sync healed or fixed is then not healed or fixed again in a CI job's
+     checkout, which has the branch's tests alone. A file the branch under test changed too since, and one changed in
+     the work tree, stay as they are there; a test, a recording or the plan among them is named. A checkout that holds
+     the last commit alone (a CI job's) asks the remote for more until it reaches the commit the request's branch left
+     from.
+   - A sync adds one commit to it, with its summary as the message, whatever the rule of the branch under test:
+     `omniqa persist: added <sha> to <url> (from omniqa/sync/main/top into main)`. The description shows the latest
+     summary under the proposed tests: a choice that is open takes the new proposals with its ticks kept, one already
+     made stays as its outcome. The title becomes `sync: test updates for <branch>`.
+   - What a sync refreshed in the knowledge (a page crawled again, a statement of the scheme revised) or added to
+     `.omniqa/approved-hosts.yaml` is added to it too, though the sync changed no test. Neither opens a request by itself: with
+     none open, a CI job's checkout is gone with the job, and the knowledge is refreshed again when a later change
+     touches it, or by `omniqa knowledge build`.
+
+   Once the request is merged or closed, the next sync that needs one starts that branch over.
+
+   The last synced commit moves all the same. A persisting sync that finished pushes it to a marker on the remote: a ref
+   that is neither a branch nor a tag, `refs/omniqa/synced/<branch>/top` for a project at the root of its repository and
+   `refs/omniqa/synced/<branch>/in.<folder>` for one in a folder (`qa/web` is `in.qa.web`), one small commit holding
+   `synced.json`, the commit per product repository (a `--to` given as a tag or a branch is kept as the commit it names).
+   A sync that is not given `--from` reads it where the project
+   pushes, and for each repository the later of the marker and this checkout's `state.changelog` answers (a sync made
+   here without `--persist` moves the state file alone, for its own repository): a pull request nobody merged yet does
+   not make the next deploy compare the same commits again. A branch that was never synced has no marker: its first
+   sync starts from the marker of the remote's default branch (the branch it was cut from; the state file it inherited
+   is as old as the last sync that committed), and its own first marker takes over what that one holds. While a sync's pull request waits, the marker also holds the commit the branch's tests were last
+   synced at (`waiting.json`, beside `synced.json`). Where a sync could not start from the request's files (it was closed
+   without a merge, or a test was left as it is here), a test that fails then is judged by the changes since that commit,
+   and the sync says so (`fix: this checkout's tests were last synced at <sha> (an earlier sync's pull request is not
+   merged here): …`), so a change an earlier sync already followed is not called a regression. That note goes when a
+   sync commits on the branch, when a sync's commit is merged (the branch's `state.json` then names it), or when the
+   whole suite passes on the branch as it is committed. Where nothing waits, the fixer reads the sync's own commits,
+   however old the commit in the branch's `state.json` is. A sync its budget stopped leaves the marker where it was.
+   A poll that persists (`omniqa sync --poll`, in CI) and finds nothing to sync moves the marker to the head it found:
+   a job's checkout is thrown away, and with the state file alone every scheduled poll was the first one.
+   - A remote that answers and does not take such a ref (a rule against refs that are no branch and no tag): one line
+     (`last synced: the marker was not pushed (…): .omniqa/state.json holds the commit, as before`), and a sync that had
+     nothing to commit then commits what it changed, or opens the pull request, as every sync did before the marker: the
+     last synced commit travels in the state file.
+   - Nowhere to keep a marker (a checkout on no branch, a project without a remote), or a remote that was not reached:
+     one line (`last synced: the marker was not pushed (…); the next sync here starts from what .omniqa/state.json
+     says`) and nothing more.
+   - A marker that is there and cannot be read (the remote does not answer, or refuses): a sync that persists stops with
+     git's reason, since it would do an earlier sync's work again and then replace what it could not read. A sync that
+     does not persist starts from `state.json` and says so.
+   - A marker that names a commit the product repository does not have stops the sync, with the way out in the error:
+     `git push origin :<ref>` removes the marker, and the next sync starts from `state.json`.
+
+   `state.changelog` records `lastSeen` per repository (and in `seenAt` when each was noted) and each sync's counts (the `runCalls` of the test runs when
+   they made a model call; with `suite: true`, the `environment`); `omniqa status` shows the last sync (`suite on prod;` for a `--suite` run,
+   `N model calls of B, M model calls in the test runs`); the QA agent reads it (`read_sync`) and runs one on request (`run_sync`).
+   When the sync proposed cases, the pull request's description starts with them, above the summary, and the commit message keeps
+   the summary alone, which lists them ([Proposed tests](#proposed-tests)).
+7. **notify**, when `SLACK_WEBHOOK_URL` (`notify.webhookEnv`) is set: one `{ text }` post to the url in that variable once
+   the sync has ended, however it ended, in Slack's markup, which Mattermost and Google Chat read too:
+
+   ```
+   ❌ *1 regression on prod* after web `def5678`
+   • `auth-1`  @auth
+   ✅ 40 passed · 🔧 2 fixed · 💡 1 proposed · <…|Report> · <…|Pull request>
+   ```
+
+   The first line is the result, as the summary heads it. Then each test that needs someone, by its id and its tags, ten
+   at most, each kind under its word when there are several (`*Regression*`, `*Needs a human*`, `*Still failing*`); where
+   every failed test was rewritten, those tests. Never a step or a reason: they are a click away. Where nothing failed,
+   the tests a heal changed are the ones named (`🩹 *1 test healed on prod* after web …`, since their recordings wait in a
+   request for a look), else the proposal heads it (`💡 *2 tests proposed* after web …`), and a sync in which every
+   test passed is one line and the links (`✅ *41 tests passed on prod* after web …`). The last line counts the rest and links the CI job (`Report`: its log, its summary, its artifacts) and
+   the pull request; without a request, proposed tests end it with the command that writes them (`omniqa write --case
+   cart-9,cart-10`). A budget stop adds a line (`⚠️ Stopped early: …`). Nothing when persisting failed: the job fails instead.
+
+**Exit status.** `omniqa sync` exits 1 when a case ended as a regression, or still fails where no fixer could look (a
+production environment with `explore` off), with one last line that names them (`omniqa sync: failed: 1 regression
+(auth-1)`): the deploy job is red when the deploy broke something, whether or not a channel is set up. That comes after
+every pass, the commit or pull request included. A case that was healed, fixed or handed to a human as a `test.fixme` is a
+change to the tests and exits 0. A budget stop and a pass that could not run exit 1 as before.
+
+The message is redacted like the transcripts. Every sync that ran posts one, a clean pass included: a channel that hears only of
+failures cannot tell a deploy that passed from a job that never ran. A dry run and a poll that found no change post nothing. An
+unset variable is one line on stderr where a test failed or cases were proposed (`notify: SLACK_WEBHOOK_URL is not set; nothing
+sent`); a channel that is down is one line on stdout (`notify: not sent: …`) and never fails the sync.
+
+Every model call goes through a budget (`--budget N`, default 150): the sync stops cleanly with the finished passes kept and says so.
+The test runs are outside the budget: the deploy job's suite costs two to four model calls per agentic e2e test, zero on replay;
+`omniqa serve` jobs run their impacted cases before the knowledge update too.
+
+The listener runs in Docker too: `.omniqa/serve/compose.yaml`, which `omniqa init` writes, runs `omniqa serve` on the image
+each release publishes, the project's folder mounted, and publishes port 8787 where the project has a `changelog`
+([in Docker](#in-docker)):
+
+```bash
+docker compose -f .omniqa/serve/compose.yaml up -d
+```
+
+### Proposed tests
+
+A sync that proposed cases opens its pull request with the choice, above the summary:
+
+```
+## Proposed tests
+
+This change added functionality no test covers. Untick what you do not want, then tick the last box: the chosen tests are written into this pull request, the others are declined and not proposed again.
+
+- [x] `cart-9` A member applies a coupon at checkout and sees the discounted total (changes data on production)
+- [x] `cart-10` A member sees an error under the coupon field for a code that does not exist
+- [ ] **Write the selected tests**
+```
+
+`(changes data on <environment>)` marks a mutating case on a production-tier environment. Ticking the last box is the submit on
+GitHub: a person's edit of the description starts `.github/workflows/omniqa-write.yml` (the job's own rewrite of it, made with
+`GITHUB_TOKEN`, starts nothing), which runs for pull requests from an `omniqa/` branch of the repository only. GitLab starts no
+pipeline on an edited description, so the list has no last box there and the submit is the play button of the manual job `omniqa
+write selected` in the merge request's pipeline. Either job runs `omniqa write --selected` on the request's branch:
+
+1. it finds the open pull or merge request of the branch under test through the git host and reads the section;
+2. the unticked cases become `skipped` in `tests/plan.md` (a skipped case is kept across re-plans and never proposed again);
+3. the ticked cases that are still `planned` go to the writer exactly as `omniqa write --case <ids> --env <env>` sends them, on the
+   environment the section names (`--env` overrides it): the same budget, session, first run and reviewer;
+4. the tests, recordings, plan and coverage land in one commit on that branch, never in a second pull request, also after a case
+   was written on a production environment: the branch is a pull request already;
+5. the section is replaced by what became of each case: `written: tests/prod/e2e/cart.e2e.ts, passed on production`, `needs a human:
+   <reason>` (the test is there as `test.fixme`, or there is none where the writer ended without one), `not written: <reason>; it stays planned (omniqa write --case cart-9)`, or
+   `declined`.
+
+It exits 0 once the description says so and 1 when the request cannot be read or updated, the push fails, the budget stopped
+the writer or a chosen case failed (what was written is committed, and the section names the cases that were not). A section that is done, or a last box
+that is not ticked, writes nothing; `--dry-run` prints what would be written and declined; the selection flags (`--case`,
+`--suite`, `--priority`, `--tier`, `--type`) and `--no-persist` are refused. By hand it runs on a checked-out pull request branch
+with the host's token set. Merging without choosing leaves the proposals in `tests/plan.md` as planned cases and writes nothing.
+
+Where the choice cannot be made in place, the list is plain (a box nothing reads would be a false promise) and its sentence says
+what to do instead:
+
+- **no job yet** (a project set up before this job existed): `omniqa init --jobs` adds it, the workflow with the secrets the
+  deploy workflow passes or the manual job appended to `.omniqa/ci/gitlab-ci.yml`, and changes no other file; `omniqa doctor`
+  names the missing job. Until then `omniqa write --case <ids> --env <env>` writes the cases;
+- **an environment that does not explore** (a production environment with `explore: false`): no job can walk a flow there, so
+  the cases keep the planner's tiers and `omniqa write --case <ids>` writes them where the dev environment is reachable;
+- **a sync that commits on its branch** (no pull request): the cases are planned, a `proposed:` line of the log names the
+  command, and the channel's line ends with it.
+
+## MCP
+
+`omniqa mcp` serves the CLI's powers to an IDE agent over the Model Context Protocol (revision 2025-11-25: newline-delimited
+JSON-RPC 2.0 on stdin and stdout, logs on stderr, no network listener). `omniqa init` writes Claude Code's project config, `.mcp.json`:
+
+```json
+{ "mcpServers": { "omniqa": { "command": "omniqa", "args": ["mcp"] } } }
+```
+
+The editor starts the `omniqa` on its PATH, the one a terminal there runs. A project set up by an OmniQA from npm has
+`"command": "npx", "args": ["omniqa", "mcp"]` in that file: `omniqa init --force` writes the line above in its place, and
+so does an edit by hand. Cursor reads the same shape from `.cursor/mcp.json`; any client that launches a stdio server works. The tools, each the CLI command
+of the same name run from the project directory (`omniqa.config.ts`, `.omniqa/product.yaml`, `.env`):
+
+| Tool | Does |
+|---|---|
+| `omniqa_product` | name, environments with url, tier and flags (`read-only` when `mutations` is off), projects, roles, account names and field names (never values) |
+| `omniqa_search` | hits from the knowledge index (`query`, `limit`), rebuilt first as `omniqa test` does |
+| `omniqa_status` | `omniqa status` as text |
+| `omniqa_plan` | `tests/plan.md` with its counts and approval state |
+| `omniqa_plan_review` | the plan review page in the browser: returns its url; Apply writes the selection in the background while this server runs |
+| `omniqa_coverage` | `omniqa coverage` as text (`feature`, `tier`): the tree, the uncovered list, the counts; read-only |
+| `omniqa_write` | `omniqa write` (`suite`, `case`, `priority`, `tier`, `type`, `env`, `project`, `budget`, `dryRun`, `persist`): the writer's summary |
+| `omniqa_scheme` | `.omniqa/knowledge/scheme.md` with its state line (approved, draft or needs a human, and the knowledge commit) |
+| `omniqa_sync` | the last sync's report (`index` for an earlier one): read-only; `omniqa sync` itself runs from the shell or a schedule |
+| `omniqa_ask` | `omniqa ask` (`question`): the answer, the tools it used and the model calls; the transcript lands under `.omniqa/runs/` |
+| `omniqa_test` | `omniqa test` with the JSON reporter: passed / failed / skipped, each failure's first error line, the heal lines (`project`, `env`, `files`, `heal`, `allowExplore`; `files` takes test files and directories under the test directory, never a flag) |
+| `omniqa_generate` | `omniqa generate` from the crawl, a markdown spec file or a scenario (`fromCrawl`, `ticket`, `scenario`, `project`, `env`, `maxTests`, `force`, `allowExplore`): the written files and the dropped titles |
+| `omniqa_crawl` | `omniqa crawl` (`env`, `maxPages`): page counts and the changed-pages summary |
+| `omniqa_open`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence, `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
+
+The browser tools honour the environment's `explore` flag, `deny` list and `mutations` switch exactly as tests do: on an explore-off
+environment a step without a recording is refused, not planned; on a read-only one a mutating step is refused before it is performed.
+Long results are cut with a marker; a failure comes back as a tool error carrying the message's first line.
+
+Security notes: the server is meant for local use over stdio by the IDE that launched it. It has the same powers as the CLI in that
+directory: it reads `.env` and drives browsers, as the CLI would. It opens no port and never prints a secret. Requests are handled one
+at a time, and `omniqa_test`, `omniqa_generate`, `omniqa_crawl` and an `omniqa_ask` that runs tests run for minutes: raise the client's
+tool timeout (Claude Code: `MCP_TOOL_TIMEOUT`, in ms) if it gives up first.

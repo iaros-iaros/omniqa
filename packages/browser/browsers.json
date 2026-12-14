@@ -1,0 +1,12 @@
+{
+  "chrome": "156.0.8078.4",
+  "firefox": "159.0.1",
+  "sha256": {
+    "firefox": {
+      "mac-arm64": "0c214da4439c1eb4cea28a3c141ff112d511aa32c67f9d12e91116569c8d8dda",
+      "mac-x64": "0c214da4439c1eb4cea28a3c141ff112d511aa32c67f9d12e91116569c8d8dda",
+      "linux64": "469ce17120018e1c95411d254cf3c5f8db2dd1768a7acde5a2a089b00072ac65",
+      "linux-arm64": "847651efd44351972a281afa54845708faffb358692f551af391dd77736bbd6b"
+    }
+  }
+}

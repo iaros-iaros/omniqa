@@ -1,0 +1,178 @@
+// Ported from snapshot.js in jev-ultrafast, https://github.com/browser-use/jev-ultrafast
+//
+// MIT License
+//
+// Copyright (c) 2026 Browser Use
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+//
+// OmniQA changes: exported as a function for page.evaluate; one node cache per window (window.__omniqa)
+// so elements inside same-origin iframes resolve in their own frame; a recursive walk over open shadow
+// roots and same-origin iframes instead of querySelectorAll; rows carry tag, value, checked state and
+// option labels for the executor table; file inputs are listed with role "file" so the executor can upload;
+// the CDP freshness guards and markers are gone because Playwright checks actionability itself; a visible
+// iframe of another origin is reported as a hole, for the driver to fill with that frame's own snapshot.
+
+/**
+ * Numbered table of visible interactive elements plus the visible text of the page. Runs inside the page.
+ * `node` is a stable per-window id kept in `window.__omniqa.nodes`; `frame` lists the ids of the iframe
+ * hosts from the top document down to the element's document, each in its own parent window.
+ * @returns {{ url: string, title: string, text: string, canScrollDown: boolean, canScrollUp: boolean,
+ *   elements: Array<{ ref: string, node: number, frame: number[], tag: string, role: string, name: string,
+ *   value?: string, checked?: boolean, options?: string[] }>,
+ *   holes: Array<{ frame: number[], host: number, row: number, text: number }> } | null}
+ * `holes` are the visible iframes of another origin, which this script cannot read: the host as a row's `frame` and
+ * `node` name it, and where in `elements` and in `text` what the frame shows belongs (snapshot.ts takes it there).
+ */
+export function snapshot() {
+  if (!document.body) return null;
+  const MAX_ELEMENTS = 250, MAX_TEXT = 6000;
+  const cacheOf = (win) => (win.__omniqa ||= { ids: new WeakMap(), nodes: new Map(), next: 1 });
+  const identity = (e) => {
+    const cache = cacheOf(e.ownerDocument.defaultView);
+    if (!cache.ids.has(e)) cache.ids.set(e, cache.next++);
+    const id = cache.ids.get(e);
+    cache.nodes.set(id, e);
+    return id;
+  };
+  const prune = (win) => {
+    const cache = cacheOf(win);
+    for (const [id, e] of cache.nodes) if (!e.isConnected) cache.nodes.delete(id);
+  };
+  const safe = (e) => !['password', 'hidden'].includes(e.type);
+  const visible = (e) => !e.closest('[aria-hidden="true"],[inert]') && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const inViewport = (rect, win) => {
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+    return rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight;
+  };
+  const byId = (e, id) => {
+    const root = e.getRootNode();
+    return typeof root.getElementById === 'function' ? root.getElementById(id) : null;
+  };
+  const name = (e, seen = new Set()) => {
+    if (!e || seen.has(e)) return '';
+    seen.add(e);
+    const referenced = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map((id) => name(byId(e, id), seen)).filter(Boolean).join(' ');
+    return referenced || e.getAttribute('aria-label') ||
+      [...(e.labels || [])].map((l) => name(l, seen)).filter(Boolean).join(' ') ||
+      (['button', 'submit', 'reset'].includes(e.type) ? e.value : '') || e.getAttribute('alt') ||
+      (e.tagName === 'INPUT' ? '' : [...e.childNodes].map((n) => n.nodeType === 3 ? n.textContent :
+        n.nodeType === 1 && n.getAttribute('aria-hidden') !== 'true' ? name(n, seen) : '').join(' ').trim()) ||
+      e.getAttribute('title') || e.getAttribute('placeholder') || '';
+  };
+  const roles = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemradio',
+    'option', 'gridcell', 'combobox', 'textbox', 'searchbox', 'spinbutton'];
+  const selector = 'a[href],button,input,textarea,select,summary,[contenteditable="true"],' +
+    roles.map((role) => '[role="' + role + '"]').join(',');
+  const role = (e) => {
+    const explicit = e.getAttribute('role');
+    if (roles.includes(explicit)) return explicit;
+    if (e.tagName === 'BUTTON' || e.tagName === 'SUMMARY') return 'button';
+    if (e.tagName === 'A') return 'link';
+    if (e.tagName === 'SELECT') return 'combobox';
+    if (e.tagName === 'TEXTAREA' || e.isContentEditable) return 'textbox';
+    if (e.tagName === 'INPUT') {
+      if (['checkbox', 'radio', 'file'].includes(e.type)) return e.type;
+      if (['button', 'submit', 'reset', 'image'].includes(e.type)) return 'button';
+      if (e.type === 'search') return 'searchbox';
+      if (e.type === 'number') return 'spinbutton';
+      if (['text', 'email', 'url', 'tel'].includes(e.type)) return 'textbox';
+    }
+    return null;
+  };
+
+  const elements = [], words = [], holes = [];
+  let textLength = 0;
+  const consider = (e, frame) => {
+    if (elements.length >= MAX_ELEMENTS) return;
+    if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) return;
+    if (!inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView)) return;
+    const r = role(e);
+    if (!r || (r === 'gridcell' && e.querySelector('button,[role="button"]'))) return;
+    const row = { ref: '', node: identity(e), frame, tag: e.tagName.toLowerCase(), role: r, name: (name(e) || r).replace(/\s+/g, ' ').trim() };
+    if (e.tagName === 'A' && e.href) row.href = e.href;
+    const ariaChecked = e.getAttribute('aria-checked');
+    if (e.tagName === 'SELECT') {
+      row.options = [...e.options].filter((o) => !o.disabled && !o.closest('optgroup[disabled]')).map((o) => o.label);
+      row.value = [...e.selectedOptions].map((o) => o.label).join(', ');
+    } else if (e.type === 'checkbox' || e.type === 'radio') {
+      row.checked = e.checked;
+    } else if (ariaChecked !== null) {
+      row.checked = ariaChecked === 'true';
+    } else if (['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(r)) {
+      row.value = 'value' in e ? String(e.value) : e.innerText.trim();
+    }
+    elements.push(row);
+  };
+  const considerText = (node) => {
+    if (textLength >= MAX_TEXT) return;
+    const value = node.textContent.trim(), parent = node.parentElement;
+    if (!value || !parent || !visible(parent)) return;
+    const range = node.ownerDocument.createRange();
+    range.selectNodeContents(node);
+    const r = range.getBoundingClientRect(), win = node.ownerDocument.defaultView;
+    if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < win.innerHeight && r.right > 0 && r.left < win.innerWidth) {
+      words.push(value);
+      textLength += value.length;
+    }
+  };
+  const sameOriginDocument = (iframe) => {
+    try {
+      return iframe.contentDocument;
+    } catch {
+      return null;
+    }
+  };
+  const visit = (node, frame) => {
+    if (node.nodeType === 3) return considerText(node);
+    if (node.nodeType !== 1) return;
+    const e = node;
+    if (e.matches('script,style,noscript,template')) return;
+    if (e.matches(selector)) consider(e, frame);
+    if (e.tagName === 'IFRAME') {
+      const doc = sameOriginDocument(e);
+      const shown = visible(e) && inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView);
+      if (doc && doc.body && shown) {
+        prune(e.contentWindow);
+        for (const child of doc.body.childNodes) visit(child, [...frame, identity(e)]);
+      } else if (!doc && shown) {
+        // A document of another origin is not this script's to read: where its rows and its words belong is kept.
+        holes.push({ frame, host: identity(e), row: elements.length, word: words.length });
+      }
+      return;
+    }
+    if (e.shadowRoot) for (const child of e.shadowRoot.childNodes) visit(child, frame);
+    for (const child of e.childNodes) visit(child, frame);
+  };
+
+  prune(window);
+  for (const child of document.body.childNodes) visit(child, []);
+  elements.forEach((e, i) => { e.ref = 'e' + (i + 1); });
+  return {
+    url: location.href,
+    title: document.title,
+    text: words.join('\n').slice(0, MAX_TEXT),
+    canScrollDown: scrollY + innerHeight < document.documentElement.scrollHeight - 2,
+    canScrollUp: scrollY > 0,
+    elements,
+    // `text` is how many characters of the text come before the frame.
+    holes: holes.map((h) => ({ frame: h.frame, host: h.host, row: h.row, text: Math.min(MAX_TEXT, words.slice(0, h.word).join('\n').length) })),
+  };
+}

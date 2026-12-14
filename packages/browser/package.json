@@ -1,0 +1,24 @@
+{
+  "name": "@omniqa/browser",
+  "version": "0.31.0",
+  "private": true,
+  "description": "OmniQA's browser driver: Chrome for Testing over the DevTools protocol and Firefox over WebDriver BiDi, their installers, and Playwright's vendored in-page helpers",
+  "license": "Apache-2.0",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "type": "module",
+  "files": [
+    "dist",
+    "browsers.json"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "devDependencies": {
+    "devtools-protocol": "0.0.1704951"
+  }
+}

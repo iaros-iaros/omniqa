@@ -1,0 +1,258 @@
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { join, relative } from "node:path";
+import { createAgent, createMemory, createModels, describeAction, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PRODUCT_FILE, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
+import { createBrowserSession, hostPatterns, linkedPatterns } from "@omniqa/web";
+import { browserOf, connectDevice, createDeviceEngine, type DeviceClient } from "@omniqa/device";
+import { authFile, parseSignUp, signUpWith, sitePath, tearDown } from "../auth.ts";
+import { hasKnowledge, indexProject } from "../commands/reindex.ts";
+import { dotenv } from "../commands/test.ts";
+import { browserFor, resolveDevice, webContextOptions, type DeviceDescriptor } from "../devices.ts";
+
+export interface SessionOptions {
+  cwd: string;
+  env?: string;
+  project?: string;
+  account?: string;
+  /** With `account`: log in with this wrong password instead and expect the failure; the banner carries the error the page showed. */
+  wrongPassword?: string;
+  /** Sign a throwaway account up first (the sign-up spec of tests/<tier>/api/_auth.ts) and continue as it; where mutations are on only. */
+  signUp?: boolean;
+  /** The page the browser opens first, a path on the environment (the writer's test opens it with its one goto); default /. */
+  path?: string;
+  /** The test title: the recording's top-level key and the saved spec's title. */
+  title?: string;
+  /** An explore-off environment to allow first runs on for this session; logged. */
+  allowExplore?: string;
+  /** The agent-device client of a device project; default: the real one. */
+  deviceClient?: DeviceClient;
+  /** The model layer the session's executor and verifier use (the writer passes its budgeted one); default: the config's. */
+  models?: Models;
+  /** Model-planned actions per do() at most (the writer's sessions use a small one); default: the agent's 25. */
+  stepBudget?: number;
+  log: (line: string) => void;
+}
+
+export interface Session {
+  /** What was opened: environment, url, project, account, title, the flags, then the page. */
+  banner: string;
+  do(intent: string): Promise<string>;
+  assert(claim: string): Promise<string>;
+  snapshot(): Promise<string>;
+  /** The recording entries of the successful do and assert calls so far, renumbered from 0 as a test would key them. */
+  recording(): Record<string, Entry>;
+  /** Closes the browser or the app; resolves to the spec, the recording entries and the teardown lines. */
+  close(): Promise<string>;
+}
+
+export const DEFAULT_TITLE = "authored with omniqa mcp";
+
+/** What a session drives: a browser page on the environment's url, or a native app through agent-device. */
+interface Target {
+  engine: Engine;
+  /** The banner's parenthesis: the base url, or `ios com.apple.MobileAddressBook`. */
+  opened: string;
+  /** `on desktop as a guest`, `on ios`. */
+  where: string;
+  platform?: DevicePlatform;
+  unsupported?: Partial<Record<Verb, string>>;
+  /** A device project on a browser app: the browser's name for the executor's note. */
+  browser?: string;
+  /** Close; resolves to the extra result lines (the throwaway account's teardown). */
+  close(): Promise<string[]>;
+}
+
+async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Product, envName: string, environment: Environment, project: string, baseUrl: string): Promise<Target> {
+  const devices = Object.fromEntries(config.projects.map((p) => [p.name, p.android !== undefined ? webContextOptions({ android: p.android }) : p.platform !== undefined || (p.device === undefined && p.viewport === undefined) ? undefined : webContextOptions({ ...(p.device === undefined ? {} : { descriptor: resolveDevice(p.device, p.name) }), viewport: p.viewport })]));
+  const android = config.projects.find((p) => p.name === project)?.android;
+  const descriptor = android === undefined ? (devices[project] as DeviceDescriptor | undefined) : undefined;
+  const { browser, url: pageUrl } = await browserFor({ android, descriptor, url: baseUrl });
+  try {
+    const page = await createBrowserSession(browser, { testIdAttribute: config.testIdAttribute, rootDir: join(o.cwd, config.testDir), accounts: product.accounts, loginPath: product.crawl.loginPath, ...(product.crawl.signedIn === undefined ? {} : { signedIn: product.crawl.signedIn }), devices, seed: environment, linkedHosts: switchedOn(await readHosts(o.cwd)) }).open({ baseUrl: pageUrl ?? baseUrl, project });
+    await page.goto(o.path ?? "/");
+    let where = `on ${project} as a guest`;
+    if (o.account !== undefined && o.wrongPassword !== undefined) {
+      const error = await page.logIn(o.account, { password: o.wrongPassword, expect: "failure" });
+      where = `on ${project} as ${o.account} with a wrong password (login failed as expected: ${error || "no error text found"})`;
+    } else if (o.account !== undefined) {
+      await page.logIn(o.account);
+      where = `on ${project} as ${o.account}`;
+    }
+    if (o.signUp === true) {
+      const helpers = authFile(join(o.cwd, config.testDir), environment.tier);
+      const spec = parseSignUp(await readFile(helpers, "utf8").catch(() => ""));
+      if (spec === undefined) throw new Error(`no sign-up spec in ${relative(o.cwd, helpers)}: call write_signup first`);
+      const { response } = await signUpWith(page.api, spec, {}, { name: envName, environment });
+      if (!response.ok()) throw new Error(`the sign-up ${spec.method} ${spec.path} answered HTTP ${response.status()}`);
+      await page.goto(o.path ?? "/");
+      where = `on ${project} as a throwaway account signed up through ${spec.method} ${spec.path}`;
+    }
+    return {
+      engine: page.engine,
+      opened: android === undefined ? baseUrl : `${baseUrl}, chrome on android`,
+      where,
+      async close() {
+        // The throwaway account the session signed up goes before the browser does.
+        const teardowns = (await tearDown(page.api)).map((t) => t.message);
+        for (const line of teardowns) o.log(line);
+        try {
+          await page.close();
+        } finally {
+          await browser.close();
+        }
+        return teardowns;
+      },
+    };
+  } catch (err) {
+    await browser.close();
+    throw err;
+  }
+}
+
+async function openDevice(o: SessionOptions, config: OmniqaConfig, projectConfig: Project & { platform: DevicePlatform }, environment: Environment, project: string, baseUrl: string): Promise<Target> {
+  if (o.account !== undefined) throw new Error(`logIn is not available on device project ${JSON.stringify(project)}: native apps have no login form`);
+  const app = environment.apps?.[projectConfig.platform] ?? projectConfig.app;
+  if (app === undefined) throw new Error(`project ${JSON.stringify(project)} has no app: set app in omniqa.config.ts or apps.${projectConfig.platform} in product.yaml`);
+  // A browser app shows the environment: it opens on the url and the session's path; a native app's environment url is its backend.
+  const url = browserOf(app) === undefined ? undefined : new URL(o.path ?? "/", baseUrl).href;
+  const device = createDeviceEngine({ client: o.deviceClient ?? connectDevice({ session: `omniqa-mcp-${project}`, runner: runnerFor(config, projectConfig.platform), cwd: o.cwd }), platform: projectConfig.platform, app, device: projectConfig.device, ...(url === undefined ? {} : { url }), hosts: [...hostPatterns(baseUrl), ...linkedPatterns(switchedOn(await readHosts(o.cwd)))] });
+  await device.open();
+  const capabilities = device.capabilities();
+  return {
+    engine: device,
+    opened: url === undefined ? `${projectConfig.platform} ${app}` : `${projectConfig.platform} ${app} on ${url}`,
+    where: `on ${project}`,
+    platform: capabilities.platform,
+    unsupported: capabilities.unsupported,
+    ...(capabilities.browser === undefined ? {} : { browser: capabilities.browser }),
+    async close() {
+      await device.close();
+      return [];
+    },
+  };
+}
+
+/** One browser or app session driven by the agent the `agent` fixture builds, recording into a scratch sidecar under test-results/mcp. */
+export async function openSession(o: SessionOptions): Promise<Session> {
+  const env = { ...dotenv(o.cwd), ...process.env };
+  const config = await loadConfig(o.cwd);
+  const names = config.projects.map((p) => p.name);
+  const project = o.project ?? (names[0] as string);
+  const projectConfig = config.projects.find((p) => p.name === project);
+  if (projectConfig === undefined) throw new Error(`project ${JSON.stringify(project)} is not configured (${names.join(", ")})`);
+  if (!existsSync(join(o.cwd, PRODUCT_FILE))) throw new Error(`no ${PRODUCT_FILE}; run omniqa init`);
+  const productText = readProduct(o.cwd);
+  const product = parseProduct(productText, env);
+  const { name, environment } = selectEnvironment(product, o.env);
+  if (o.account !== undefined && product.accounts[o.account] === undefined) throw new Error(`account ${JSON.stringify(o.account)} is not in product.yaml`);
+  if (o.path !== undefined && !sitePath(o.path)) throw new Error(`path must be a path on the environment starting with /, not ${JSON.stringify(o.path)}`);
+  if (o.allowExplore !== undefined) o.log(`exploration enabled on ${JSON.stringify(o.allowExplore)} for this session (allowExplore)`);
+  const explore = environment.explore || o.allowExplore === name;
+  const baseUrl = resolveEnvironmentUrl(environment, env.OMNIQA_BRANCH ? { branch: env.OMNIQA_BRANCH } : {});
+  const title = o.title ?? DEFAULT_TITLE;
+  const outDir = join(o.cwd, "test-results", "mcp");
+  await rm(outDir, { recursive: true, force: true });
+  await mkdir(outDir, { recursive: true });
+  const recordingFile = join(outDir, "recording.json");
+
+  const target = projectConfig.platform === undefined ? await openBrowser(o, config, product, name, environment, project, baseUrl) : await openDevice(o, config, { ...projectConfig, platform: projectConfig.platform }, environment, project, baseUrl);
+  let index: ReturnType<typeof openIndex> | undefined;
+  try {
+    if (hasKnowledge(o.cwd)) {
+      await indexProject(o.cwd);
+      index = openIndex(join(o.cwd, INDEX_FILE));
+    }
+    const store = await openRecording(recordingFile, { project, defaultProject: names[0] as string });
+    const lines: string[] = [];
+    const agent = createAgent({
+      engine: target.engine,
+      models: o.models ?? createModels(config.models, { env }),
+      store,
+      title,
+      project,
+      environment: name,
+      tier: environment.tier,
+      explore,
+      deny: environment.deny,
+      mutations: environment.mutations,
+      ...(o.stepBudget === undefined ? {} : { stepBudget: o.stepBudget }),
+      report: (message) => {
+        lines.push(message);
+        o.log(message);
+      },
+      search: index?.search,
+      memory: createMemory(join(o.cwd, KNOWLEDGE_DIR)),
+      product: productText,
+      instructions: await readInstructions(o.cwd),
+      platform: target.platform,
+      unsupported: target.unsupported,
+      browser: target.browser,
+      // The evidence the session records is carried into tests/__recordings__: no account value or secret goes along.
+      redact: redactor([...secretValues(config, env), ...productSecrets(product)]),
+      maxImageEdge: modelFor(config.models, "executor").maxImageEdge,
+    });
+    const steps: GeneratedStep[] = [{ kind: "goto", value: "/" }, ...(o.account === undefined ? [] : [{ kind: "login" as const, value: o.account }])];
+    const keys: string[] = [];
+    // The agent numbers every do and assert, failed ones included; the spec keeps only the successful ones, so close() renumbers their keys.
+    let calls = 0;
+    const where = async () => {
+      const s = await target.engine.snapshot();
+      return `Page: ${s.url} — ${s.title}`;
+    };
+
+    return {
+      banner: `opened ${name} (${target.opened}) ${target.where}; title ${JSON.stringify(title)}; explore ${explore ? "on" : "off"}${environment.mutations ? "" : "; read-only (mutations: false)"}${environment.deny.length === 0 ? "" : `; deny: ${environment.deny.join(", ")}`}\n${await where()}`,
+      async do(intent) {
+        const key = stepKey(calls++, intent);
+        lines.length = 0;
+        await agent.do(intent);
+        steps.push({ kind: "do", value: intent });
+        keys.push(key);
+        const entry = store.get(title, key);
+        const actions = entry !== undefined && "actions" in entry ? entry.actions.map((a, i) => `${i + 1}. ${describeAction(a)}`) : [];
+        return [...lines, ...actions, await where()].join("\n");
+      },
+      async assert(claim) {
+        const key = stepKey(calls++, claim);
+        lines.length = 0;
+        await agent.assert(claim);
+        steps.push({ kind: "assert", value: claim });
+        keys.push(key);
+        const entry = store.get(title, key);
+        return [...lines, `holds: ${entry !== undefined && "evidence" in entry ? JSON.stringify(entry.evidence) : "yes"}`].join("\n");
+      },
+      async snapshot() {
+        const s = await target.engine.snapshot();
+        return [`Page: ${s.url} — ${s.title}`, "Elements:", ...s.elements.map((e) => elementLine(e, s.url)), "Visible text:", s.text].join("\n");
+      },
+      recording() {
+        const entries: Record<string, Entry> = {};
+        steps.filter((s) => s.kind === "do" || s.kind === "assert").forEach((s, i) => {
+          const entry = store.get(title, keys[i] as string);
+          if (entry !== undefined) entries[stepKey(i, s.value)] = entry;
+        });
+        return entries;
+      },
+      async close() {
+        let extra: string[];
+        try {
+          extra = await target.close();
+        } finally {
+          index?.close();
+        }
+        const recorded = JSON.parse(await readFile(recordingFile, "utf8").catch(() => "{}")) as Recording;
+        const entries: Record<string, StoredEntry> = {};
+        steps.filter((s) => s.kind === "do" || s.kind === "assert").forEach((s, i) => {
+          const old = recorded[title]?.[keys[i] as string];
+          if (old !== undefined) entries[stepKey(i, s.value)] = old;
+        });
+        const spec = renderFile([{ file: "mcp", title, steps }], `${name} session`, new Date(), "omniqa mcp");
+        return [spec, `Recording, to save as tests/__recordings__/${environment.tier}/e2e/<file>.json for the spec saved as tests/${environment.tier}/e2e/<file>.e2e.ts (the folder of the tier it was walked on):`, JSON.stringify({ [title]: entries }, null, 2), ...extra].join("\n");
+      },
+    };
+  } catch (err) {
+    index?.close();
+    await target.close().catch(() => undefined);
+    throw err;
+  }
+}

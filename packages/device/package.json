@@ -1,0 +1,24 @@
+{
+  "name": "@omniqa/device",
+  "version": "0.31.0",
+  "private": true,
+  "description": "OmniQA device engine on agent-device: native iOS, Android, macOS and Linux apps",
+  "license": "Apache-2.0",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@omniqa/core": "workspace:^",
+    "agent-device": "0.21.28"
+  }
+}

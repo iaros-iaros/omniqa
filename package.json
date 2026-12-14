@@ -1,0 +1,26 @@
+{
+  "name": "omniqa-monorepo",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "lint": "oxlint",
+    "test": "bun scripts/test-tmpdir.mjs ./packages",
+    "check": "bun run build && bun run lint && bun run test",
+    "changeset": "changeset",
+    "version-packages": "changeset version && bun install --lockfile-only"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.0.3",
+    "@types/node": "^26.6.5",
+    "oxlint": "^1.88.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,21 @@
+# The loops over pixels of a visual test's resize, built to WebAssembly: scripts/build-image.sh writes image.wasm beside this
+# file, which is committed and which packages/web/src/image.ts loads. No crates, so the built file is this source and Rust's
+# core library alone.
+[package]
+name = "omniqa-image"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "image"
+crate-type = ["cdylib"]
+
+# Optimized as one unit, without unwinding and without symbols: a file of 6 KB, and the same bytes from the same source on
+# macOS and Linux, which CI compares.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

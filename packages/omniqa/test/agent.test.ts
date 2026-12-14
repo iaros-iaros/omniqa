@@ -1,0 +1,417 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { firefoxExecutablePath } from "@omniqa/browser";
+import { createServer, type Server } from "node:http";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readState } from "@omniqa/core";
+import { flat, gitIn, gitProject, linkOmniqa, pkgDir, runCli, runNotes, shopSite, withMarkers } from "./helpers.ts";
+
+const SHOP = `<!doctype html><title>Shop</title>
+<main>
+  <h1>Shop</h1>
+  <ul><li>Widget <button>Add to cart</button></li></ul>
+  <p id="cart">Cart: 0 items</p>
+  <a href="#checkout" id="go">Checkout</a>
+  <section id="checkout" hidden><h2>Checkout</h2></section>
+  <script>
+    let n = 0;
+    document.querySelector('button').onclick = () => { n++; document.getElementById('cart').textContent = 'Cart: ' + n + ' item' + (n === 1 ? '' : 's'); };
+    document.getElementById('go').onclick = (e) => { e.preventDefault(); document.getElementById('checkout').hidden = false; };
+  </script>
+</main>`;
+
+/** A model stand-in: picks the table row sharing the most words with the quoted label and reads its point off the screenshot's marker when the schema asks for one, quotes page text as evidence, judges re-plans by their outcome. Logs every call. */
+const FAKE_MODELS = `import { appendFileSync } from "node:fs";
+import { markerPoint } from ${JSON.stringify(join(pkgDir, "..", "core", "test", "png.ts"))};
+const LOG = new URL("../model-calls.log", import.meta.url);
+const pointed = (request, d) => {
+  if (!("x" in (request.schema.properties ?? {}))) return d;
+  const at = d.ref === "" || request.images?.[0] === undefined ? undefined : markerPoint(Buffer.from(request.images[0], "base64"), Number(d.ref.slice(1)));
+  return { ...d, x: at?.x ?? -1, y: at?.y ?? -1 };
+};
+const words = (s) => s.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+export const models = {
+  async complete(role, request) {
+    appendFileSync(LOG, role + "\\n");
+    const p = request.prompt;
+    if (role === "reviewer") {
+      return /^Re-plan outcome: done$/m.test(p)
+        ? { verdict: "test-rot", reasoning: "same flow, new label" }
+        : { verdict: "behavior-changed", reasoning: "the flow is gone" };
+    }
+    const lines = p.split("\\n");
+    if (lines[0].startsWith("Claim: ")) {
+      const want = words(lines[0].slice("Claim: ".length)).filter((w) => w.length > 2);
+      const scored = lines.slice(lines.indexOf("Visible text:") + 1).map((l) => ({ l, score: words(l).filter((w) => want.includes(w)).length }));
+      const evidence = scored.filter((x) => x.score > 0).sort((a, b) => b.score - a.score)[0]?.l ?? "";
+      return { holds: evidence !== "", evidence, reasoning: evidence ? "quoted" : "nothing on the page mentions it" };
+    }
+    const [, verb, label, value] = /^Step: (\\w+) "([^"]+)"(?: with "([^"]*)")?/.exec(p) ?? [];
+    const want = words(label ?? "");
+    const taken = p.slice(p.indexOf("Actions taken so far in this step:"), p.indexOf("\\nPage: "));
+    const acted = [...taken.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    if (acted.some((n) => words(n).some((w) => want.includes(w)))) return pointed(request, { verb: "done", ref: "", value: "", reason: "did it" });
+    const rows = [...p.matchAll(/^(e\\d+) \\| \\w+ \\| ([^|\\n]+)/gm)].map((m) => ({ ref: m[1], name: m[2].trim() }));
+    const best = rows.map((r) => ({ r, score: words(r.name).filter((w) => want.includes(w)).length })).filter((x) => x.score > 0).sort((a, b) => b.score - a.score)[0];
+    if (best === undefined) {
+      const menu = rows.find((r) => r.name === "Menu");
+      if (menu && !taken.includes('"Menu"')) return pointed(request, { verb: "click", ref: menu.ref, value: "", reason: "open the menu" });
+      return pointed(request, { verb: "blocked", ref: "", value: "", reason: "nothing on the page matches " + label });
+    }
+    return pointed(request, { verb, ref: best.r.ref, value: value ?? "", reason: "best match" });
+  },
+};
+`;
+
+/** A nav that renders a Checkout link on wide screens and a Menu button that reveals it on narrow ones. */
+const RESPONSIVE = `<!doctype html><title>Shop</title><meta name="viewport" content="width=device-width, initial-scale=1">
+<main>
+  <h1>Shop</h1>
+  <nav></nav>
+  <section id="checkout" hidden><h2>Checkout</h2></section>
+  <script>
+    const nav = document.querySelector("nav");
+    const link = '<a href="#checkout">LINK</a>';
+    const wire = () => { nav.querySelector("a").onclick = (e) => { e.preventDefault(); document.getElementById("checkout").hidden = false; }; };
+    if (matchMedia("(max-width: 500px)").matches) {
+      nav.innerHTML = "<button>Menu</button>";
+      nav.querySelector("button").onclick = () => { nav.insertAdjacentHTML("beforeend", link); wire(); };
+    } else { nav.innerHTML = link; wire(); }
+  </script>
+</main>`;
+const NAV_SPEC = `import { test, expect } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("buyer can reach the checkout", async ({ page, agent }) => {
+  await page.goto("/nav");
+  await agent.do('click "Checkout"');
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+});
+`;
+
+const SPEC = `import { test, expect } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("buyer can check out", async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "Add to cart"');
+  await agent.assert("the cart shows one item");
+  await agent.do('click "Checkout"');
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+});
+`;
+
+let server: Server;
+let html = SHOP;
+/** Pages served once each to the next requests of "/", before html: a page that differs on one load. */
+const once: string[] = [];
+let navHtml = RESPONSIVE;
+let dir: string;
+
+before(async () => {
+  server = createServer(withMarkers((req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end(req.url === "/nav" ? navHtml : (req.url === "/" ? once.shift() : undefined) ?? html);
+  }));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  dir = await mkdtemp(join(tmpdir(), "omniqa-e2e-"));
+  await linkOmniqa(dir);
+  const init = await runCli(["init", "--yes", "--name", "Shop", "--url", url, "--prod-url", url], dir);
+  assert.equal(init.code, 0, init.stderr);
+  // These tests replay on production: explore: false is the per-environment switch (both tiers explore by default).
+  // They are the cached mode's tests, so both environments replay, on every project (a device's replay is false where its line does not
+  // name it, the shipped default of agentic runs; --no-replay below).
+  const yaml = join(dir, ".omniqa", "product.yaml");
+  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/(tier: prod[^\n]*\n)/, "$1    explore: false\n").replace(/replay: \{ desktop: false \}/g, "replay: true"));
+  await writeFile(join(dir, "package.json"), '{ "name": "shop-tests", "private": true, "type": "module" }\n');
+  await writeFile(join(dir, "tests", "fake-models.ts"), FAKE_MODELS);
+  await writeFile(join(dir, "tests", "shop.e2e.ts"), SPEC);
+});
+after(() => server.close());
+
+const calls = async () => (await readFile(join(dir, "model-calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean);
+const recording = () => readFile(join(dir, "tests", "__recordings__", "shop.json"), "utf8");
+const run = (...args: string[]) => runCli(["test", "--reporter=list", ...args], dir);
+
+test("first run plans with the model and writes the recording", async () => {
+  const r = await run();
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual(await calls(), ["executor", "executor", "executor", "executor", "executor"]);
+  const rec = JSON.parse(await recording()) as Record<string, Record<string, { intent?: string; claim?: string; evidence?: string; actions?: { verb: string; targets: { kind: string }[] }[] }>>;
+  const steps = Object.values(rec["buyer can check out"]!);
+  assert.equal(steps.length, 3);
+  assert.equal(steps[0]!.actions?.[0]?.verb, "click");
+  assert.deepEqual(steps[0]!.actions?.[0]?.targets.map((t) => t.kind), ["role", "text", "css"]);
+  assert.equal(steps[1]!.evidence, "Cart: 1 item");
+  assert.equal(steps[2]!.actions?.[0]?.verb, "click");
+});
+
+test("second run replays with zero model calls", async () => {
+  const r = await run();
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal((await calls()).length, 5);
+});
+
+test("a renamed button triggers a reviewer-approved heal that updates the recording", async () => {
+  html = SHOP.replace("Add to cart", "Add to basket");
+  const r = await run();
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual((await calls()).slice(5), ["executor", "executor", "reviewer"]);
+  assert.match(await recording(), /Add to basket/);
+  assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 3 model calls \(test rot: same flow, new label\)\n/);
+  assert.match(r.stdout, /- click role button "Add to cart"/);
+  assert.match(r.stdout, /\+ click role button "Add to basket"/);
+});
+
+test("a removed flow goes red with the reviewer's verdict", async () => {
+  html = SHOP.replace("Add to cart", "Add to basket").replace('<a href="#checkout" id="go">Checkout</a>', "");
+  const r = await run();
+  assert.equal(r.code, 1);
+  assert.deepEqual((await calls()).slice(8), ["executor", "reviewer"]);
+  assert.match(r.stdout, /behavior changed at step 3 \("click \\"Checkout\\""\) on desktop: the flow is gone/);
+  // The run wrote its report: a page over the kinds, the e2e page with the test's steps and the one that failed, a frame for each action and assert, and their animation.
+  assert.match(r.stdout, /\n  Report {7}report\/index\.html\n$/, "the summary's last row names the entry");
+  const report = join(dir, "report");
+  assert.deepEqual((await readdir(report, { recursive: true })).toSorted(), [".gitignore", "e2e", "e2e.html", "e2e/01-buyer-can-check-out", "e2e/01-buyer-can-check-out/01.webp", "e2e/01-buyer-can-check-out/02.webp", "e2e/01-buyer-can-check-out/03.webp", "e2e/01-buyer-can-check-out/steps.webp", "index.html"]);
+  assert.match(await readFile(join(report, "index.html"), "utf8"), /<a class="panel kind" href="e2e\.html">[^]*buyer can check out/);
+  const page = await readFile(join(report, "e2e.html"), "utf8");
+  assert.match(page, /<span class="say">Click &quot;Add to cart&quot;<\/span><span class="cost">replayed · [\d.]+ s<\/span>[^]*?<button class="act" data-frame="0">Click &quot;Add to basket&quot;<\/button>/, "a step in the test's words, how it was done, and what was done in it");
+  assert.match(page, /<li class="failed">[^]*?<span class="say">Click &quot;Checkout&quot;<\/span><span class="cost">2 model calls · [\d.]+ s<\/span>[^]*?<p class="why">Behavior changed: the flow is gone<\/p>[^]*?<button class="act failed" data-frame="2">The page when it failed<\/button>/, "the step that failed, with its reason and the page as it was left");
+  assert.match(page, /<img alt="[^"]+" src="e2e\/01-buyer-can-check-out\/01\.webp" loading="lazy">/);
+  const animation = await readFile(join(report, "e2e", "01-buyer-can-check-out", "steps.webp"));
+  assert.deepEqual([animation.toString("latin1", 0, 4), animation.toString("latin1", 8, 16), animation.readUIntLE(24, 3) + 1], ["RIFF", "WEBPVP8X", 1280], "an animated WebP as wide as the window the test ran in");
+  assert.deepEqual(await readdir(join(dir, "test-results")).then((names) => names.filter((n) => n.startsWith(".film"))), [], "the films the report was drawn from are gone");
+});
+
+test("a miss on an explore-off environment fails as stale without a model call", async () => {
+  html = SHOP;
+  const r = await run("--env", "production");
+  assert.equal(r.code, 1);
+  assert.equal((await calls()).length, 10);
+  assert.match(r.stdout, /recording stale at step 1/);
+  assert.match(r.stdout, /--allow-explore production/);
+});
+
+test("omniqa test --persist commits a heal on the branch under test; without the flag nothing is committed", async () => {
+  const remote = await gitProject(dir);
+  const refs = () => gitIn(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads");
+  html = SHOP.replace("Add to cart", "Add to bag");
+  const plain = await run("--env", "staging");
+  assert.equal(plain.code, 0, plain.stdout + plain.stderr);
+  assert.match(await recording(), /Add to bag/);
+  assert.equal(await refs(), "main");
+  html = SHOP.replace("Add to cart", "Add to crate");
+  const persisted = await run("--env", "staging", "--persist");
+  assert.equal(persisted.code, 0, persisted.stdout + persisted.stderr);
+  assert.match(persisted.stdout + persisted.stderr, /omniqa persist: committed [0-9a-f]{7} on feature/);
+  assert.equal(await refs(), "feature\nmain");
+  const message = await gitIn(remote, "log", "-1", "--format=%B", "feature");
+  assert.match(message, /^test: heal 1 step\n\nomniqa test: 1 passed, 0 failed, 0 flaky, 0 skipped in [\d.]+ s\n\nomniqa: healed step 1 \("click \\"Add to cart\\""\) on desktop after 3 model calls \(test rot: same flow, new label\)\n/);
+  assert.match(message, /\n  - click role button "Add to bag"\n  \+ click role button "Add to crate"$/);
+  assert.equal(await gitIn(remote, "ls-tree", "--name-only", "-r", "feature", "--", "tests/__recordings__"), "tests/__recordings__/shop.json");
+  assert.ok((await gitIn(remote, "diff", "--name-only", "main", "feature")).split("\n").includes("tests/coverage.md"), "the refreshed coverage (the last results) goes with the heal");
+});
+
+test("omniqa test --persist commits nothing when the run healed and recorded nothing: the last results in the coverage are no change of the tests", async () => {
+  // What a failed run, or a run on another day, finds: a committed coverage that differs from the fresh one in its results and date only.
+  const coverage = join(dir, "tests", "coverage.md");
+  await writeFile(coverage, (await readFile(coverage, "utf8")).replace(/^- date: .*$/m, "- date: 2000-01-01"));
+  await gitIn(dir, "add", "tests/coverage.md");
+  await gitIn(dir, "commit", "-q", "-m", "chore: the coverage of an earlier run");
+  await gitIn(dir, "push", "-q", "origin", "feature");
+  const head = await gitIn(dir, "rev-parse", "HEAD");
+  const r = await run("--env", "staging", "--persist");
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(await readFile(coverage, "utf8"), /2000-01-01/, "the file on disk is refreshed as after every run");
+  assert.match(r.stdout + r.stderr, /omniqa persist: nothing to commit\n/);
+  assert.equal(await gitIn(dir, "rev-parse", "HEAD"), head, "no commit, so no push and no pull request");
+});
+
+const navRecording = async () => JSON.parse(await readFile(join(dir, "tests", "__recordings__", "nav.json"), "utf8")) as Record<string, Record<string, { actions?: unknown[]; projects?: Record<string, { targets: { name?: string }[] }[]> }>>;
+const navStep = async () => Object.values((await navRecording())["buyer can reach the checkout"]!)[0]!;
+
+test("a mobile project heals into its own layer and leaves the desktop actions alone", async () => {
+  navHtml = RESPONSIVE.replace("LINK", "Checkout");
+  await writeFile(join(dir, "tests", "nav.e2e.ts"), NAV_SPEC);
+  const config = await readFile(join(dir, "omniqa.config.ts"), "utf8");
+  await writeFile(join(dir, "omniqa.config.ts"), config.replace(/\/\/ \{ name: "mobile", device: "iPhone 17" \}[^\n]*/, '{ name: "mobile", device: "Pixel 7" },'));
+  const desktop = await run("--env", "staging", "--project", "desktop", "tests/nav.e2e.ts");
+  assert.equal(desktop.code, 0, desktop.stdout + desktop.stderr);
+  assert.match((await runNotes(dir)).join("\n"), /^omniqa: recorded step 1 \("click \\"Checkout\\""\) on desktop: 2 model calls$/m);
+  assert.match(desktop.stdout, /\n {9}recorded {2}step 1\n/, "a step that was recorded is a line under its test");
+  const recordedBefore = await navStep();
+  assert.equal(recordedBefore.actions?.length, 1);
+  assert.equal(recordedBefore.projects, undefined);
+  const mobile = await run("--env", "staging", "--project", "mobile", "tests/nav.e2e.ts");
+  assert.equal(mobile.code, 0, mobile.stdout + mobile.stderr);
+  assert.match(mobile.stdout, /\n {9}healed {2}step 1 on mobile after 4 model calls \(test rot: same flow, new label\)\n\s+replay missed action 1/);
+  assert.match(mobile.stdout, /\+ click role button "Menu"\n\s+\+ click role link "Checkout"/);
+  const recordedAfter = await navStep();
+  assert.deepEqual(recordedAfter.actions, recordedBefore.actions, "the desktop actions are untouched");
+  assert.deepEqual(recordedAfter.projects?.mobile?.map((a) => a.targets[0]?.name), ["Menu", "Checkout"]);
+});
+
+test("both projects then replay with zero model calls", async () => {
+  const n = (await calls()).length;
+  const r = await run("--env", "staging", "tests/nav.e2e.ts");
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /2 passed/);
+  assert.equal((await calls()).length, n);
+});
+
+test("a desktop heal leaves the mobile layer alone, and the mobile layer misses on its own", async () => {
+  navHtml = RESPONSIVE.replace("LINK", "Checkout now");
+  const layer = JSON.stringify((await navStep()).projects);
+  const desktop = await run("--env", "staging", "--project", "desktop", "tests/nav.e2e.ts");
+  assert.equal(desktop.code, 0, desktop.stdout + desktop.stderr);
+  assert.match(desktop.stdout, /\n {9}healed {2}step 1 on desktop after/);
+  const step = await navStep();
+  assert.match(JSON.stringify(step.actions), /Checkout now/);
+  assert.equal(JSON.stringify(step.projects), layer);
+  const n = (await calls()).length;
+  const mobile = await run("--env", "production", "--project", "mobile", "tests/nav.e2e.ts");
+  assert.equal(mobile.code, 1);
+  assert.match(flat(mobile.stdout), /recording stale at step 1 \("click \\"Checkout\\""\) on mobile: action 2 click role link "Checkout" did not match/);
+  assert.equal((await calls()).length, n);
+});
+
+test("--no-replay plans every step and verifies every assert through the models on every run, leaving a matching recording alone; --replay replays it with zero model calls", async () => {
+  html = SHOP.replace("Add to cart", "Add to crate");
+  const kept = await recording();
+  for (const round of [1, 2]) {
+    const n = (await calls()).length;
+    const r = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/shop.e2e.ts");
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.deepEqual((await calls()).slice(n), ["executor", "executor", "executor"], `round ${round}: the executor plans both steps, each done once its one recorded action is repeated, and the verifier checks the assert`);
+    const notes = (await runNotes(dir)).join("\n");
+    assert.match(notes, /^omniqa: planned step 1 \("click \\"Add to cart\\""\) on desktop: 1 model call$/m);
+    assert.match(notes, /^omniqa: verified step 2 \("the cart shows one item"\) on desktop: "Cart: 1 item" \(1 model call\)$/m);
+    assert.doesNotMatch(r.stdout, /planned|verified/, "a step planned or verified again is every run's routine: the report keeps it, the run's lines do not say it");
+  }
+  assert.equal(await recording(), kept, "the recording stays the reference");
+  const n = (await calls()).length;
+  const cached = await run("--env", "staging", "--replay", "--project", "desktop", "tests/shop.e2e.ts");
+  assert.equal(cached.code, 0, cached.stdout + cached.stderr);
+  assert.equal((await calls()).length, n, "switching back costs nothing");
+});
+
+test("--no-replay sends a step whose fresh plan differs from the recording to the reviewer: test rot rewrites it and --replay then replays it with zero model calls; a removed flow goes red", async () => {
+  html = SHOP.replace("Add to cart", "Add to sack");
+  const n = (await calls()).length;
+  const r = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/shop.e2e.ts");
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual((await calls()).slice(n), ["executor", "executor", "reviewer", "executor", "executor"], "the step that departs from its recording is asked until it says done, then reviewed; the matching one costs its one action");
+  assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 3 model calls \(test rot: same flow, new label\)\n\s+this run planned the step afresh and differs from the recording at action 1: click role button "Add to sack" instead of click role button "Add to crate"\n/);
+  assert.match(await recording(), /Add to sack/);
+  const m = (await calls()).length;
+  const cached = await run("--env", "staging", "--replay", "--project", "desktop", "tests/shop.e2e.ts");
+  assert.equal(cached.code, 0, cached.stdout + cached.stderr);
+  assert.equal((await calls()).length, m);
+  html = SHOP.replace("Add to cart", "Add to sack").replace('<a href="#checkout" id="go">Checkout</a>', "");
+  const gone = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/shop.e2e.ts");
+  assert.equal(gone.code, 1);
+  assert.match(gone.stdout, /behavior changed at step 3 \("click \\"Checkout\\""\) on desktop: the flow is gone/);
+});
+
+test("omniqa test prints a test's model calls on its line and the run's in the summary; --max-calls stops the run cleanly at the limit, names what did not run to the end and exits 1", async () => {
+  html = SHOP.replace("Add to cart", "Add to sack");
+  const full = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/shop.e2e.ts");
+  assert.equal(full.code, 0, full.stdout + full.stderr);
+  assert.match(full.stdout, /\n  shop\.e2e\.ts\n {4}✓ {2}buyer can check out +[\d.]+s {4}3 calls\n[^]*\n  Tests {8}1 passed\n  Time {9}[\d.]+ s\n  Model calls {2}3\n$/);
+  assert.equal(existsSync(join(dir, "report")), false, "a run in which every test passed writes no report and removes the one an earlier run left");
+  const n = (await calls()).length;
+  const cut = await run("--env", "staging", "--no-replay", "--project", "desktop", "--max-calls", "2", "tests/shop.e2e.ts");
+  assert.equal(cut.code, 1, cut.stdout + cut.stderr);
+  assert.equal((await calls()).length - n, 2, "no call past the limit");
+  assert.match(cut.stdout, /\n  Call limit {3}the model call limit of 2 was reached \(--max-calls\); not run to the end:\n {15}shop\.e2e\.ts › buyer can check out\n\n  Tests {8}0 passed · 1 skipped\n  Time {9}[\d.]+ s\n  Model calls {2}2\n/);
+  const last = (await readState(dir)).lastRuns?.at(-1);
+  assert.deepEqual([last?.callLimit, last?.exitCode], [{ max: 2, notRun: ["shop.e2e.ts › buyer can check out"] }, 1]);
+});
+
+test("a test that fails on one load and passes on its retry is listed as flaky, and both attempts' model calls count, the failed attempt's review included", async () => {
+  html = SHOP.replace("Add to cart", "Add to sack");
+  once.push(html.replace('<a href="#checkout" id="go">Checkout</a>', ""));
+  const n = (await calls()).length;
+  const r = await run("--env", "staging", "--no-replay", "--project", "desktop", "--retries=1", "tests/shop.e2e.ts");
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual((await calls()).slice(n), ["executor", "executor", "executor", "reviewer", "executor", "executor", "executor"]);
+  assert.match(r.stdout, /\n  Flaky {8}shop\.e2e\.ts › buyer can check out \(passed on a retry\)\n\n  Tests {8}0 passed · 1 flaky\n  Time {9}[\d.]+ s\n  Model calls {2}7\n/);
+  assert.deepEqual((await readState(dir)).lastRuns?.at(-1)?.flakyTests, ["shop.e2e.ts › buyer can check out"]);
+});
+
+const SAMPLE_SPEC = `import { test, expect } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("visitor can read about the shop", async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "About"');
+  await expect(page.getByText("About us")).toBeVisible();
+});
+`;
+
+test("the sample shop on a Firefox project (the gecko tier): the About link records on Firefox and replays keyless", { skip: existsSync(firefoxExecutablePath()) ? false : "the pinned Firefox is not installed: run bin/omniqa install firefox" }, async () => {
+  const shop = await shopSite();
+  const yaml = join(dir, ".omniqa", "product.yaml");
+  const saved = await readFile(yaml, "utf8");
+  const config = await readFile(join(dir, "omniqa.config.ts"), "utf8");
+  try {
+    await writeFile(yaml, saved.replaceAll(/url: http:\/\/127\.0\.0\.1:\d+/g, `url: ${shop.url}`));
+    await writeFile(join(dir, "omniqa.config.ts"), config.replace('{ name: "desktop" },', '{ name: "desktop" },\n    { name: "firefox", device: "Desktop Firefox" },'));
+    await writeFile(join(dir, "tests", "sample.e2e.ts"), SAMPLE_SPEC);
+    const n = (await calls()).length;
+    const first = await run("--env", "staging", "--no-replay", "--project", "firefox", "tests/sample.e2e.ts");
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    assert.match((await runNotes(dir)).join("\n"), /^omniqa: recorded step 1 \("click \\"About\\""\) on firefox: 2 model calls$/m);
+    const replay = await run("--env", "staging", "--replay", "--project", "firefox", "tests/sample.e2e.ts");
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.match(replay.stdout, /1 passed/);
+    assert.equal((await calls()).length - n, 2, "the replay made no model call");
+  } finally {
+    await writeFile(yaml, saved);
+    await writeFile(join(dir, "omniqa.config.ts"), config);
+    await rm(join(dir, "tests", "sample.e2e.ts"), { force: true });
+    await rm(join(dir, "tests", "__recordings__", "sample.json"), { force: true });
+    shop.close();
+  }
+});
+
+test("the sample shop on the mobile project (the emulation tier): desktop records the About link, the phone's Menu heals into the mobile layer, both replay keyless", async () => {
+  const shop = await shopSite();
+  const yaml = join(dir, ".omniqa", "product.yaml");
+  const saved = await readFile(yaml, "utf8");
+  try {
+    await writeFile(yaml, saved.replaceAll(/url: http:\/\/127\.0\.0\.1:\d+/g, `url: ${shop.url}`));
+    await writeFile(join(dir, "tests", "sample.e2e.ts"), SAMPLE_SPEC);
+    const n = (await calls()).length;
+    const desktop = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/sample.e2e.ts");
+    assert.equal(desktop.code, 0, desktop.stdout + desktop.stderr);
+    assert.match((await runNotes(dir)).join("\n"), /^omniqa: recorded step 1 \("click \\"About\\""\) on desktop: 2 model calls$/m);
+    const mobile = await run("--env", "staging", "--project", "mobile", "tests/sample.e2e.ts");
+    assert.equal(mobile.code, 0, mobile.stdout + mobile.stderr);
+    assert.match(mobile.stdout, /\n {9}healed {2}step 1 on mobile after 4 model calls \(test rot: same flow, new label\)\n\s+replay missed action 1/);
+    assert.match(mobile.stdout, /\+ click role button "Menu"\n\s+\+ click role link "About"/);
+    assert.equal((await calls()).length - n, 6);
+    const recorded = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "sample.json"), "utf8")) as Record<string, Record<string, { actions?: { targets: { name?: string }[] }[]; projects?: Record<string, { targets: { name?: string }[] }[]> }>>;
+    const step = Object.values(recorded["visitor can read about the shop"]!)[0]!;
+    assert.deepEqual([step.actions?.map((a) => a.targets[0]?.name), step.projects?.mobile?.map((a) => a.targets[0]?.name)], [["About"], ["Menu", "About"]]);
+    const replay = await run("--env", "staging", "--replay", "tests/sample.e2e.ts");
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.match(replay.stdout, /2 passed/);
+    assert.equal((await calls()).length - n, 6, "both projects replayed their layers without a model call");
+  } finally {
+    await writeFile(yaml, saved);
+    await rm(join(dir, "tests", "sample.e2e.ts"), { force: true });
+    await rm(join(dir, "tests", "__recordings__", "sample.json"), { force: true });
+    shop.close();
+  }
+});

@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist", "tsBuildInfoFile": "dist/.tsbuildinfo", "allowJs": true, "resolveJsonModule": true, "lib": ["es2023", "dom", "dom.iterable"] },
+  "include": ["src", "src/vendor/*.json"],
+  "references": [{ "path": "../core" }, { "path": "../browser" }]
+}

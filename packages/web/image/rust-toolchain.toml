@@ -1,0 +1,5 @@
+# The compiler image.wasm is built with. Another version may give other bytes: after changing it, build again and commit both.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+targets = ["wasm32-unknown-unknown"]

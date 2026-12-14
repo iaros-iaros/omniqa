@@ -1,0 +1,463 @@
+import { execFile, spawn } from "node:child_process";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { localChangeSet } from "@omniqa/core";
+import { createShop } from "../../../examples/shop/shop.js";
+import { isolatedEnv } from "../../core/test/git-fixture.ts";
+import { markerPoint } from "../../core/test/png.ts";
+import { snapshot } from "../../web/src/vendor/snapshot.js";
+
+export const pkgDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+export const cliPath = join(pkgDir, "dist", "cli.js");
+
+export interface Run { code: number; stdout: string; stderr: string }
+
+// The suite must never open the developer's browser: the page commands and tools honour OMNIQA_NO_OPEN, in this process and in every child.
+process.env.OMNIQA_NO_OPEN = "1";
+
+/** Git without the developer's own config, none of the CI provider's variables (the suite may itself run in CI, where omniqa test would persist on the CI's branch), and no browser opener. */
+export const cleanEnv: NodeJS.ProcessEnv = { ...isolatedEnv, OMNIQA_NO_OPEN: "1" };
+
+/** Run the built CLI as its own command starts it (Bun leaves the folder's .env files alone). Requires `bun run build` first. */
+export function runCli(args: string[], cwd = pkgDir, env: NodeJS.ProcessEnv = {}): Promise<Run> {
+  return new Promise((resolve) => {
+    execFile(process.execPath, ["--no-env-file", cliPath, ...args], { cwd, env: { ...cleanEnv, ...env }, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const code = err === null ? 0 : typeof err.code === "number" ? err.code : 1;
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+/** Run the built CLI with `input` piped to its stdin (an interview's answers, one per line). */
+export function runCliWith(args: string[], cwd: string, input: string[], env: NodeJS.ProcessEnv = {}): Promise<Run> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--no-env-file", cliPath, ...args], { cwd, env: { ...cleanEnv, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (c: Buffer) => (stdout += c.toString()));
+    child.stderr.on("data", (c: Buffer) => (stderr += c.toString()));
+    child.on("exit", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.stdin.end(input.map((l) => `${l}\n`).join(""));
+  });
+}
+
+/** Make `omniqa` resolvable from a scratch project, the way `npm install omniqa` would. */
+export async function linkOmniqa(dir: string): Promise<void> {
+  await mkdir(join(dir, "node_modules"), { recursive: true });
+  await symlink(pkgDir, join(dir, "node_modules", "omniqa"), "dir");
+}
+
+export function gitIn(cwd: string, ...args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("git", ["-C", cwd, ...args], { env: cleanEnv }, (err, stdout, stderr) => (err ? reject(new Error(stderr || err.message)) : resolve(stdout.trim())));
+  });
+}
+
+/** Turn a scratch project into a clone of a fresh bare remote: everything committed on main and pushed, `feature` checked out. Returns the remote path. */
+export async function gitProject(dir: string): Promise<string> {
+  const remote = join(await mkdtemp(join(tmpdir(), "omniqa-remote-")), "remote.git");
+  await gitIn(dir, "init", "-q", "--bare", "-b", "main", remote);
+  await gitIn(dir, "init", "-q", "-b", "main");
+  await gitIn(dir, "config", "user.name", "Tester");
+  await gitIn(dir, "config", "user.email", "tester@example.test");
+  await appendFile(join(dir, ".gitignore"), "node_modules/\nmodel-calls.log\n");
+  await gitIn(dir, "add", "-A");
+  await gitIn(dir, "commit", "-q", "-m", "chore: project");
+  await gitIn(dir, "remote", "add", "origin", remote);
+  await gitIn(dir, "push", "-q", "-u", "origin", "main");
+  await gitIn(dir, "checkout", "-q", "-b", "feature");
+  return remote;
+}
+
+/** A command's output with every run of whitespace as one space: what a test compares where lines are wrapped and columns padded. */
+export const flat = (text: string): string => text.replace(/\s+/g, " ");
+
+/**
+ * What the last `omniqa test` in `dir` noted about its tests, in the report's order: the agent's step lines (planned,
+ * recorded, healed, verified) and a teardown's notes. The run prints under a test only what changed its
+ * recording; the report keeps every line.
+ */
+export async function runNotes(dir: string, report = join("test-results", "omniqa-run.json")): Promise<string[]> {
+  const json = JSON.parse(await readFile(join(dir, report), "utf8")) as { suites: { specs: { tests: { results: { annotations?: { type: string; description?: string }[] }[] }[] }[] }[] };
+  return json.suites.flatMap((suite) => suite.specs.flatMap((spec) => spec.tests.flatMap((t) => t.results.flatMap((r) => (r.annotations ?? []).flatMap((a) => (a.type === "omniqa" && a.description !== undefined ? [a.description] : []))))));
+}
+
+export interface FakeModelServer {
+  /** The OpenAI-compatible base url, ending in /v1. */
+  url: string;
+  /** Roles answered so far, in order. */
+  calls: string[];
+  /** How many images each call carried, in the order of `calls`. */
+  images: number[];
+  /** The last image a role received, as PNG bytes. */
+  lastImage(role: string): Buffer | undefined;
+  /** What the writer answers next. */
+  writerAnswer: unknown;
+  /** Queue answers for a kernel role: `chat`, `planner` and `knowledge` (decisions; `planner` also answers the plan additions of a sync), `explain` (the chat role's explanation drafts), `review-answer`, `review-plan`, `review-knowledge` and `review-tests` (verdicts), `overview` (the map overview), `fix-test` (the fixer's decision), `find-accounts` (the accounts the plan stage's look through the documents finds); an answer may be a function of the prompt. Unscripted calls get a done / approve / unsure default. The `executor`, `verifier` and `reviewer` roles take a script too, ahead of their built-in behaviour; an executor decision without x and y gets the point of its element's marker in the screenshot (`withPoint`). */
+  script(role: string, answers: unknown[]): void;
+  /** The last prompt a role received. */
+  lastPrompt(role: string): string;
+  /** Answer every request with this HTTP status (402: the provider's credits ran out), or with none at all ("drop": the connection is cut once the request is read, as a provider that cannot be reached), until cleared with undefined; the role is still counted. */
+  fail(status: number | "drop" | undefined): void;
+  close(): Promise<void>;
+}
+
+const words = (s: string): string[] => s.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+
+/** The executor picks the element sharing the most words with the quoted label in `Step: <verb> "<label>" [with "<value>"]`; the verifier quotes page text; the reviewer judges by outcome. */
+const KERNEL_DEFAULTS: Record<string, unknown> = {
+  chat: { tool: "", args: "{}", done: true, output: "unscripted" },
+  explain: { explanation: "unscripted explanation" },
+  "review-answer": { verdict: "approve", feedback: "", evidence: "unscripted" },
+  planner: { tool: "", args: "{}", done: true, output: "unscripted" },
+  "review-plan": { verdict: "approve", feedback: "", evidence: "unscripted" },
+  knowledge: { tool: "", args: "{}", done: true, output: "unscripted" },
+  "review-knowledge": { verdict: "approve", feedback: "", evidence: "unscripted" },
+  overview: { overview: "unscripted overview", gotchas: [] },
+  // An unscripted writer is a model that fails, not one that answers: it names no tool twice, which ends its run and leaves the case failed and planned (a writer that says it is done without a test has answered that the case cannot be written, and the case needs a human).
+  "write-tests": { tool: "", args: "{}", done: false, output: "unscripted" },
+  "review-tests": { verdict: "approve", feedback: "", evidence: "unscripted" },
+  "fix-test": { decision: "unsure", reasoning: "unscripted", steps: [] },
+  // The plan stage's look for test accounts in the documents: unscripted, it finds none.
+  "find-accounts": { accounts: [] },
+  // A visual test's judge: unscripted, a changed page is routine; its prober and confirmer see what they are asked about.
+  visual: { thought_process: "unscripted", status: "PASS", reason: "unscripted", evidence: "unscripted", present_in_baseline: true, present_in_new: true, defect_region: 0, box: { ymin: 0, xmin: 0, ymax: 0, xmax: 0 }, other_changes: [] },
+  "visual-probe": { claimed_element_visible: true, what_is_there: "unscripted" },
+  "visual-notes": { notes: [] },
+};
+
+function decide(role: string, prompt: string, answers: { writerAnswer: unknown; scripts: Record<string, unknown[]> }): unknown {
+  if (role in KERNEL_DEFAULTS) {
+    // A scripted answer may be a function of the prompt: a step that names what an earlier step's result held (an id of the capture).
+    const next = answers.scripts[role]?.shift() ?? KERNEL_DEFAULTS[role];
+    return typeof next === "function" ? (next as (prompt: string) => unknown)(prompt) : next;
+  }
+  // Any other role (executor, verifier, reviewer) answers from its script first when one is queued.
+  const scripted = answers.scripts[role]?.shift();
+  if (scripted !== undefined) return scripted;
+  if (role === "writer") return answers.writerAnswer;
+  if (role === "reviewer") return /^Re-plan outcome: done$/m.test(prompt) ? { verdict: "test-rot", reasoning: "same flow, new label" } : { verdict: "behavior-changed", reasoning: "the flow is gone" };
+  const lines = prompt.split("\n");
+  if (role === "verifier") {
+    const want = words(lines[0]!.slice("Claim: ".length)).filter((w) => w.length > 2);
+    const scored = lines.slice(lines.indexOf("Visible text:") + 1).map((l) => ({ l, score: words(l).filter((w) => want.includes(w)).length }));
+    const evidence = scored.filter((x) => x.score > 0).toSorted((a, b) => b.score - a.score)[0]?.l ?? "";
+    return { holds: evidence !== "", evidence, reasoning: evidence ? "quoted" : "nothing on the page mentions it" };
+  }
+  if (/^Actions taken so far in this step:\n1\./m.test(prompt)) return { verb: "done", ref: "", value: "", reason: "did it" };
+  const [, verb, label, value] = /^Step: (\w+) "([^"]+)"(?: with "([^"]*)")?/.exec(prompt) ?? [];
+  const rows = [...prompt.matchAll(/^(e\d+) \| [\w-]+ \| ([^|\n]+)/gm)].map((m) => ({ ref: m[1]!, name: m[2]!.trim() }));
+  const want = words(label ?? "");
+  const best = rows.map((r) => ({ r, score: words(r.name).filter((w) => want.includes(w)).length })).filter((x) => x.score > 0).toSorted((a, b) => b.score - a.score)[0];
+  if (best === undefined) return { verb: "blocked", ref: "", value: "", reason: `nothing on the page matches ${label}` };
+  return { verb, ref: best.r.ref, value: value ?? "", reason: "best match" };
+}
+
+/**
+ * An executor decision as a model that reads the screenshot answers it, when the request's schema asks for a point: x and y it already
+ * has stay; an element's are the centre of its marker in the screenshot (see MARKERS); without an element or a marker, -1.
+ */
+/** A strict-mode model fills every field of a verdict: a scripted one that leaves needsHuman out means false. */
+function withNeedsHuman(answer: unknown, schema: { properties?: Record<string, unknown> } | undefined): unknown {
+  if (!("needsHuman" in (schema?.properties ?? {})) || typeof answer !== "object" || answer === null || "needsHuman" in answer) return answer;
+  return { ...answer, needsHuman: false };
+}
+
+function withPoint(decision: unknown, schema: { properties?: Record<string, unknown> } | undefined, image: Buffer | undefined): unknown {
+  if (!("x" in (schema?.properties ?? {}))) return decision;
+  const d = decision as Record<string, unknown>;
+  if (typeof d.x === "number" && typeof d.y === "number") return d;
+  const n = /^e(\d+)$/.exec(String(d.ref ?? ""))?.[1];
+  const at = n === undefined || image === undefined ? undefined : markerPoint(image, Number(n));
+  return { ...d, x: at?.x ?? -1, y: at?.y ?? -1 };
+}
+
+const ROLE_BY_SYSTEM: [RegExp, string][] = [[/^You write end-to-end tests/, "writer"], [/^You verify a claim/, "verifier"], [/^You review a self-healing/, "reviewer"], [/^You answer a question/, "ask"], [/^You operate a web page/, "executor"], [/^# QA agent/, "chat"], [/^# Review an answer/, "review-answer"], [/^# Test plan/, "planner"], [/^# Review a test plan/, "review-plan"], [/^# Knowledge creator/, "knowledge"], [/^# Review knowledge/, "review-knowledge"], [/^You write the overview/, "overview"], [/^# Write tests/, "write-tests"], [/^# Review tests/, "review-tests"], [/^# Fix a test/, "fix-test"], [/^You find the test accounts/, "find-accounts"], [/^You are a Senior QA Engineer/, "visual"], [/^You are a precise visual inspector/, "visual-probe"], [/^You annotate a visual comparison/, "visual-notes"]];
+
+type Part = { type: string; text?: string; image_url?: { url: string } };
+
+/** The token counts every fake answer reports, in OpenAI's wire shape, so a run's sums are its calls times these: 100 in, 90 of them read from the cache, 10 out. */
+export const FAKE_USAGE = { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 90 } };
+
+/** A message's text, whether it came as a string or as parts (a system prompt marked for a prompt cache, a user message with images). */
+const textOf = (content: string | Part[] | undefined): string => (typeof content === "string" ? content : (content ?? []).filter((p) => p.type === "text").map((p) => p.text ?? "").join("\n"));
+
+/** An OpenAI-compatible chat endpoint on localhost that plays every model role from the prompts alone, so a project configured against it runs without keys or network. */
+export async function fakeModelServer(): Promise<FakeModelServer> {
+  const state = { calls: [] as string[], images: [] as number[], lastImages: {} as Record<string, Buffer>, writerAnswer: { tests: [] } as unknown, scripts: {} as Record<string, unknown[]>, prompts: {} as Record<string, string>, failStatus: undefined as number | "drop" | undefined };
+  const server: Server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += chunk.toString()));
+    req.on("end", () => {
+      const { messages, response_format, model: asked } = JSON.parse(body) as { model?: string; messages: { role: string; content: string | Part[] }[]; response_format?: { json_schema?: { schema?: { properties?: Record<string, unknown> } } } };
+      const system = textOf(messages[0]?.content);
+      // A request with images sends the user message as parts: the images first, then the text.
+      const content = messages[1]?.content ?? "";
+      const parts: Part[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
+      const prompt = textOf(parts);
+      const images = parts.filter((p) => p.type === "image_url").map((p) => Buffer.from((p.image_url?.url ?? "").replace(/^data:image\/png;base64,/, ""), "base64"));
+      let role = ROLE_BY_SYSTEM.find(([re]) => re.test(system))?.[1] ?? "unknown";
+      // The chat role also drafts explanations (explain_run): told apart by the schema it is asked to fill.
+      if (role === "chat" && "explanation" in (response_format?.json_schema?.schema?.properties ?? {})) role = "explain";
+      state.calls.push(role);
+      state.images.push(images.length);
+      state.prompts[role] = prompt;
+      if (images[0] !== undefined) state.lastImages[role] = images[0];
+      if (state.failStatus === "drop") return void req.socket.destroy();
+      res.setHeader("content-type", "application/json");
+      if (state.failStatus !== undefined) {
+        res.statusCode = state.failStatus;
+        res.end(JSON.stringify({ error: { message: state.failStatus === 402 ? "insufficient credits" : "failed on purpose", code: state.failStatus } }));
+        return;
+      }
+      const answer = withNeedsHuman(decide(role, prompt, state), response_format?.json_schema?.schema);
+      res.end(JSON.stringify({ model: asked, choices: [{ message: { content: JSON.stringify(role === "executor" ? withPoint(answer, response_format?.json_schema?.schema, images[0]) : answer) } }], usage: FAKE_USAGE }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+  return {
+    url,
+    get calls() {
+      return state.calls;
+    },
+    get images() {
+      return state.images;
+    },
+    lastImage: (role) => state.lastImages[role],
+    set writerAnswer(v: unknown) {
+      state.writerAnswer = v;
+    },
+    get writerAnswer() {
+      return state.writerAnswer;
+    },
+    script: (role, answers) => {
+      state.scripts[role] = [...answers];
+    },
+    lastPrompt: (role) => state.prompts[role] ?? "",
+    fail: (status) => {
+      state.failStatus = status;
+    },
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** A project directory that `omniqa init` set up against `siteUrl`, with every model role served by `models`. It replays its recordings on every project (`replay: true`, the cached mode the suite counts model calls against); `--no-replay` runs it agentically. */
+export async function fakeProject(siteUrl: string, models: FakeModelServer, name = "Shop"): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-fake-"));
+  await linkOmniqa(dir);
+  const init = await runCli(["init", "--yes", "--name", name, "--url", siteUrl, "--provider", "openai-compatible", "--model", "fake", "--base-url", models.url, "--key-env", "OPENAI_API_KEY"], dir);
+  if (init.code !== 0) throw new Error(init.stderr);
+  const yaml = join(dir, ".omniqa", "product.yaml");
+  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/replay: \{ desktop: false \}/g, "replay: true"));
+  await writeFile(join(dir, "package.json"), '{ "name": "fake-tests", "private": true, "type": "module" }\n');
+  await writeFile(join(dir, ".env"), "OPENAI_API_KEY=fake\n");
+  return dir;
+}
+
+/**
+ * The files of project `dir` that runs wrote and that hold `text`: under .omniqa (transcripts and reports in runs/, state.json, the
+ * knowledge), under tests (specs, recordings, the plan) and at the top of test-results (Playwright's JSON reports, which carry the
+ * annotations, and the heal log). Playwright's own per-test artifacts below test-results (failure screenshots, videos, traces) are left out.
+ */
+export async function filesHolding(dir: string, text: string): Promise<string[]> {
+  const entries = [
+    ...(await readdir(join(dir, ".omniqa"), { recursive: true, withFileTypes: true })),
+    ...(await readdir(join(dir, "tests"), { recursive: true, withFileTypes: true })),
+    ...(await readdir(join(dir, "test-results"), { withFileTypes: true }).catch(() => [])),
+  ];
+  const holding: string[] = [];
+  for (const e of entries) {
+    const file = join(e.parentPath, e.name);
+    if (e.isFile() && (await readFile(file, "latin1")).includes(text)) holding.push(relative(dir, file));
+  }
+  return holding;
+}
+
+/**
+ * Appended to every HTML page a test server serves through `withMarkers`: after each change of the page, an 8 × 8 square in
+ * `markerColor(n)` (core/test/png.ts) at the centre of each element the engine's table lists as e<n>, on a layer that takes no
+ * clicks and that the table and the text never see. The fake executors read their point off the screenshot there, the way a model
+ * reads it off the page, so an element action passes the engine's hit test.
+ */
+const MARKERS = `<script>(() => {
+  const snapshot = ${snapshot.toString()};
+  const layer = document.createElement("canvas");
+  layer.style.cssText = "position:fixed;left:0;top:0;pointer-events:none;z-index:2147483647";
+  let queued = false;
+  const paint = () => {
+    queued = false;
+    const ratio = devicePixelRatio;
+    const width = Math.round(innerWidth * ratio);
+    const height = Math.round(innerHeight * ratio);
+    if (layer.width !== width) layer.width = width;
+    if (layer.height !== height) layer.height = height;
+    // Sized in pixels, not 100vh: on a phone's Chrome 100vh is the viewport with the toolbar hidden, taller than innerHeight, which stretched the markers down.
+    layer.style.width = innerWidth + "px";
+    layer.style.height = innerHeight + "px";
+    const g = layer.getContext("2d");
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.clearRect(0, 0, innerWidth, innerHeight);
+    for (const row of snapshot()?.elements ?? []) {
+      if (row.frame.length > 0) continue;
+      const box = window.__omniqa.nodes.get(row.node).getBoundingClientRect();
+      const n = Number(row.ref.slice(1));
+      g.fillStyle = "rgb(255," + ((n >> 8) & 255) + "," + (n & 255) + ")";
+      g.fillRect(Math.round(box.x + box.width / 2) - 4, Math.round(box.y + box.height / 2) - 4, 8, 8);
+    }
+  };
+  const later = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(paint);
+  };
+  new MutationObserver(later).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+  addEventListener("scroll", later, true);
+  addEventListener("resize", later);
+  document.documentElement.append(layer);
+  later();
+})();</script>`;
+
+/** `handle` with MARKERS appended to every HTML page it serves (a body that starts with `<!doctype html`). */
+export function withMarkers(handle: (req: IncomingMessage, res: ServerResponse) => void): (req: IncomingMessage, res: ServerResponse) => void {
+  return (req, res) => {
+    const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse;
+    res.end = ((chunk?: unknown, ...rest: unknown[]) => end(typeof chunk === "string" && /^<!doctype html/i.test(chunk) ? `${chunk}${MARKERS}` : chunk, ...rest)) as ServerResponse["end"];
+    handle(req, res);
+  };
+}
+
+/**
+ * The sample shop of examples/shop (its README lists every route) on a free localhost port: the quickstart tests the same code, its
+ * pages marked for the fake executor (`withMarkers`). `accounts` holds the signed-up accounts not deleted yet (id → email).
+ */
+export async function shopSite(): Promise<{ url: string; close(): void; accounts: Map<string, string>; /** What its contact form was sent, in order. */ messages: { email: string; phone?: string; message: string }[]; /** The members whose account the form of their account page deleted, by email. */ deleted: Set<string>; /** What the shop was asked, in order, each by its method and its path (`POST /account/delete`): a request that is not in it never arrived. */ requests: string[] }> {
+  const shop = createShop();
+  const requests: string[] = [];
+  const server = createServer(withMarkers((req, res) => {
+    requests.push(`${req.method} ${new URL(req.url ?? "/", "http://x").pathname}`);
+    shop.handle(req, res);
+  }));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close(), accounts: shop.accounts, messages: shop.messages, deleted: shop.deleted, requests };
+}
+
+export interface LiveRun {
+  /** Resolves when the process exits. */
+  done: Promise<Run>;
+  /** Resolves with the first stdout line matching `re`, as soon as it is printed. */
+  waitFor(re: RegExp): Promise<RegExpExecArray>;
+  /** Write a line to stdin. */
+  write(line: string): void;
+}
+
+/** Run the built CLI and watch its stdout line by line (a server's url, a question) while it runs. */
+export function runCliLive(args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): LiveRun {
+  const child = spawn(process.execPath, ["--no-env-file", cliPath, ...args], { cwd, env: { ...cleanEnv, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  const waiting: { re: RegExp; resolve: (m: RegExpExecArray) => void }[] = [];
+  const check = () => {
+    for (let i = waiting.length - 1; i >= 0; i--) {
+      const m = waiting[i]!.re.exec(stdout);
+      if (m !== null) waiting.splice(i, 1)[0]!.resolve(m);
+    }
+  };
+  child.stdout.on("data", (c: Buffer) => {
+    stdout += c.toString();
+    check();
+  });
+  child.stderr.on("data", (c: Buffer) => (stderr += c.toString()));
+  const done = new Promise<Run>((resolve) => child.on("exit", (code) => resolve({ code: code ?? 1, stdout, stderr })));
+  return {
+    done,
+    waitFor: (re) => new Promise((resolve) => {
+      waiting.push({ re, resolve });
+      check();
+    }),
+    write: (line) => child.stdin.write(`${line}\n`),
+  };
+}
+
+export interface FakeGitHub {
+  /** The host url: gitHosts.github.url; the API lives under /api/v3 as on a GitHub Enterprise host. */
+  url: string;
+  /** Every pull request opened through POST /repos/:o/:r/pulls, in order; number n is opened[n - 1], and a PATCH of it replaces its body, and its title where it sends one. */
+  opened: { title: string; head: string; base: string; body: string }[];
+  /** The numbers of the opened pull requests that were merged or closed since: the open ones of a head branch are the others. */
+  closed: Set<number>;
+  /** Merged pull requests the pulls listing answers; empty by default. */
+  merged: { number: number; title: string; merged_at: string; merge_commit_sha: string; base: string }[];
+  /** Every request path, in order. */
+  requests: string[];
+  close(): Promise<void>;
+}
+
+/** A GitHub-shaped API on localhost backed by a git clone: branches, compare (files and commits from git), closed pulls, releases, opening pulls, the open pull of a head branch and its description. The token is checked for presence only. */
+export async function fakeGitHub(clone: string): Promise<FakeGitHub> {
+  const opened: FakeGitHub["opened"] = [];
+  const closed: FakeGitHub["closed"] = new Set();
+  const merged: FakeGitHub["merged"] = [];
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    requests.push(`${req.method} ${url.pathname}${url.search}`);
+    const reply = (status: number, body: unknown) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    if (!/^Bearer .+/.test(req.headers.authorization ?? "")) return reply(401, { message: "Bad credentials" });
+    const m = /^\/api\/v3\/repos\/([^/]+)\/([^/]+)\/(.*)$/.exec(url.pathname);
+    if (m === null) return reply(404, { message: "Not Found" });
+    const rest = m[3] as string;
+    void (async () => {
+      try {
+        const branch = /^branches\/(.+)$/.exec(rest);
+        if (branch !== null && req.method === "GET") {
+          const sha = await gitIn(clone, "rev-parse", branch[1] as string);
+          return reply(200, { name: branch[1], commit: { sha, commit: { message: await gitIn(clone, "log", "-1", "--format=%B", sha) } } });
+        }
+        const compare = /^compare\/(.+?)\.\.\.(.+)$/.exec(rest);
+        if (compare !== null && req.method === "GET") {
+          const c = await localChangeSet(clone, m[2] as string, compare[1] as string, compare[2] as string);
+          return reply(200, {
+            html_url: `http://x/${m[1]}/${m[2]}/compare/${compare[1]}...${compare[2]}`,
+            commits: c.commits.map((x) => ({ sha: x.sha, commit: { message: x.title } })),
+            files: c.files.map((f) => ({ filename: f.path, status: f.status, ...(f.from === undefined ? {} : { previous_filename: f.from }), ...(f.patch === undefined ? {} : { patch: f.patch }) })),
+          });
+        }
+        if (rest.startsWith("releases") && req.method === "GET") return reply(200, []);
+        const head = url.searchParams.get("head");
+        const pullUrl = (n: number) => `http://x/${m[1]}/${m[2]}/pull/${n}`;
+        if (rest === "pulls" && req.method === "GET" && head !== null) return reply(200, opened.map((p, i) => ({ html_url: pullUrl(i + 1), number: i + 1, body: p.body, head: { ref: p.head } })).filter((p) => `${m[1]}:${p.head.ref}` === head && !closed.has(p.number)));
+        const one = /^pulls\/(\d+)$/.exec(rest);
+        if (one !== null && req.method === "PATCH") {
+          const pr = opened[Number(one[1]) - 1];
+          if (pr === undefined) return reply(404, { message: "Not Found" });
+          let body = "";
+          for await (const chunk of req) body += (chunk as Buffer).toString();
+          const sent = JSON.parse(body) as { body: string; title?: string };
+          pr.body = sent.body;
+          if (sent.title !== undefined) pr.title = sent.title;
+          return reply(200, { html_url: pullUrl(Number(one[1])), number: Number(one[1]) });
+        }
+        if (rest.startsWith("pulls") && req.method === "GET") return reply(200, merged.map((p) => ({ number: p.number, title: p.title, html_url: `http://x/${m[1]}/${m[2]}/pull/${p.number}`, merged_at: p.merged_at, merge_commit_sha: p.merge_commit_sha, base: { ref: p.base } })));
+        if (rest === "pulls" && req.method === "POST") {
+          let body = "";
+          for await (const chunk of req) body += (chunk as Buffer).toString();
+          const pr = JSON.parse(body) as { title: string; head: string; base: string; body: string };
+          opened.push(pr);
+          return reply(201, { html_url: `http://x/${m[1]}/${m[2]}/pull/${opened.length}`, number: opened.length });
+        }
+        reply(404, { message: `no route for ${req.method} ${url.pathname}` });
+      } catch (err) {
+        reply(422, { message: (err as Error).message });
+      }
+    })();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, opened, closed, merged, requests, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
