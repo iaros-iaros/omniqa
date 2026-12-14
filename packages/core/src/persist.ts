@@ -1,5 +1,5 @@
 import type { GitHost } from "./adapters.ts";
-import { changedPaths, commitAndPush, currentBranch, remoteBranch } from "./git.ts";
+import { changedPaths, commitAndPush, currentBranch, remoteBranch, type CommitOptions } from "./git.ts";
 
 /** Lowercase words joined by dashes, at most 60 characters: branch names, file names. */
 export function slugify(text: string): string {
@@ -33,6 +33,8 @@ export interface PersistOptions {
    * makes of the one it has (default: `prBody`), and `title` where one is given.
    */
   collect?: { branch: string; title?: string; body?: (earlier: string) => string };
+  /** The files among `paths` the run wrote from the others, written again where the commit is made again on a branch that moved (`commitAndPush`). */
+  rewrite?: CommitOptions["rewrite"];
   env?: NodeJS.ProcessEnv;
   now?: () => Date;
   log?: (line: string) => void;
@@ -51,6 +53,7 @@ export async function persist(o: PersistOptions): Promise<PersistResult> {
   const branch = o.branch ?? (await currentBranch(o.repoDir, env));
   if (branch === undefined) throw new Error("cannot tell the branch under test: HEAD is detached and no CI variable names a branch; check one out (git switch <branch>) and run again");
   const message = `${o.title}\n\n${o.body}`;
+  const rewrite = o.rewrite === undefined ? {} : { rewrite: o.rewrite };
   // The request that collects this branch's runs: where it is open, this run adds to it. A branch it left behind (merged,
   // closed) is where the next one starts over.
   const collect = o.collect;
@@ -64,7 +67,7 @@ export async function persist(o: PersistOptions): Promise<PersistResult> {
     return undefined;
   });
   if (collect !== undefined && o.host !== undefined && left !== undefined && open !== undefined) {
-    const sha = await commitAndPush({ repoDir: o.repoDir, branch: collect.branch, paths: o.paths, message, env, onto: left }).catch((e: Error) => {
+    const sha = await commitAndPush({ repoDir: o.repoDir, branch: collect.branch, paths: o.paths, message, env, onto: left, ...rewrite }).catch((e: Error) => {
       if (e.message === "nothing to commit") return undefined;
       throw e;
     });
@@ -76,7 +79,7 @@ export async function persist(o: PersistOptions): Promise<PersistResult> {
     return { kind: "pull-request", branch: collect.branch, base: branch, sha, url: open.url, added: true };
   }
   if (!requested) {
-    const sha = await commitAndPush({ repoDir: o.repoDir, branch, paths: o.paths, message, env });
+    const sha = await commitAndPush({ repoDir: o.repoDir, branch, paths: o.paths, message, env, ...rewrite });
     log(`committed ${sha.slice(0, 7)} on ${branch}`);
     return { kind: "commit", branch, sha };
   }
@@ -84,7 +87,7 @@ export async function persist(o: PersistOptions): Promise<PersistResult> {
   // Two runs in one minute (two syncs, two CI jobs) would otherwise push the same branch, the second rejected as non-fast-forward.
   const at = stamp((o.now ?? (() => new Date()))());
   const named = (sha: string) => collect?.branch ?? `${o.prPrefix ?? `omniqa/${slugify(o.title)}`}-${at}-${sha.slice(0, 7)}`;
-  const sha = await commitAndPush({ repoDir: o.repoDir, branch: named, paths: o.paths, message, env, ...(left === undefined ? {} : { lease: left }) });
+  const sha = await commitAndPush({ repoDir: o.repoDir, branch: named, paths: o.paths, message, env, ...(left === undefined ? {} : { lease: left }), ...rewrite });
   const prBranch = named(sha);
   // The branch is on the remote by now, so a refused pull request loses nothing: the message says where the changes wait.
   const pr = await o.host.openPullRequest({ repoDir: o.repoDir, branch: prBranch, base: branch, title: o.title, body: o.prBody ?? o.body }).catch((e: Error) => {

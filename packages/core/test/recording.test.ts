@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describeAction, fingerprintHolds, gapped, gapPattern, matchesAround, openRecording, recordingPath, stepKey, type Action, type DoEntry } from "../src/recording.ts";
+import { describeAction, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, openRecording, recordingPath, stepKey, type Action, type DoEntry } from "../src/recording.ts";
 
 test("stepKey is the step index plus a stable short hash of the English", () => {
   const key = stepKey(0, "add to cart");
@@ -110,6 +110,24 @@ async function sidecar(data: unknown): Promise<string> {
   return file;
 }
 const read = async (file: string) => JSON.parse(await readFile(file, "utf8")) as Record<string, Record<string, Record<string, unknown>>>;
+
+/** A test's steps in a recording file, and the file as OmniQA writes it. */
+const step = (text: string) => ({ "0:aaaaaaaa": { intent: text, actions: [] } });
+const fileOf = (tests: Record<string, unknown>): string => `${JSON.stringify(tests, null, 2)}\n`;
+
+test("mergeRecordings puts two runs' changes of one recording file together: the other run's file with every test this run changed, recorded or dropped since both started", () => {
+  const base = fileOf({ "a-1: signs in": step("a-1"), "b-1: pays": step("b-1"), "a-3: gone": step("a-3") });
+  const theirs = fileOf({ "a-1: signs in": step("a-1"), "b-1: pays": step("b-1, healed there"), "a-3: gone": step("a-3"), "b-2: new there": step("b-2") });
+  const ours = fileOf({ "a-1: signs in": step("a-1, healed here"), "b-1: pays": step("b-1"), "a-2: new here": step("a-2") });
+  assert.equal(
+    mergeRecordings(base, theirs, ours),
+    fileOf({ "a-1: signs in": step("a-1, healed here"), "b-1: pays": step("b-1, healed there"), "b-2: new there": step("b-2"), "a-2: new here": step("a-2") }),
+    "the other run's tests as it left them, this run's as it left them: a test is one run's",
+  );
+  assert.equal(mergeRecordings(undefined, fileOf({ "b-1: pays": step("b-1") }), fileOf({ "a-1: signs in": step("a-1") })), fileOf({ "b-1: pays": step("b-1"), "a-1: signs in": step("a-1") }), "a file both runs made");
+  assert.equal(mergeRecordings(base, undefined, ours), fileOf({ "a-1: signs in": step("a-1, healed here"), "a-2: new here": step("a-2") }), "a file the other run removed keeps what this run changed");
+  assert.equal(mergeRecordings(fileOf({}), '{ "__proto__": { "0:aaaaaaaa": { "intent": "theirs", "actions": [] } } }', fileOf({ constructor: step("ours") })), '{\n  "__proto__": {\n    "0:aaaaaaaa": {\n      "intent": "theirs",\n      "actions": []\n    }\n  },\n  "constructor": {\n    "0:aaaaaaaa": {\n      "intent": "ours",\n      "actions": []\n    }\n  }\n}\n', "a title is a key like any other");
+});
 
 test("an old sidecar loads unchanged, with or without a project", async () => {
   const file = await sidecar(OLD_SIDECAR);
