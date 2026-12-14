@@ -7,7 +7,7 @@ import { accountsOwed, addedLine } from "../accounts.ts";
 import { failedSpecs, type ReportTest, type Suite } from "./generate.ts";
 import { persistOutcome } from "./persist.ts";
 import { hasKnowledge, indexProject } from "./reindex.ts";
-import { drawer, readFilms, removeReport, REPORT_DIR, REPORT_ENTRY, writeReport } from "../report.ts";
+import { drawer, pageAddresses, readFilms, removeReport, REPORT_DIR, REPORT_ENTRY, writeReport } from "../report.ts";
 import { parseRunFlags, runSuite, SUPPORTED as SUPPORTED_FLAGS, VALUED_FLAGS } from "../runner.ts";
 import { bad, bold, dim, good, key as pathPaint, section, todo, width, wrap } from "../ui.ts";
 import { runVisual } from "../visual.ts";
@@ -369,8 +369,9 @@ async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: bool
 /**
  * The report of a run in which a test failed or passed only on a retry (report/): its pages from the JSON
  * report and the films the failed attempts wrote, the pictures drawn in the pinned Chrome where it is installed. In GitHub
- * Actions each kind's page is also written as one file, `<oneFile>-<kind>-report.html`, which the job keeps as an artifact
- * that opens in the browser. Never the run's failure: a report that cannot be written is said in the summary's row.
+ * Actions and in a GitLab job each kind's page is also written as one file, `<oneFile>-<kind>-report.html`, which the job
+ * keeps (an artifact that opens in the browser on GitHub, a file among its artifacts on GitLab). Never the run's failure: a report that cannot be written is said in the
+ * summary's row.
  */
 export async function failureReport(cwd: string, env: NodeJS.ProcessEnv, summary: RunSummary, reportFile: string, filmDir: string, oneFile: string): Promise<{ page: string; oneFiles: string[] } | { none: string }> {
   let draws: Awaited<ReturnType<typeof drawer>>;
@@ -389,7 +390,7 @@ export async function failureReport(cwd: string, env: NodeJS.ProcessEnv, summary
       ms: summary.durationMs,
       testDir: config.testDir,
       ...(draws === undefined ? {} : { draw: draws.draw }),
-      ...(env.GITHUB_ACTIONS === "true" ? { oneFile } : {}),
+      ...(env.GITHUB_ACTIONS === "true" || env.GITLAB_CI === "true" ? { oneFile } : {}),
     });
     return { page: REPORT_ENTRY, oneFiles };
   } catch (err) {
@@ -484,7 +485,10 @@ export async function runTests(args: string[], cwd: string): Promise<number> {
   const tests = parts.tests ? await runKinds(cwd, flags, env) : 0;
   // The visual tests after the others: their own lines, their own summary and report.
   const visual = parts.visual ? (await runVisual({ cwd, env, projects: parseRunFlags(flags.rest).projects })).code : 0;
-  return tests !== 0 ? tests : visual;
+  const code = tests !== 0 ? tests : visual;
+  // A GitLab job that failed keeps the report among its artifacts: the run's last line is where the page in one file opens.
+  if (code !== 0) for (const url of await pageAddresses(cwd, env)) process.stdout.write(`omniqa test: the report in one file: ${url}\n`);
+  return code;
 }
 
 /** The runner's part of a run: the e2e and api tests, their summary, report, coverage and persistence. */

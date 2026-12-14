@@ -509,6 +509,31 @@ test("a failed test that had a page open has the page as it was left in the repo
   assert.match(one, /<img alt="[^"]+" src="data:image\/webp;base64,[\w+/=]+" loading="lazy">/);
 });
 
+test("in a GitLab job the report's page is also one file, and a failed run ends with its address among the job's artifacts; a run that passed on a retry, whose job keeps nothing, names no address", async () => {
+  const dir = await plainProject();
+  const job = { GITLAB_CI: "true", CI_PROJECT_VISIBILITY: "private", CI_JOB_URL: "https://gitlab.example.com/acme/qa/-/jobs/9", CI_PROJECT_DIR: dir };
+  const wobbly = 'test("wobbly", async () => {\n  if (!existsSync(flag)) {\n    writeFileSync(flag, "");\n    throw new Error("first load");\n  }\n});\n';
+  await writeFile(join(dir, "tests", "plain.e2e.ts"), `import { existsSync, writeFileSync } from "node:fs";\nimport { test } from "omniqa/test";\nconst flag = new URL("../wobbly.flag", import.meta.url);\n${wobbly}test("fails", async () => {\n  throw new Error("no");\n});\n`);
+  const r = await runCli(["test", "--retries=1"], dir, job);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /\n  Report {7}report\/index\.html\nomniqa test: the report in one file: https:\/\/gitlab\.example\.com\/acme\/qa\/-\/jobs\/9\/artifacts\/file\/report\/omniqa-dev-e2e-report\.html\n$/, "the run's last line: the page among the artifacts the failed job keeps");
+  assert.deepEqual((await readdir(join(dir, "report"))).toSorted(), [".gitignore", "e2e.html", "index.html", "omniqa-dev-e2e-report.html"]);
+  assert.match(await readFile(join(dir, "report", "omniqa-dev-e2e-report.html"), "utf8"), /<h2 class="part">Failed<span class="n">1<\/span><\/h2>[^]*<h2 class="part">Flaky<span class="n">1 · passed on a retry<\/span><\/h2>/);
+  // The run passes: the report is written all the same, and the job, which keeps its files only when it failed, has no file at that address.
+  await rm(join(dir, "wobbly.flag"));
+  await writeFile(join(dir, "tests", "plain.e2e.ts"), `import { existsSync, writeFileSync } from "node:fs";\nimport { test } from "omniqa/test";\nconst flag = new URL("../wobbly.flag", import.meta.url);\n${wobbly}`);
+  const flaky = await runCli(["test", "--retries=1"], dir, job);
+  assert.equal(flaky.code, 0, flaky.stdout + flaky.stderr);
+  assert.match(flaky.stdout, /\n  Report {7}report\/index\.html\n$/);
+  assert.equal(existsSync(join(dir, "report", "omniqa-dev-e2e-report.html")), true);
+  // On a machine of one's own nothing changes: the summary's row is the last line, and the folder has no page in one file.
+  await rm(join(dir, "wobbly.flag"));
+  const own = await runCli(["test"], dir);
+  assert.equal(own.code, 1, own.stdout + own.stderr);
+  assert.match(own.stdout, /\n  Report {7}report\/index\.html\n$/);
+  assert.deepEqual((await readdir(join(dir, "report"))).toSorted(), [".gitignore", "e2e.html", "index.html"]);
+});
+
 test("a report/ folder of the project's own is left as it is: a run neither removes it nor writes its report into it, and the summary says so", async () => {
   const dir = await plainProject();
   await writeFile(join(dir, "tests", "plain.e2e.ts"), 'import { test } from "omniqa/test";\ntest("fails", async () => {\n  throw new Error("no");\n});\n');

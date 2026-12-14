@@ -593,8 +593,9 @@ and the coverage current, and a run that changed no recording, a failed one incl
 request (its results are in the job, not in the repository). A failed run says why after the counts (each failed test with its reason), and on GitHub Actions also as an
 error annotation per failure, visible on the Checks tab and the pull request, and as the run's job summary; a job keeps
 `report/` (the pages of its run's report), `test-results/` (the failure screenshots and the run's JSON report) and `.omniqa/runs/` (the transcripts) as its own
-artifact of a failed run (`omniqa-dev-e2e-results`: the tier and the type), and a GitLab job keeps them as its artifacts: download GitHub's and open `report/index.html`, or open that page
-from the GitLab job's artifacts in the browser. A public repository's run writes no report pages, since anyone can download its artifacts. The commit or pull request a run persists leads with
+artifact of a failed run (`omniqa-dev-e2e-results`: the tier and the type), and a GitLab job keeps them as its artifacts: download them and open `report/index.html`
+(a GitLab whose Pages serve job artifacts opens that page from the job's artifacts in the browser). The report's page of each kind is also kept as one file that carries its pictures (`omniqa-dev-e2e-report.html`): on GitHub
+an artifact of its own on the run's page, which opens in the browser and which the job summary names; on GitLab a file among the job's artifacts, whose address is the last line the failed run prints in the job's log: GitLab shows it in the browser where its Pages serve job artifacts, and offers it as a download elsewhere. A public repository's run writes no report pages, since anyone can download its artifacts. The commit or pull request a run persists leads with
 the counts and the failures. With replay off, CI retries a failed test once (`omniqa test --retries 2` in the job for more).
 
 A project set up before the tiers had files of their own (one job for every type) keeps working as it is. `omniqa init --force`

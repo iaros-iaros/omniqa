@@ -791,10 +791,10 @@ export function ciFiles(a: Answers, place: RepoPlace, secretNames: string[]): Re
   const at = place.root === "" ? "" : `${place.root}/`;
   const dir = place.dir === "" ? "" : `${place.dir}/`;
   const { tiers } = ciTiers(a);
+  /** The kinds of test a deploy's sync can run, each with its page. */
+  const deployKinds: CiTier["kinds"] = ["e2e", ...(a.api ? (["api"] as const) : [])];
   if (a.ci === "github") {
     const workdir = place.dir === "" ? "" : `    defaults:\n      run:\n        working-directory: ${place.dir}\n`;
-    /** The kinds of test a deploy's sync can run, each with its page. */
-    const deployKinds: CiTier["kinds"] = ["e2e", ...(a.api ? (["api"] as const) : [])];
     /** A test job of a tier's workflow. Only an e2e run changes a recording, so only its job can push: an API job reads the repository. */
     const testJob = (t: CiTier, kind: "e2e" | "api"): string => `  ${kind}:
     runs-on: ubuntu-latest
@@ -947,7 +947,7 @@ ${cd}    - ${ciCommand(t, kind)}
       - ${dir}.omniqa/runs
 `;
     /** A tier's child pipeline: a job per test type, each on its own. */
-    const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}): the child pipeline the omniqa ${t.tier} job of gitlab-ci.yml starts. The jobs start together, and none waits for another or stops when another fails. The e2e job alone pushes, since only an e2e run changes a recording: heals and the refreshed coverage are ${t.tier === "prod" ? "opened as a merge request" : "committed on the branch under test, or opened as a merge request when the branch is protected"}. The job token cannot push, so GITLAB_TOKEN is a project access token with the api and write_repository scopes. A failed run keeps its screenshots, report and transcripts as the job's artifacts. Every variable has the name and the value it has in .env (Settings, CI/CD, Variables): ${[...secretNames, "GITLAB_TOKEN"].join(", ")}. ${INSTALL_COMMENT}`)}
+    const tierFile = (t: CiTier): string => `${comment(`OmniQA: the ${t.tier} tier's tests, a job for each test type (${t.kinds.join(", ")}): the child pipeline the omniqa ${t.tier} job of gitlab-ci.yml starts. The jobs start together, and none waits for another or stops when another fails. The e2e job alone pushes, since only an e2e run changes a recording: heals and the refreshed coverage are ${t.tier === "prod" ? "opened as a merge request" : "committed on the branch under test, or opened as a merge request when the branch is protected"}. The job token cannot push, so GITLAB_TOKEN is a project access token with the api and write_repository scopes. A failed job keeps its screenshots, report and transcripts as its artifacts, and the last line its run prints is the address of its report's page in one file (${t.kinds.map((kind) => `omniqa-${t.tier}-${kind}-report.html`).join(", ")}), which GitLab shows in the browser where its Pages serve job artifacts and offers as a download elsewhere. Every variable has the name and the value it has in .env (Settings, CI/CD, Variables): ${[...secretNames, "GITLAB_TOKEN"].join(", ")}. ${INSTALL_COMMENT}`)}
 ${t.kinds.map((kind) => testJob(t, kind)).join("\n")}`;
     return {
       [GITLAB_CI]: `${comment(`OmniQA: the tests on every push and merge request that touches a test file (tests/**/*.ts), and by hand with New pipeline (Build → Pipelines); anything else, a README, the recordings, the config or the knowledge, runs nothing on its own. Included from .gitlab-ci.yml at the repository root. A tier's job below runs nothing itself: it starts the tier's child pipeline (${tiers.map((t) => tierCi(t.tier)).join(", ")}), whose jobs are the test types, and it is green or red as they are (strategy: depend, the word every GitLab takes; mirror came with 18.2). Its card beside the pipeline's graph opens to them.`)}
@@ -960,6 +960,8 @@ ${tiers.map(trigger).join("\n")}${a.changelog === undefined ? "" : `
 # environment, e.g. ${deployEnvironment(a)}; OMNIQA_SHA names a commit other than the branch head) runs it by hand. The
 # three setup steps (variables, the product's hook, a first run): omniqa doctor. One deploy's job at a time
 # (resource_group): two that ran side by side each moved the last synced commit, and the one that ended last won.
+# A failed job keeps its screenshots, report and transcripts as its artifacts, and the last lines its run prints are
+# the address of each page of its report in one file (${deployKinds.map((kind) => `omniqa-sync-${kind}-report.html`).join(", ")}).
 omniqa deploy:
   image: ${GITLAB_IMAGE}
   resource_group: omniqa-deploy

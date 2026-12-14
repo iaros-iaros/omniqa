@@ -1242,7 +1242,7 @@ report/
   e2e/…          the pictures and the animations of the failed e2e tests
 ```
 
-In GitHub Actions each kind's page is also written as one file that carries its pictures (below).
+In GitHub Actions and in a GitLab job each kind's page is also written as one file that carries its pictures (below).
 
 A kind has its page when the run had tests of that kind. The page lists the failed tests, each a row with its title
 that opens into the whole of it when it is clicked, then the tests that passed only on a retry with the attempt that
@@ -1275,16 +1275,27 @@ ring and no animation, and the page says so. The first 30 failed tests of a run 
 - The report stays out of git: `report/` is in the `.gitignore` `omniqa init` writes, and the folder holds a
   `.gitignore` of its own, so a project set up before the report existed needs no change.
 - In CI it is part of the artifact each job `omniqa init` writes keeps after a failed run (`omniqa-dev-e2e-results` and the
-  like, a name per tier and type; `omniqa-deploy-results`; a GitLab job's artifacts), and covers that job's tests. GitLab opens `report/index.html` in the browser from the job's
-  artifacts; GitHub hands an artifact over as a zip, to download and open. Both delete artifacts after their own
+  like, a name per tier and type; `omniqa-deploy-results`; a GitLab job's artifacts), and covers that job's tests. A GitLab whose Pages serve job artifacts opens `report/index.html`
+  in the browser from the job's artifacts, and any other offers them as a download; GitHub hands an artifact over as a zip,
+  to download and open. Both delete artifacts after their own
   period. A CI file an earlier version wrote keeps `test-results` alone: add `report` to the paths its job keeps.
-- **A page in one file, in GitHub Actions.** There `omniqa test` also writes each kind's page as one file that carries
-  its pictures, `report/omniqa-<tier>-<kind>-report.html` (`omniqa-prod-e2e-report.html`: the tier of the run's
-  environment), and the deploy job's `omniqa sync` writes `report/omniqa-sync-<kind>-report.html`. The jobs `omniqa init`
-  writes keep each as an artifact of its own with `archive: false` (and leave it out of the zip): an artifact that is one
-  file opens in the browser from the run's page, for whoever can read the repository. That page has no `← Back` and no
-  animation (its frames play from the stills), and `omniqa test`'s job summary names it. A CI file an earlier version
-  wrote has no such step: add one per job, as `omniqa init` writes it.
+- **A page in one file, in CI.** In GitHub Actions and in a GitLab job `omniqa test` also writes each kind's page as one
+  file that carries its pictures, `report/omniqa-<tier>-<kind>-report.html` (`omniqa-prod-e2e-report.html`: the tier of
+  the run's environment), and the deploy job's `omniqa sync` writes `report/omniqa-sync-<kind>-report.html`. That page has
+  no `← Back` and no animation (its frames play from the stills).
+  - **GitHub.** The jobs `omniqa init` writes keep each as an artifact of its own with `archive: false` (and leave it out
+    of the zip): an artifact that is one file opens in the browser from the run's page, for whoever can read the
+    repository, and `omniqa test`'s job summary names it. A CI file an earlier version wrote has no such step: add one
+    per job, as `omniqa init` writes it.
+  - **GitLab.** The page is in the `report` folder a failed job keeps, and the last line the run prints is its
+    address: `omniqa test: the report in one file: https://gitlab.com/<project>/-/jobs/<job>/artifacts/file/report/omniqa-prod-e2e-report.html`
+    (`omniqa sync: …` in the deploy job; a line per kind where a run had both), in the job's log just above GitLab's own
+    lines about the artifacts it keeps. It is the job's own address of one file
+    among its artifacts, so it answers once the job has ended, to whoever can read the project, and a run that passed,
+    whose job keeps nothing, prints none. What it shows is the instance's: the page itself, in the browser, where GitLab
+    Pages serve job artifacts (for a private or internal project the instance also needs Pages access control); elsewhere
+    GitLab says the file "could not be displayed because it is stored as a job artifact" and offers it as a download,
+    and the file downloaded is the whole page. A CI file an earlier version wrote needs no change.
 - A `report/` folder that holds something else is the project's own: a run neither removes it nor writes into it, and
   the summary's row says the report was not written.
 - On a public repository's CI (GitHub's, or a GitLab project whose visibility is public) no report is written, and the
@@ -1566,7 +1577,8 @@ head is the summary of pass 6:
    sync's total, outside the budget. A run that leaves no report (no browser, a runner crash) fails the sync. A run in which a
    test failed leaves the failure page as `omniqa test` does ([the report of a failed run](#the-report-of-a-failed-run)): one line,
    `report: report/index.html`, the page of that run, before any fixer. The deploy job keeps it among its artifacts when it ends
-   red; where a sync fails on a dev and on a production environment at once the page is the last one's.
+   red (in a GitLab job the run's last line is then the address of its page in one file); where a sync fails on a dev and on a production
+   environment at once the page is the last one's.
 4. **knowledge**: the changed repository's map is rewritten (its overview kept, no model call); the impacted pages are crawled again as a
    guest and as each account (twenty at most, the exact ones first) and their rows in `api/endpoints.md` replaced; `xref.md` is rebuilt;
    the scheme statements the impact names are revised by the analyst behind the reviewer (three rounds; nothing when no statement cites

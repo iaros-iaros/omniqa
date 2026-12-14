@@ -1,6 +1,7 @@
 import { stderr, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { inCi, isScheduled } from "@omniqa/core";
+import { pageAddresses } from "../report.ts";
 import { DEFAULT_SYNC_BUDGET, runSync, type SyncRequest } from "../sync.ts";
 import { runEnv } from "./test.ts";
 
@@ -61,6 +62,13 @@ const OPTIONS = {
 const named = (what: string, ids: string[]): string[] => (ids.length === 0 ? [] : [`${ids.length} ${what} (${ids.join(", ")})`]);
 
 export async function sync(args: string[], cwd: string): Promise<number> {
+  const code = await run(args, cwd);
+  // A GitLab job that failed keeps the report among its artifacts: the run's last line is where the page in one file opens.
+  if (code !== 0) for (const url of await pageAddresses(cwd, runEnv(cwd, { heal: false }))) stdout.write(`omniqa sync: the report in one file: ${url}\n`);
+  return code;
+}
+
+async function run(args: string[], cwd: string): Promise<number> {
   let values: ReturnType<typeof parseArgs<{ options: typeof OPTIONS }>>["values"];
   try {
     values = parseArgs({ args, strict: true, options: OPTIONS }).values;

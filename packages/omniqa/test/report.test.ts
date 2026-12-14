@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launchBrowser } from "@omniqa/browser";
 import type { FilmFrame } from "@omniqa/web";
-import { readFilms, removeReport, writeReport, type ReportInput } from "../src/report.ts";
+import { pageAddresses, readFilms, removeReport, writeReport, type ReportInput } from "../src/report.ts";
 import type { FilmFile } from "../src/test.ts";
 
 const jpeg = (name: string) => ({ data: Buffer.from(name).toString("base64"), type: "image/jpeg" as const, scale: 1 });
@@ -144,6 +144,24 @@ test("with oneFile each kind's page is also written as one file: its pictures in
   const taken = await mkdtemp(join(tmpdir(), "omniqa-report-"));
   await writeReport(taken, plain);
   assert.ok((await readFile(join(taken, "omniqa-dev-e2e-report.html"), "utf8")).includes(`data-frames="[&quot;${url("one", "image/jpeg")}&quot;,&quot;&quot;,&quot;${url("three", "image/jpeg")}&quot;]"`));
+});
+
+test("in a GitLab job each page in one file has an address, the job's own of that file among its artifacts, by its path from the repository's top; outside such a job, and for a report without such a page, there is none", async () => {
+  const top = await mkdtemp(join(tmpdir(), "omniqa-report-"));
+  const project = join(top, "our qa");
+  await writeReport(join(project, "report"), input({ oneFile: "omniqa-dev" }));
+  const job = { GITLAB_CI: "true", CI_JOB_URL: "https://gitlab.example.com/acme/shop/-/jobs/9", CI_PROJECT_DIR: top };
+  const at = "https://gitlab.example.com/acme/shop/-/jobs/9/artifacts/file";
+  assert.deepEqual(await pageAddresses(project, job), [`${at}/our%20qa/report/omniqa-dev-api-report.html`, `${at}/our%20qa/report/omniqa-dev-e2e-report.html`], "a project in a folder of the repository: the folder is in the path, as in the job's artifacts");
+  assert.deepEqual(await pageAddresses(project, { ...job, CI_PROJECT_DIR: project }), [`${at}/report/omniqa-dev-api-report.html`, `${at}/report/omniqa-dev-e2e-report.html`]);
+  assert.deepEqual(await pageAddresses(project, { GITLAB_CI: "true", CI_JOB_URL: job.CI_JOB_URL }), [`${at}/report/omniqa-dev-api-report.html`, `${at}/report/omniqa-dev-e2e-report.html`], "a runner that names no folder: the project is the repository's top");
+  assert.deepEqual(await pageAddresses(project, { ...job, CI_PROJECT_DIR: join(top, "elsewhere") }), [], "a project outside the folder the job keeps files from has no address to give");
+  assert.deepEqual(await pageAddresses(project, {}), [], "on a machine of one's own the summary's path is the way in");
+  assert.deepEqual(await pageAddresses(project, { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "acme/shop", GITHUB_RUN_ID: "7" }), [], "GitHub names the file in the job summary: an artifact there has no address before it is uploaded");
+  // A report of the folder's pages alone, and no report at all.
+  await writeReport(join(project, "report"), input());
+  assert.deepEqual(await pageAddresses(project, job), []);
+  assert.deepEqual(await pageAddresses(top, job), []);
 });
 
 test("a film plays while its test is open, each frame 1.5 s and the last 3 s, as its animation does; an action or an arrow stops it on a frame, Play starts it again, and a test closed stops it", async (t) => {
