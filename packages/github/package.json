@@ -1,6 +1,6 @@
 {
   "name": "@omniqa/github",
-  "version": "0.32.0",
+  "version": "0.32.1",
   "private": true,
   "description": "OmniQA GitHub adapter: pull-request git host and change webhooks",
   "license": "Apache-2.0",

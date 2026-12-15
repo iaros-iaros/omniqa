@@ -1,6 +1,6 @@
 {
   "name": "@omniqa/browser",
-  "version": "0.32.0",
+  "version": "0.32.1",
   "private": true,
   "description": "OmniQA's browser driver: Chrome for Testing over the DevTools protocol and Firefox over WebDriver BiDi, their installers, and Playwright's vendored in-page helpers",
   "license": "Apache-2.0",
