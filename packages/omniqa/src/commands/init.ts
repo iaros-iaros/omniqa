@@ -219,14 +219,15 @@ type VisualModel = { model: string; effort: Effort; hosts: string[]; deadline: n
 const KIMI_HOSTS = ["parasail", "atlas-cloud", "streamlake"];
 /**
  * The visual roles' own models, on OpenRouter whatever the provider of the other roles (the maintainer's choice, 2026-12-06): the
- * earlier visual tester's judge, a DeepSeek V4.1 Flash snapshot on three hosts, then without reasoning on one, then Kimi; its
- * prober and confirmer. A deadline is the earlier tester's request timeout and the 5 s its hard deadline adds. Enter at init
- * writes them; another answer is a model of the provider above.
+ * earlier visual tester's judge, DeepSeek's Flash on three hosts, then without reasoning on one, then Kimi; its prober and
+ * confirmer. The judge was the deepseek/deepseek-v4.1-flash-1017 snapshot; since 2026-12-15, at the maintainer's word, it is
+ * OpenRouter's alias for the newest model of DeepSeek's Flash line, as the prober is. A deadline is the earlier tester's request
+ * timeout and the 5 s its hard deadline adds. Enter at init writes them; another answer is a model of the provider above.
  */
 export const VISUAL_MODELS: Record<VisualRole, VisualModel & { fallback?: VisualModel[] }> = {
   visual: {
-    model: "deepseek/deepseek-v4.1-flash-1017", effort: "low", hosts: ["inference-net/fp8", "pareto-inference/fp8", "primalabs"], deadline: 125,
-    fallback: [{ model: "deepseek/deepseek-v4.1-flash-1017", effort: "none", hosts: ["deepinfra"], deadline: 95 }, { model: "~moonshotai/kimi-latest", effort: "low", hosts: KIMI_HOSTS, deadline: 125 }],
+    model: "~deepseek/deepseek-flash-latest", effort: "low", hosts: ["inference-net/fp8", "pareto-inference/fp8", "primalabs"], deadline: 125,
+    fallback: [{ model: "~deepseek/deepseek-flash-latest", effort: "none", hosts: ["deepinfra"], deadline: 95 }, { model: "~moonshotai/kimi-latest", effort: "low", hosts: KIMI_HOSTS, deadline: 125 }],
   },
   visualProber: { model: "~deepseek/deepseek-flash-latest", effort: "none", hosts: ["deepinfra"], deadline: 50 },
   visualConfirmer: { model: "~moonshotai/kimi-latest", effort: "low", hosts: KIMI_HOSTS, deadline: 65 },

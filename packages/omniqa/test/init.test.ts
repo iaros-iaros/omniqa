@@ -1259,7 +1259,7 @@ test("an interview that takes visual tests writes the pages file it chose, lists
   answers.splice(answers.indexOf("data-class"), 0, "", "", "moonshotai/kimi-k3.1-pro low");
   const r = await runCliWith(["init"], dir, answers, { SLACK_WEBHOOK_URL: "" });
   assert.equal(r.code, 1, r.stdout + r.stderr);
-  assert.match(flat(r.stdout), /visual the judge of a changed page › \[deepseek\/deepseek-v4\.1-flash-1017 low\] visualProber checks what the judge says › \[~deepseek\/deepseek-flash-latest none\] visualConfirmer confirms what the prober saw › \[~moonshotai\/kimi-latest low\] /);
+  assert.match(flat(r.stdout), /visual the judge of a changed page › \[~deepseek\/deepseek-flash-latest low\] visualProber checks what the judge says › \[~deepseek\/deepseek-flash-latest none\] visualConfirmer confirms what the prober saw › \[~moonshotai\/kimi-latest low\] /);
   const models = (await loadConfig(dir)).models;
   assert.deepEqual([models.visual?.baseUrl, models.visual?.apiKeyEnv, models.visual?.hosts, models.visual?.deadline, Array.isArray(models.visual?.fallback) ? models.visual.fallback.length : 0], ["https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", ["inference-net/fp8", "pareto-inference/fp8", "primalabs"], 125, 2]);
   assert.deepEqual([models.visualProber?.model, models.visualProber?.effort, models.visualProber?.deadline], ["~deepseek/deepseek-flash-latest", "none", 50]);

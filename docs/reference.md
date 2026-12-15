@@ -129,9 +129,9 @@ A model may name a `fallback`, another model of the same provider and key: `revi
 `fallback` may also be a list: the models asked in turn whenever the one before gave no usable answer (an error, a decline, no answer by its deadline, an answer that is not what the schema asks for), each with its own `effort`, `hosts` and `deadline` and the role's provider, base url and key. What no model of the list can change ends it at once: a 402, a provider out of reach, a refused key. A model may also say `hosts`, the OpenRouter providers that may serve it, tried in that order and only where they take every field of the request (OpenRouter's `provider.only`, `order` and `require_parameters`; another API ignores it), and `deadline`, the seconds it has to answer, its retries included, after which the call ends without an answer. `effort: "none"` turns reasoning off (`reasoning: { enabled: false }` to OpenRouter, `reasoning_effort: "none"` to another OpenAI-compatible API, no effort to Anthropic's). The visual roles, as `omniqa init` and `omniqa add visual` write them where the visual tests are on, whatever the provider of the other roles:
 
 ```ts
-visual: { provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", model: "deepseek/deepseek-v4.1-flash-1017", effort: "low", hosts: ["inference-net/fp8", "pareto-inference/fp8", "primalabs"], deadline: 125,
+visual: { provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", model: "~deepseek/deepseek-flash-latest", effort: "low", hosts: ["inference-net/fp8", "pareto-inference/fp8", "primalabs"], deadline: 125,
   fallback: [
-    { model: "deepseek/deepseek-v4.1-flash-1017", effort: "none", hosts: ["deepinfra"], deadline: 95 },
+    { model: "~deepseek/deepseek-flash-latest", effort: "none", hosts: ["deepinfra"], deadline: 95 },
     { model: "~moonshotai/kimi-latest", effort: "low", hosts: ["parasail", "atlas-cloud", "streamlake"], deadline: 125 },
   ] },
 visualProber: { provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", model: "~deepseek/deepseek-flash-latest", effort: "none", hosts: ["deepinfra"], deadline: 50 },
