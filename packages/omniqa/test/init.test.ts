@@ -156,7 +156,7 @@ test("init --yes with an openai-compatible provider defaults to Claude Sonnet 5.
   const config = await loadConfig(dir);
   const model = config.models.default;
   assert.deepEqual([model.model, model.effort, config.models.reviewer?.model, config.models.reviewer?.effort], ["moonshotai/kimi-k3.1-pro", "high", "anthropic/claude-opus-5.5", "high"]);
-  assert.deepEqual([config.models.executor?.model, config.models.executor?.effort, config.models.executor?.baseUrl], ["deepseek/deepseek-v4.1-flash-1017", "high", "https://openrouter.ai/api/v1"], "through OpenRouter the executor has a model of its own, a snapshot by its exact name: one action or one verdict a call on a small model that reads images");
+  assert.deepEqual([config.models.executor?.model, config.models.executor?.effort, config.models.executor?.baseUrl], ["~deepseek/deepseek-flash-latest", "high", "https://openrouter.ai/api/v1"], "through OpenRouter the executor has a model of its own, DeepSeek's latest Flash: one action or one verdict a call on a small model that reads images");
   assert.equal(model.baseUrl, "https://openrouter.ai/api/v1");
   assert.equal(model.apiKeyEnv, "OPENROUTER_API_KEY");
   assert.match(await readFile(join(dir, ".env.example"), "utf8"), /OPENROUTER_API_KEY=/);
@@ -518,7 +518,7 @@ test("the provider question takes a number or a name: OpenAI and OpenRouter come
   assert.ok(flat(openRouter.r.stdout).includes("Model key Make a key at openrouter.ai/keys and add this line to .env (cp .env.example .env makes one). Then press Enter; Ctrl-D stops here. OPENROUTER_API_KEY=<your key> ›"));
   const routed = (await loadConfig(openRouter.dir)).models;
   assert.deepEqual([routed.default.model, routed.default.effort, routed.default.baseUrl, routed.default.apiKeyEnv, routed.reviewer?.model, routed.reviewer?.effort], ["moonshotai/kimi-k3.1-pro", "high", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "anthropic/claude-opus-5.5", "high"]);
-  assert.deepEqual([routed.executor?.model, routed.executor?.effort, routed.executor?.apiKeyEnv], ["deepseek/deepseek-v4.1-flash-1017", "high", "OPENROUTER_API_KEY"], "the executor on its own model, at high");
+  assert.deepEqual([routed.executor?.model, routed.executor?.effort, routed.executor?.apiKeyEnv], ["~deepseek/deepseek-flash-latest", "high", "OPENROUTER_API_KEY"], "the executor on its own model, at high");
   const other = await run(["4"]);
   assert.equal(other.r.code, 1, other.r.stdout + other.r.stderr);
   assert.match(other.r.stderr, /^omniqa init: the input ended before "API base url" was answered\n$/, "piped input that ends is not asked forever");

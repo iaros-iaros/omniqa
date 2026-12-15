@@ -116,7 +116,7 @@ effort `medium` (one action or one verdict a call, where more effort buys nothin
 reviewer's judgment keep `high`) and a `reviewer` on Opus 5.5 at `high`, all written so they show. Through OpenRouter
 (`--provider openai-compatible` writes its url, `OPENROUTER_API_KEY` and its models unless `--base-url`, `--key-env` or `--model`
 names another): `default` on Kimi K3.1 Pro (`moonshotai/kimi-k3.1-pro`) at effort `high`, which every role but two runs on,
-an `executor` on DeepSeek V4.1 Flash at `high` (`deepseek/deepseek-v4.1-flash-1017`: a small model that reads images, named by its snapshot) and a `reviewer` on Opus 5.5 (`anthropic/claude-opus-5.5`) at `high`; OpenAI's url (`--base-url https://api.openai.com/v1`)
+an `executor` on DeepSeek's latest Flash at `high` (`~deepseek/deepseek-flash-latest`: a small model that reads images, OpenRouter's name for the newest of DeepSeek's Flash line) and a `reviewer` on Opus 5.5 (`anthropic/claude-opus-5.5`) at `high`; OpenAI's url (`--base-url https://api.openai.com/v1`)
 suggests GPT-6.1 Sol as Anthropic's API does Sonnet 5.5 (the executor at `medium`), with a GPT-6 Astra reviewer, and another url suggests none, so `--yes` needs `--model`
 there. The interview asks for each role, showing the model and the effort Enter writes. `--model` names the default model
 alone, without an effort or the reviewer. An OpenAI-compatible request caps the answer with `max_completion_tokens`, which
