@@ -195,7 +195,7 @@ omniqa chat                                 # ask the QA agent anything about it
 
 ## Cost
 
-Measured with Sonnet 5.5 for every role and Opus 5.5 as the reviewer, at roughly 1 to 2 cents per model call (through OpenRouter `omniqa init` now suggests Kimi K3.1 Pro for every role but the executor, on DeepSeek V4.1 Flash, and the reviewer: a setup whose cost no run has measured yet):
+Measured with Sonnet 5.5 for every role and Opus 5.5 as the reviewer, at roughly 1 to 2 cents per model call (through OpenRouter `omniqa init` now suggests Kimi K3.1 Pro for every role but the executor, on DeepSeek's latest Flash, and the reviewer: a setup whose cost no run has measured yet):
 
 | Step | Model calls |
 |---|---|

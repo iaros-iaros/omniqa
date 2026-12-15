@@ -196,14 +196,15 @@ interface ProviderChoice {
 // Enter at the model questions, and --yes, write the provider's suggestion. On Anthropic's API: Sonnet 5.5 at effort high, the executor on the
 // same model at medium (one action or one verdict a call, where more effort buys nothing measurable) and the reviewer Opus 5.5 at high (the
 // setup the install guide measured). On OpenAI: GPT-6.1 Sol and the flagship GPT-6 Astra for the reviewer. Through OpenRouter the maintainer's
-// choice: Kimi K3.1 Pro at effort high for every role but two (2026-11-24), the reviewer on Opus 5.5 at high, and the executor on DeepSeek
-// V4.1 Flash at high (2026-12-01), a small model that reads images, which the executor and the verifier need. The executor's model is named
-// by its snapshot, never by a name that moves to the next release: another model answering changes which element a step takes and how an
-// assert is judged, with nothing changed in the product or its tests. Tried on a real product's eight production tests, three runs beside
-// two on Kimi: the same tests passed, in about two thirds of the time, with two or three more calls a run and one empty answer in sixty.
+// choice: Kimi K3.1 Pro at effort high for every role but two (2026-11-24), the reviewer on Opus 5.5 at high, and the executor on DeepSeek's
+// Flash at high (2026-12-01), a small model that reads images, which the executor and the verifier need. Since 2026-12-15, at the maintainer's
+// word, it is named by OpenRouter's alias for the newest model of DeepSeek's Flash line, not by a snapshot: a new release answers in its place
+// unasked, which can change which element a step takes and how an assert is judged, with nothing changed in the product or its tests. The
+// snapshot deepseek/deepseek-v4.1-flash-1017 was tried on a real product's eight production tests, three runs beside two on Kimi: the same
+// tests passed, in about two thirds of the time, with two or three more calls a run and one empty answer in sixty.
 const ANTHROPIC: ProviderChoice = { name: "anthropic", label: "Anthropic", provider: "anthropic", keyEnv: "ANTHROPIC_API_KEY", models: { default: { model: "claude-sonnet-5-5", effort: "high" }, executor: { model: "claude-sonnet-5-5", effort: "medium" }, reviewer: { model: "claude-opus-5-5", effort: "high" } } };
 const OPENAI: ProviderChoice = { name: "openai", label: "OpenAI", provider: "openai-compatible", baseUrl: "https://api.openai.com/v1", keyEnv: "OPENAI_API_KEY", models: { default: { model: "gpt-6.1-sol", effort: "high" }, executor: { model: "gpt-6.1-sol", effort: "medium" }, reviewer: { model: "gpt-6-astra", effort: "high" } } };
-const OPENROUTER: ProviderChoice = { name: "openrouter", label: "OpenRouter", provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", keyEnv: "OPENROUTER_API_KEY", models: { default: { model: "moonshotai/kimi-k3.1-pro", effort: "high" }, executor: { model: "deepseek/deepseek-v4.1-flash-1017", effort: "high" }, reviewer: { model: "anthropic/claude-opus-5.5", effort: "high" } } };
+const OPENROUTER: ProviderChoice = { name: "openrouter", label: "OpenRouter", provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1", keyEnv: "OPENROUTER_API_KEY", models: { default: { model: "moonshotai/kimi-k3.1-pro", effort: "high" }, executor: { model: "~deepseek/deepseek-flash-latest", effort: "high" }, reviewer: { model: "anthropic/claude-opus-5.5", effort: "high" } } };
 const OTHER: ProviderChoice = { name: "other", label: "other OpenAI-compatible API", provider: "openai-compatible", keyEnv: "OPENAI_API_KEY" };
 const CHOICES = [ANTHROPIC, OPENAI, OPENROUTER, OTHER];
 /** The choice a provider and its base url make: OpenAI's or OpenRouter's url, else another API. */
@@ -218,14 +219,15 @@ type VisualModel = { model: string; effort: Effort; hosts: string[]; deadline: n
 const KIMI_HOSTS = ["parasail", "atlas-cloud", "streamlake"];
 /**
  * The visual roles' own models, on OpenRouter whatever the provider of the other roles (the maintainer's choice, 2026-12-06): the
- * earlier visual tester's judge, a DeepSeek V4.1 Flash snapshot on three hosts, then without reasoning on one, then Kimi; its
- * prober and confirmer. A deadline is the earlier tester's request timeout and the 5 s its hard deadline adds. Enter at init
- * writes them; another answer is a model of the provider above.
+ * earlier visual tester's judge, DeepSeek's Flash on three hosts, then without reasoning on one, then Kimi; its prober and
+ * confirmer. The judge was the deepseek/deepseek-v4.1-flash-1017 snapshot; since 2026-12-15, at the maintainer's word, it is
+ * OpenRouter's alias for the newest model of DeepSeek's Flash line, as the prober is. A deadline is the earlier tester's request
+ * timeout and the 5 s its hard deadline adds. Enter at init writes them; another answer is a model of the provider above.
  */
 export const VISUAL_MODELS: Record<VisualRole, VisualModel & { fallback?: VisualModel[] }> = {
   visual: {
-    model: "deepseek/deepseek-v4.1-flash-1017", effort: "low", hosts: ["inference-net/fp8", "pareto-inference/fp8", "primalabs"], deadline: 125,
-    fallback: [{ model: "deepseek/deepseek-v4.1-flash-1017", effort: "none", hosts: ["deepinfra"], deadline: 95 }, { model: "~moonshotai/kimi-latest", effort: "low", hosts: KIMI_HOSTS, deadline: 125 }],
+    model: "~deepseek/deepseek-flash-latest", effort: "low", hosts: ["inference-net/fp8", "pareto-inference/fp8", "primalabs"], deadline: 125,
+    fallback: [{ model: "~deepseek/deepseek-flash-latest", effort: "none", hosts: ["deepinfra"], deadline: 95 }, { model: "~moonshotai/kimi-latest", effort: "low", hosts: KIMI_HOSTS, deadline: 125 }],
   },
   visualProber: { model: "~deepseek/deepseek-flash-latest", effort: "none", hosts: ["deepinfra"], deadline: 50 },
   visualConfirmer: { model: "~moonshotai/kimi-latest", effort: "low", hosts: KIMI_HOSTS, deadline: 65 },

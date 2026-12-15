@@ -15,7 +15,7 @@ built from a fresh clone.
   install says OmniQA does not start).
 - About **0.5 GB of disk**: OmniQA (in `~/.omniqa`) and the Chrome for Testing build it pins (in `~/.cache/omniqa/browsers`).
 - **A model key**: Anthropic's (`ANTHROPIC_API_KEY`), or any OpenAI-compatible provider's, provided the executor's model
-  reads images (section 6). This guide uses OpenRouter (`OPENROUTER_API_KEY`), which reaches Kimi K3.1 Pro, DeepSeek V4.1 Flash and Opus 5.5: the
+  reads images (section 6). This guide uses OpenRouter (`OPENROUTER_API_KEY`), which reaches Kimi K3.1 Pro, DeepSeek Flash and Opus 5.5: the
   interview's provider question takes `3` for it (`1`, Anthropic, is the default).
 - For native apps and the real mobile engines only: Xcode with its iOS platform (iOS apps and Safari, on a Mac) or the Android SDK with an emulator or a device (Android apps and Chrome) ([devices.md](devices.md)).
 
@@ -177,15 +177,15 @@ with the answer Enter takes in brackets (the url has none, it is asked until one
 | `Native apps` `[none]` | Enter |
 | `Model provider` `[1]` | `3` |
 | `Model and effort of each role`: `default` `[moonshotai/kimi-k3.1-pro high]` | Enter |
-| `executor` `[deepseek/deepseek-v4.1-flash-1017 high]` | Enter |
+| `executor` `[~deepseek/deepseek-flash-latest high]` | Enter |
 | `reviewer` `[anthropic/claude-opus-5.5 high]` | Enter |
 | `writer`, `analyst`, `chat` | Enter, Enter, Enter |
 | `Test id attribute` `[data-testid]` | Enter |
 | `Anything else the agents should know?` | Enter |
 
 Each role's line says what the role does and shows the model and the effort Enter writes. Through OpenRouter that is Kimi K3.1
-Pro at effort `high` for every role but two: the executor on DeepSeek V4.1 Flash at `high` (`deepseek/deepseek-v4.1-flash-1017`, a
-snapshot by its exact name, so no later release answers in its place unasked) and the reviewer on Opus 5.5 at `high`. Type another model, an
+Pro at effort `high` for every role but two: the executor on DeepSeek's latest Flash at `high` (`~deepseek/deepseek-flash-latest`, a
+name that moves to each new release of DeepSeek's Flash line; section 6 says how to hold it on one) and the reviewer on Opus 5.5 at `high`. Type another model, an
 effort after it, or both to change a role; a role answered like the default model is left out and falls back to it.
 
 With Anthropic's API instead of OpenRouter: Enter at the provider (`1`; the key is `ANTHROPIC_API_KEY`, and it holds an
@@ -756,7 +756,7 @@ coverage, write, test, ask, and a browser session that authors a test through Om
 
 | Role | Does | Default |
 |---|---|---|
-| `executor` | `agent.do` and `agent.assert`: one decision per step | through OpenRouter DeepSeek V4.1 Flash at effort `high`; on Anthropic's API Sonnet 5.5 at `medium` |
+| `executor` | `agent.do` and `agent.assert`: one decision per step | through OpenRouter DeepSeek's latest Flash at effort `high`; on Anthropic's API Sonnet 5.5 at `medium` |
 | `writer` | the planner, the test writer, the fixer | `default`: through OpenRouter Kimi K3.1 Pro at effort `high`; on Anthropic's API Sonnet 5.5 at `high` |
 | `analyst` | the product scheme, the repository maps' summaries | `default`: through OpenRouter Kimi K3.1 Pro at effort `high`; on Anthropic's API Sonnet 5.5 at `high` |
 | `chat` | the QA agent | `default`: through OpenRouter Kimi K3.1 Pro at effort `high`; on Anthropic's API Sonnet 5.5 at `high` |
@@ -765,7 +765,7 @@ coverage, write, test, ask, and a browser session that authors a test through Om
 `omniqa init` (Enter at every model question) and `omniqa init --yes` write the provider's suggestion. On Anthropic's API: Sonnet
 5.5 at effort `high` for `default`, the same model at `medium` for the executor (one action or one verdict a call) and Opus 5.5 at
 effort `high` for the reviewer. Through OpenRouter: Kimi K3.1 Pro at effort `high` for `default`, which every role but two
-runs on, DeepSeek V4.1 Flash at `high` for the executor and Opus 5.5 at `high` for the reviewer. The interview writes the roles you answer. An agentic run (`replay: false`, the default) plans every step and checks
+runs on, DeepSeek's latest Flash at `high` for the executor and Opus 5.5 at `high` for the reviewer. The interview writes the roles you answer. An agentic run (`replay: false`, the default) plans every step and checks
 every assert through the models: a model call per action of an `agent.do` step and one per `agent.assert`, about 2 to 4 per
 e2e test (31 calls for the 11 e2e tests of one real product's staging suite, while a step still cost one call more), roughly 1 to 2 cents each, a step that does not repeat
 its recording reviewed like a heal. A replay (`replay: true`, or `omniqa test --replay`) costs nothing: recorded steps run
@@ -786,8 +786,8 @@ Model calls per command, as measured:
 
 At OpenRouter's prices for Sonnet 5.5 with the Opus 5.5 reviewer a call cost about two cents (1 570 calls,
 $29.87). The figures of this section were measured on that setup; the OpenRouter suggestion has since become Kimi K3.1 Pro for
-every role but the executor (DeepSeek V4.1 Flash) and the reviewer, and no run has measured its cost yet. Its executor was tried on a real
-product's eight production tests, three runs beside two on Kimi K3.1 Pro: the same tests passed, in about two thirds of the time, with
+every role but the executor (DeepSeek's latest Flash) and the reviewer, and no run has measured its cost yet. Its executor was tried, as the
+snapshot `deepseek/deepseek-v4.1-flash-1017`, on a real product's eight production tests, three runs beside two on Kimi K3.1 Pro: the same tests passed, in about two thirds of the time, with
 two or three more calls a run, and one call in sixty came back empty. Budgets stop a command cleanly before it exceeds them: `omniqa knowledge build --budget N`, `omniqa write --budget N`,
 `omniqa sync --budget N`, `omniqa test --max-calls N` (the tests it did not run to the end are listed, exit 1). To go back
 to cached runs, set a device's `replay` to `true` on the environment in `.omniqa/product.yaml` (`replay: { desktop: true }`,
@@ -798,14 +798,14 @@ To change a role's model, edit `models` in `omniqa.config.ts`:
 ```ts
 models: {
   default: { provider: "openai-compatible", model: "moonshotai/kimi-k3.1-pro", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", effort: "high" },
-  executor: { provider: "openai-compatible", model: "deepseek/deepseek-v4.1-flash-1017", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", effort: "high" },
+  executor: { provider: "openai-compatible", model: "~deepseek/deepseek-flash-latest", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", effort: "high" },
   reviewer: { provider: "openai-compatible", model: "anthropic/claude-opus-5.5", baseUrl: "https://openrouter.ai/api/v1", apiKeyEnv: "OPENROUTER_API_KEY", effort: "high" },
 },
 ```
 
-A cheaper executor saves the most on first runs; the reviewer is the quality gate, so it is the last role to make cheaper. Name a
-model by its snapshot where the provider has one, not by a name that moves to its next release (`~deepseek/deepseek-flash-latest`):
-another model answering changes which element a step takes and how an assert is judged, with nothing changed in the product.
+A cheaper executor saves the most on first runs; the reviewer is the quality gate, so it is the last role to make cheaper. The
+suggested executor moves to each new release of DeepSeek's Flash line, and another model answering can change which element a step takes
+and how an assert is judged, with nothing changed in the product: to hold it on one, name its snapshot (`deepseek/deepseek-v4.1-flash-1017`).
 Roles you leave out use `default`. `effort` is `none` (no reasoning), `low`, `medium`, `high`, `xhigh` or `max`. The executor's model reads a
 screenshot with every call, so it must read images; for Opus 4.6, Sonnet 4.6 and older, add `maxImageEdge: 1092` to its entry
 ([reference.md](reference.md#model-roles)).
