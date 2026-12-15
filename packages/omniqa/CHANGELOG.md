@@ -1,5 +1,18 @@
 # omniqa
 
+## 0.32.1
+
+### Patch Changes
+
+- 2824a06: The visual judge that `omniqa init` and `omniqa add visual` write runs on `~deepseek/deepseek-flash-latest`, the newest model of DeepSeek's Flash line, as the prober already did, in place of the `deepseek/deepseek-v4.1-flash-1017` snapshot; its hosts and its fallback to Kimi stay. A project made before keeps the models its `omniqa.config.ts` names.
+- 06a63d0: Through OpenRouter, `omniqa init` suggests `~deepseek/deepseek-flash-latest` for the executor, OpenRouter's name for the newest model of DeepSeek's Flash line, in place of the `deepseek/deepseek-v4.1-flash-1017` snapshot: a new Flash release answers each step and assert without an update of OmniQA. A project made before keeps the model its `omniqa.config.ts` names.
+- @omniqa/browser@0.32.1
+  - @omniqa/core@0.32.1
+  - @omniqa/device@0.32.1
+  - @omniqa/github@0.32.1
+  - @omniqa/gitlab@0.32.1
+  - @omniqa/web@0.32.1
+
 ## 0.32.0
 
 ### Minor Changes
