@@ -20,8 +20,8 @@ export { KNOWLEDGE_DIR, INDEX_FILE, chunkMarkdown, ftsQuery, buildIndex, openInd
 export type { Chunk, Hit, Search } from "./search.ts";
 export { createMemory } from "./memory.ts";
 export type { Memory, MemoryKind } from "./memory.ts";
-export { EXCLUDED_DIRS, listFiles, collectFacts, renderMap, recordedCommit, recordedOverview, ingest, repoDirsOf, fetchRepos, OVERVIEW_SCHEMA, INGEST_SYSTEM } from "./ingest.ts";
-export type { Listed, RepoFacts, IngestOptions, IngestResult } from "./ingest.ts";
+export { EXCLUDED_DIRS, listFiles, collectFacts, renderMap, recordedCommit, recordedOverview, ingest, ingestTests, testTitles, repoDirsOf, fetchRepos, OVERVIEW_SCHEMA, INGEST_SYSTEM } from "./ingest.ts";
+export type { Listed, RepoFacts, IngestOptions, IngestResult, TestTitle, TestsResult } from "./ingest.ts";
 export { STATIC_CAPS, displayRoute, normalizeRoute, isAuthName, dissectStatic, renderStaticSections, parseStaticSections } from "./dissect/static.ts";
 export type { Fact, StaticFacts, StaticCaps, ModelKind, IntegrationKind, PipelineKind } from "./dissect/static.ts";
 export { matchPath, crossReference, renderXref, parseEndpoints, parseForms } from "./dissect/xref.ts";

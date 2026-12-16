@@ -108,6 +108,8 @@ export interface Product {
   crawl: CrawlConfig;
   /** Repositories to map: local paths, or git urls cloned shallowly into .omniqa/repos/. */
   repos?: string[];
+  /** Repositories of the tests the team already has, apart from the product's: local paths, or git urls cloned shallowly into .omniqa/repos/. Their tests' titles are what is read. */
+  test_repos?: string[];
   /** Documentation sources: local files or directories (markdown, HTML, text; PDF through pdftotext) or urls. */
   docs?: string[];
   /** Free-form sections filled by ingest and crawl, e.g. routes, entities, features. */
@@ -294,7 +296,7 @@ function parseCrawl(v: unknown, accounts: Record<string, unknown>): CrawlConfig 
 export function parseProduct(text: string, env: Env): Product {
   const doc: unknown = parse(text);
   if (!isRecord(doc)) fail("top level must be a mapping");
-  const { name, environments, accounts, roles, crawl, repos, docs, ...sections } = doc;
+  const { name, environments, accounts, roles, crawl, repos, test_repos, docs, ...sections } = doc;
   if (typeof name !== "string" || name === "") fail('"name" is required');
   if (!isRecord(environments) || Object.keys(environments).length === 0) fail('"environments" needs at least one entry');
   const parsedEnvironments: Record<string, Environment> = {};
@@ -307,6 +309,7 @@ export function parseProduct(text: string, env: Env): Product {
     roles: stringList("roles", roles),
     crawl: parseCrawl(crawl, isRecord(accounts) ? accounts : {}),
     ...(repos === undefined ? {} : { repos: stringList("repos", repos) }),
+    ...(test_repos === undefined ? {} : { test_repos: stringList("test_repos", test_repos) }),
     ...(docs === undefined ? {} : { docs: stringList("docs", docs) }),
   };
 }

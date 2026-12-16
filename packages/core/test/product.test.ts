@@ -263,11 +263,13 @@ test("an environment may name the app each device platform opens there", () => {
   assert.throws(() => parseProduct("name: D\nenvironments:\n  s: { url: https://s, apps: [x] }\n", {}), /product\.yaml: environments\.s\.apps must be a mapping of platform to app/);
 });
 
-test("repos and docs are optional source lists", () => {
-  const p = parseProduct("name: D\nenvironments: { s: { url: https://s } }\nrepos: [../web, https://x/y.git]\ndocs: [./docs]\n", {});
-  assert.deepEqual([p.repos, p.docs], [["../web", "https://x/y.git"], ["./docs"]]);
+test("repos, test_repos and docs are optional source lists", () => {
+  const p = parseProduct("name: D\nenvironments: { s: { url: https://s } }\nrepos: [../web, https://x/y.git]\ntest_repos: [https://x/e2e.git]\ndocs: [./docs]\n", {});
+  assert.deepEqual([p.repos, p.test_repos, p.docs], [["../web", "https://x/y.git"], ["https://x/e2e.git"], ["./docs"]]);
   assert.equal("repos" in parseProduct("name: D\nenvironments: { s: { url: https://s } }\n", {}), false);
+  assert.equal("test_repos" in parseProduct("name: D\nenvironments: { s: { url: https://s } }\n", {}), false);
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: https://s } }\nrepos: x\n", {}), /product\.yaml: repos must be a list of strings/);
+  assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: https://s } }\ntest_repos: x\n", {}), /product\.yaml: test_repos must be a list of strings/);
 });
 
 const HEAD = "# The accounts OmniQA signs in with. Each field names a variable of .env: no value is written here.\n# An account holds what its sign-in takes: an email, a username or a phone, with a password or a one-time code (code).\n# On an environment that allows mutations, a test may change or delete what these accounts own.\n";
