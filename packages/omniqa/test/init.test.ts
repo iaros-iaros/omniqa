@@ -1210,6 +1210,17 @@ test("a documentation url OmniQA cannot read is said at once and not taken: a pa
   }
 });
 
+test("a link in a note is said not to be opened, and the note is kept as text for the agents", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
+  await linkOmniqa(dir);
+  const repo = await mkdtemp(join(tmpdir(), "omniqa-repo-"));
+  await writeFile(join(dir, "guide.md"), "# Guide\n");
+  const note = "the flows are written up at https://wiki.example.test/qa";
+  const r = await runCliWith(["init"], dir, ANSWERS(repo).map((a) => (a === "test accounts have no payment method" ? note : a)));
+  assert.ok(flat(r.stdout).includes(`› ! Notes are not opened, so the agents read this link as text. List a repository under repos: or test_repos:, or a page under docs:, in .omniqa/product.yaml: omniqa plan reads them. › `), flat(r.stdout));
+  assert.equal(parseInstructions(await readFile(join(dir, ".omniqa", "instructions.md"), "utf8")), `production signs in through Google only\n${note}`);
+});
+
 /** Enter through the interview of a project with staging and production from the flags, up to the kinds question. */
 const TO_KINDS = Array.from({ length: 15 }, () => "");
 

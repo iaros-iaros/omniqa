@@ -257,7 +257,8 @@ provider by number, 1. Anthropic (`ANTHROPIC_API_KEY`), 2. OpenAI (`https://api.
 it asks; the model and effort per role (`<model id> [effort]`, a refused effort asked again; with visual tests, their three
 roles after the others, Enter writing their own models on OpenRouter); and anything else the agents
 should know, one note a line (production signs in through Google only), written outside the comment of
-`.omniqa/instructions.md`. It asks for no account: the `plan` stage looks for them first ([test accounts](#test-accounts)),
+`.omniqa/instructions.md`; a note with a link is kept, with a line that nothing opens it and that a repository goes under
+`repos:` or `test_repos:` and a page under `docs:`. It asks for no account: the `plan` stage looks for them first ([test accounts](#test-accounts)),
 and the accounts in answers an older OmniQA stored are written to `.omniqa/test-accounts.yaml`. Piped input that ends before a question without a default (an environment's url, another API's
 url or model) stops the interview there. The answers write the files above, `repos:`, `test_repos:` and `docs:` source lists into
 `product.yaml`, and `onboarding: { stage, answers, updatedAt }` into `.omniqa/state.json` (names only, no secrets).

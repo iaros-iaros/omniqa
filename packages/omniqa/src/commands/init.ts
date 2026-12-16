@@ -497,18 +497,16 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const yes = async (q: Question, def: boolean): Promise<boolean> => /^y(es)?$/i.test(await ask(q, def ? "y" : "n"));
   const choice = <T extends string>(q: Question, options: T[], def: T): Promise<T> => askUntil(q, def, (answer) => options.find((option) => option === answer.toLowerCase()), `please answer one of ${options.join(", ")}`);
   /** The block once, then a line an entry until an empty one. */
-  /** A list question: an answer a line until Enter. An answer `refuse` has something to say of is said and not taken. */
-  const list = async (q: Question, initial: string[], refuse?: (answer: string) => Promise<string | undefined>): Promise<string[]> => {
+  /** A list question: an answer a line until Enter. What `look` says of an answer is said, and an answer it does not take is left out. */
+  const list = async (q: Question, initial: string[], look?: (answer: string) => Promise<{ say: string; take: boolean } | undefined>): Promise<string[]> => {
     say(["", ...questionLines(q)]);
     const out = [...initial];
     for (;;) {
       const answer = await typed(promptLine(), "");
       if (answer === "") return out;
-      const refused = await refuse?.(answer);
-      if (refused !== undefined) {
-        say(noteLines(refused));
-        continue;
-      }
+      const seen = await look?.(answer);
+      if (seen !== undefined) say(noteLines(seen.say));
+      if (seen?.take === false) continue;
       if (/\.pdf$/i.test(answer)) say(noteLines("PDFs are read through pdftotext (poppler) when it is installed; otherwise they are listed as unreadable"));
       out.push(answer);
     }
@@ -548,7 +546,7 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
     const problem = await docLinkProblem(answer, { render: docPages.render });
     if (problem === undefined) return undefined;
     const instead = "save the page as a PDF or markdown file in this folder and give its path instead.";
-    return `${answer} ${problem}, so OmniQA can't read it. ${/^(answered|could not)/.test(problem) ? `Check the url, or ${instead}` : `${instead.charAt(0).toUpperCase()}${instead.slice(1)}`}`;
+    return { say: `${answer} ${problem}, so OmniQA can't read it. ${/^(answered|could not)/.test(problem) ? `Check the url, or ${instead}` : `${instead.charAt(0).toUpperCase()}${instead.slice(1)}`}`, take: false };
   }).finally(() => docPages.close());
   next("CI");
   const ci = await choice({ title: "CI of this project's repository", help: CI_CHOICES.join(", ") }, CI_CHOICES, (o.ciFlag as Ci | undefined) ?? ciDefault(repos, o.remote));
@@ -626,7 +624,8 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   }
   next("Last details");
   const testId = await ask({ title: "Test id attribute" }, d.testId);
-  const notes = await list({ title: "Anything else the agents should know?", help: "A note on each line, Enter when done, e.g. production signs in through Google only. Written to .omniqa/instructions.md, which every model prompt carries." }, d.notes);
+  // Nothing opens a link in a note: said as it is typed, with where a repository or a page is read.
+  const notes = await list({ title: "Anything else the agents should know?", help: "A note on each line, Enter when done, e.g. production signs in through Google only. Written to .omniqa/instructions.md, which every model prompt carries." }, d.notes, async (answer) => (/https?:\/\//i.test(answer) ? { say: `Notes are not opened, so the agents read this link as text. List a repository under repos: or test_repos:, or a page under docs:, in ${PRODUCT_FILE}: omniqa plan reads them.`, take: true } : undefined));
   const a: Answers = { name, environments, repos, docs, api, devices, apps, accounts, provider, keyEnv, models, testId, ci, pages, notes };
   if (visual !== undefined) a.visual = visual;
   if (runnerTags.length > 0) a.runnerTags = runnerTags;
