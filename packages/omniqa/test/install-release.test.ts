@@ -1,5 +1,6 @@
 // scripts/install-release.sh, the file a release publishes as install.sh: run as `curl … | sh` runs it (the script on sh's
-// stdin), in a home folder of the test's own, against a folder of archives where a release's files would be. The archive is
+// stdin), in a home folder of the test's own, against a folder of archives where a release's files would be; and omniqa
+// update, which downloads the newest release's install.sh and runs it so. The archive is
 // a stand-in whose omniqa answers --version alone: what the real one holds is scripts/build-release.sh's, which
 // scripts/smoke-install.sh installs and runs.
 import { test } from "node:test";
@@ -11,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { pkgDir, type Run } from "./helpers.ts";
+import { pkgDir, runCli, type Run } from "./helpers.ts";
 
 const SCRIPT = join(pkgDir, "..", "..", "scripts", "install-release.sh");
 /** The archive this machine takes. */
@@ -182,4 +183,46 @@ test("a machine OmniQA has no download for is told which machines it runs on", a
   assert.equal(r.code, 1);
   assert.equal(r.stderr, "omniqa: there is no download for SunOS sun4v: OmniQA runs on macOS and Linux, on ARM and Intel processors (on Windows, under WSL 2)\n");
   assert.ok(!existsSync(join(dir, ".omniqa")));
+});
+
+/** A release's folder as scripts/build-release.sh writes it: the archive, and the repository's installer with the version in it. */
+async function published(version: string): Promise<string> {
+  const dir = await release(version);
+  await writeFile(join(dir, "install.sh"), (await readFile(SCRIPT, "utf8")).replace(/^ {2}version=.*$/m, `  version=${version}`));
+  return dir;
+}
+
+/** omniqa update on the install in the home folder `dir`, with the release in `from` as the newest: that folder's startup file in place of this machine's. */
+const update = (dir: string, from: string, env: NodeJS.ProcessEnv = {}): Promise<Run> =>
+  runCli(["update"], dir, { HOME: dir, ZDOTDIR: dir, SHELL: "/bin/zsh", TMPDIR: join(dir, "tmp"), OMNIQA_INSTALL: join(dir, ".omniqa"), OMNIQA_RELEASE_URL: pathToFileURL(from).href, ...env });
+
+test("omniqa update runs the newest release's installer on the install it updates, and says so when that install is the newest", async () => {
+  const dir = await home();
+  assert.equal((await install(dir, { OMNIQA_RELEASE_URL: pathToFileURL(await release("1.0.0")).href })).code, 0);
+  const newest = await published("1.0.1");
+  const r = await update(dir, newest);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`^omniqa 1\\.0\\.0 → 1\\.0\\.1\\nomniqa 1\\.0\\.1 installed in ${dir}/\\.omniqa\\n`));
+  assert.equal(await versionOf(dir), "1.0.1");
+  const again = await update(dir, newest);
+  assert.deepEqual([again.code, again.stdout, again.stderr], [0, "omniqa 1.0.1 is the latest\n", ""]);
+});
+
+test("omniqa update changes nothing where it cannot: a clone, a folder that holds no install, a release it cannot download or that names no version", async () => {
+  const dir = await home();
+  assert.equal((await install(dir, { OMNIQA_RELEASE_URL: pathToFileURL(await release("1.0.0")).href })).code, 0);
+  const root = join(pkgDir, "..", "..");
+  const clone = await runCli(["update"], dir, { HOME: dir });
+  assert.deepEqual([clone.code, clone.stderr], [1, `omniqa update: this OmniQA runs from ${root}, a clone and not an install: git pull and ./install.sh there update it\n`]);
+  const empty = await mkdtemp(join(tmpdir(), "omniqa-none-"));
+  const none = await update(dir, await published("1.0.1"), { OMNIQA_INSTALL: empty });
+  assert.deepEqual([none.code, none.stderr], [1, `omniqa update: ${empty} (OMNIQA_INSTALL) holds no install of OmniQA: the install line of docs/install.md puts one there\n`]);
+  const bare = await release("1.0.1");
+  const missing = await update(dir, bare);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, new RegExp(`^omniqa update: could not download ${pathToFileURL(bare).href}/install\\.sh: ENOENT[^\\n]*\\n$`));
+  await writeFile(join(bare, "install.sh"), await readFile(SCRIPT, "utf8"));
+  const unnamed = await update(dir, bare);
+  assert.deepEqual([unnamed.code, unnamed.stderr], [1, `omniqa update: ${pathToFileURL(bare).href}/install.sh names no version to compare with 1.0.0\n`]);
+  assert.equal(await versionOf(dir), "1.0.0");
 });

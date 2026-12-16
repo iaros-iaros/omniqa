@@ -70,8 +70,14 @@ no omniqa.config.ts here: run omniqa init here to start a project
 
 ### Update
 
-Run the install line again: it replaces what the earlier install put in `~/.omniqa`, after the new OmniQA has started
-once on the machine. A new OmniQA may pin a new Chrome: `omniqa doctor` says so, and `omniqa install` fetches it.
+```bash
+omniqa update
+```
+
+It says `omniqa 0.35.0 is the latest` when yours is the newest release. Otherwise it says `omniqa 0.34.0 → 0.35.0` and runs
+the newest release's installer on the folder your OmniQA is installed in, as the install line does: it replaces what the
+earlier install put there, after the new OmniQA has started once on the machine. An install from before `omniqa update`
+takes the install line once more. A new OmniQA may pin a new Chrome: `omniqa doctor` says so, and `omniqa install` fetches it.
 
 An OmniQA from npm (0.28 or earlier) is another install, which gets no new version: `npm uninstall -g omniqa` removes it,
 and `omniqa init --force` in a project writes again the CI files and `.mcp.json`, which named npm.

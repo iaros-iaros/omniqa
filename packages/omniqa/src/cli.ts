@@ -24,6 +24,7 @@ import { serve } from "./commands/serve.ts";
 import { status } from "./commands/status.ts";
 import { sync } from "./commands/sync.ts";
 import { runTests } from "./commands/test.ts";
+import { update } from "./commands/update.ts";
 import { visual } from "./commands/visual.ts";
 import { write } from "./commands/write.ts";
 import { linkOmniqa, PACKAGE_DIR } from "./link.ts";
@@ -82,6 +83,8 @@ Commands
   doctor  Check Bun, config, product.yaml, model keys, browsers, git tokens, index and instructions; exit 1 with the problems;
             in a folder without a project: Bun, the omniqa build, Chrome for Testing, git and what the machine needs before omniqa init
   install  Download the Chrome for Testing build this OmniQA pins into ~/.cache/omniqa/browsers (firefox: the pinned Firefox instead; --with-deps: Linux libraries too; --force)
+  update  Update this OmniQA to the newest release: says so when it is the newest, otherwise runs that release's installer on
+            the folder this OmniQA is installed in
   ask     One question to the QA agent: omniqa ask "what is covered and what failed last?"
   chat    A conversation with the QA agent (/status, /runs, /quit); it can run tests and explain runs behind a reviewer
   sync    The changelog pipeline: a product change (a deploy's --to <sha>, a webhook, a poll of the git host or --from <sha>): the tests run first (the impacted cases, or the suite with --suite), failures are fixed, the knowledge rewritten where the change lands, what changed in the tests persisted, the channel told how it ended (see omniqa sync --help)
@@ -149,6 +152,8 @@ async function main(argv: string[]): Promise<number> {
       return scheme(rest, process.cwd());
     case "install":
       return install(rest, process.cwd());
+    case "update":
+      return update(rest, process.cwd());
     case "doctor":
       return doctor(rest, process.cwd());
     case "migrate":
