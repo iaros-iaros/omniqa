@@ -154,6 +154,15 @@ test("checkPlan names the structural problems: api without scope, a mutating pro
   assert.deepEqual(checkPlan(allowed, { scope: { api: false }, environments: { production: { tier: "prod", mutations: true } } }), []);
 });
 
+const signedIn = (tier: "dev" | "prod") => buildPlan({ suites: [{ slug: "s", title: "S", cases: [{ title: "x", type: "e2e", priority: "P0", tier, tags: [], mutating: false, preconditions: "account pro (member) with a subscription", knowledge: [], routes: ["/x"] }] }] }, header);
+
+test("checkPlan refuses a case signed in as an account on a tier none of whose environments has it", () => {
+  const where = { ...ctx, accounts: { pro: ["production"] } };
+  assert.deepEqual(checkPlan(signedIn("dev"), where), ["case s-1 signs in as pro, which is on production only: no environment of the dev tier has it; plan it on a tier that has it, or with another account"]);
+  assert.deepEqual(checkPlan(signedIn("prod"), where), []);
+  assert.deepEqual(checkPlan(signedIn("dev"), ctx), [], "an account that names no environment is on every one");
+});
+
 test("summarizePlan counts by tier, priority, type and status; renderPlanSummary is one line", () => {
   const plan = buildPlan(draft, header);
   plan.suites[1]!.cases[0]!.status = "written";

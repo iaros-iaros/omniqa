@@ -1192,7 +1192,7 @@ ${scopeLine}});
 `,
     ".omniqa/product.yaml": `name: ${JSON.stringify(a.name)}
 environments:
-${a.environments.map((e, i) => environmentBlock(e, i === 0, replayed)).join("")}${productionExample}${accountLines}${sources}# crawl:                  # omniqa crawl and the knowledge build's crawl: read-only; omniqa crawl logs in as \`account\` (default: the first account)
+${a.environments.map((e, i) => environmentBlock(e, i === 0, replayed)).join("")}${productionExample}${accountLines}${sources}# crawl:                  # omniqa crawl and the knowledge build's crawl: read-only; omniqa crawl logs in as \`account\` (default: the first account the environment has)
 #   max_pages: 50
 #   max_depth: 3
 #   exclude: [/admin]     # path substrings, on top of logout, delete and payment routes

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNotes, accountOn, ACCOUNTS_FILE, addAccounts, addHosts, DEFAULT_CRAWL_EXCLUDES, HOSTS_FILE, mergeAccounts, readAccounts, readProduct, parseProduct, parseHosts, readHosts, loadProduct, productForModels, productSecrets, replays, replayWords, resolveEnvironmentUrl, selectEnvironment, switchedOn, tierEnvironment } from "../src/product.ts";
+import { accountNotes, accountOn, ACCOUNTS_FILE, addAccounts, addHosts, describeAccount, DEFAULT_CRAWL_EXCLUDES, HOSTS_FILE, mergeAccounts, readAccounts, readProduct, parseProduct, parseHosts, readHosts, loadProduct, productForModels, productSecrets, replays, replayWords, resolveEnvironmentUrl, selectEnvironment, switchedOn, tierEnvironment } from "../src/product.ts";
 
 const minimal = `
 name: Demo
@@ -334,6 +334,7 @@ test("an account may write who signs in as it is and name the environments it ex
   assert.ok(!productSecrets(p).includes("prod"), "where an account exists is no value to hide");
   assert.deepEqual(await readAccounts(dir), { pro: { password: "PRO_PASSWORD" }, free: { email: "FREE_EMAIL", password: "FREE_PASSWORD" } }, "the variables, which .env.example and the keys step name: a value written as it is is none");
   assert.deepEqual(accountNotes(readProduct(dir)), { pro: "role member; a preloaded subscription" });
+  assert.deepEqual([describeAccount(p, "pro", "role member; a preloaded subscription"), describeAccount(p, "free")], ["pro (username, password; on prod only; role member; a preloaded subscription)", "free (email, password)"], "what a model reads of an account: field names, where it exists, its note; never a value");
   await writeFile(join(dir, ACCOUNTS_FILE), "pro: { username: pro, password: $PRO_PASSWORD, environments: [staging] }\n");
   await assert.rejects(loadProduct(dir, env), /^Error: product\.yaml: accounts\.pro\.environments names staging, which is not an environment \(prod, dev\)$/);
 });

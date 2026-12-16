@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import { buildPlan, carryStatuses, testsKnowledgeFile, caseNumbering, changeHunks, changeSetLines, checkPlan, chunkMarkdown, docSources, draftProblems, INDEX_FILE, KNOWLEDGE_DIR, leftOutLines, MAX_LEFT_OUT, openIndex, parsePlan, PLAN_SCHEMA, planPath, productSummary, readCrawl, readInstructions, readPlan, readState, recordedCommit, renderHits, renderPlan, renderPlanSummary, REVIEW_SCHEMA, runAgent, testIds, TIERS, writePlan, type AgentTool, type ChangeSet, type CrawlPage, type JsonSchema, type Models, type OmniqaConfig, type Plan, type PlanCase, type DraftCase, type PlanDraft, type Product, type ReviewVerdict, type Tier, type Transcript } from "@omniqa/core";
+import { accountNotes, buildPlan, carryStatuses, describeAccount, readProduct, testsKnowledgeFile, caseNumbering, changeHunks, changeSetLines, checkPlan, chunkMarkdown, docSources, draftProblems, INDEX_FILE, onlyOn, KNOWLEDGE_DIR, leftOutLines, MAX_LEFT_OUT, openIndex, parsePlan, PLAN_SCHEMA, planPath, productSummary, readCrawl, readInstructions, readPlan, readState, recordedCommit, renderHits, renderPlan, renderPlanSummary, REVIEW_SCHEMA, runAgent, testIds, TIERS, writePlan, type AgentTool, type ChangeSet, type CrawlPage, type JsonSchema, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanContext, type DraftCase, type PlanDraft, type Product, type ReviewVerdict, type Tier, type Transcript } from "@omniqa/core";
 import { signsIn } from "@omniqa/web";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
 import { newCaseDevices } from "./devices.ts";
@@ -113,11 +113,21 @@ const passwordRoutes = (pages: Pick<CrawlPage, "route" | "forms">[]): string[] =
  * ponytail: the crawled pages decide; a login page the guest crawl never reached (no link leads there) reads as "no password field"
  * and the planner is sent to the knowledge. Crawl crawl.login_path as a seed when a plan is misled by that.
  */
-export function signInFacts(product: Pick<Product, "accounts">, pages: Pick<CrawlPage, "route" | "forms">[]): string {
+/** What checkPlan holds a plan to: the kinds on, each environment's tier and switch, where the accounts that say so exist. */
+const planContext = (product: Product, config: OmniqaConfig): PlanContext => ({
+  scope: config.scope,
+  environments: Object.fromEntries(Object.entries(product.environments).map(([n, e]) => [n, { tier: e.tier, mutations: e.mutations }])),
+  ...(product.accountEnvironments === undefined ? {} : { accounts: product.accountEnvironments }),
+});
+
+export function signInFacts(product: Pick<Product, "accounts" | "accountEnvironments">, pages: Pick<CrawlPage, "route" | "forms">[]): string {
   // The login step signs in with what an account holds, a password or a one-time code; an account with neither is one no test signs in as.
   const accounts = Object.keys(product.accounts).filter((name) => signsIn(product.accounts[name] as Record<string, string>));
   const idle = Object.keys(product.accounts).filter((name) => !accounts.includes(name));
-  if (accounts.length > 0) return `Sign-in: a test signs in as a product.yaml account (${accounts.join(", ")}) through its login step; a case names the account in its preconditions (account ${accounts[0]}).${idle.length === 0 ? "" : ` No test signs in as ${idle.join(", ")}: ${idle.length === 1 ? "it holds" : "they hold"} no password and no one-time code.`}`;
+  // An account that exists on some environments only (its preloaded data is there and nowhere else) is signed in as there alone.
+  const some = accounts.filter((name) => product.accountEnvironments?.[name] !== undefined);
+  const where = some.length === 0 ? "" : ` ${some.map((name) => `${name} is ${onlyOn(product, name)}`).join("; ")}: a case signs in as ${some.length === 1 ? "it" : "each"} on a tier of its environments alone.`;
+  if (accounts.length > 0) return `Sign-in: a test signs in as a product.yaml account (${accounts.join(", ")}) through its login step; a case names the account in its preconditions (account ${accounts[0]}).${where}${idle.length === 0 ? "" : ` No test signs in as ${idle.join(", ")}: ${idle.length === 1 ? "it holds" : "they hold"} no password and no one-time code.`}`;
   const none = `product.yaml has no account${idle.length === 0 ? "" : ` a test signs in as (${idle.join(", ")} ${idle.length === 1 ? "holds" : "hold"} no password and no one-time code)`}`;
   const seen = passwordRoutes(pages);
   if (seen.length > 0) return `Sign-in: ${none} and the login takes a password (the crawl saw a password field on ${seen.join(", ")}), which a test never types: no case with a signed-in actor can be written until an account is added to .omniqa/test-accounts.yaml.`;
@@ -171,7 +181,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
     await indexProject(o.cwd);
     index = openIndex(join(o.cwd, INDEX_FILE));
   }
-  const ctx = { scope: o.config.scope, environments: Object.fromEntries(Object.entries(o.product.environments).map(([n, e]) => [n, { tier: e.tier, mutations: e.mutations }])) };
+  const ctx = planContext(o.product, o.config);
 
   /** The routes of the crawl, then those of each further environment the groundwork crawled (crawl/<name>/): what production shows and the stage lacks is among them. */
   async function routes(): Promise<string> {
@@ -222,7 +232,8 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
       description: "The product under test: environments with tier, read-only flag and explore, projects, scope, accounts with their roles and field names (never values), how a test can sign in (the Sign-in line), repositories and documentation sources.",
       schema: object({}),
       run: async () => {
-        const accounts = Object.entries(o.product.accounts).map(([n, f]) => `${n} (${Object.keys(f).join(", ")})`);
+        const notes = accountNotes(readProduct(o.cwd));
+        const accounts = Object.keys(o.product.accounts).map((n) => describeAccount(o.product, n, notes[n]));
         return [
           productSummary(o.product, o.config.projects),
           `Scope: e2e${o.config.scope.api ? ", api" : ""}`,
@@ -462,7 +473,7 @@ export async function proposeCases(o: ProposeOptions): Promise<{ plan: Plan; add
   ].join("\n");
   const system = [skill.trim(), productSummary(o.product, o.config.projects), ...(instructions === undefined ? [] : [`Project instructions (.omniqa/instructions.md):\n${instructions}`])].join("\n\n");
   const answer = await o.models.complete<{ cases: Addition[] }>("writer", { system, prompt, schema: ADDITIONS_SCHEMA, maxTokens: 8_000 });
-  const context = { scope: o.config.scope, environments: Object.fromEntries(Object.entries(o.product.environments).map(([n, e]) => [n, { tier: e.tier, mutations: e.mutations }])) };
+  const context = planContext(o.product, o.config);
   // what the plan on disk already breaks is not a proposal's fault
   const standing = checkPlan(plan, context);
   const cited = new Set([...touched, ...o.additions.routes]);

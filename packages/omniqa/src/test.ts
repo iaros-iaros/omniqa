@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { requestApi, type ApiCall, type APIRequestContext, type APIResponse, type ContextOptions } from "@omniqa/browser";
-import { createAgent, createMemory, createModels, fileKind, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
+import { accountOn, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type DeviceEngine } from "@omniqa/device";
 import { contextOptionsFor, createWebEngine, expectLogin, hostPatterns, linkedPatterns, pageApi, seedContext, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
 import { authFile, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
@@ -300,6 +300,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       const product = parseProduct(omniqa.product, process.env);
       const fields = product.accounts[account];
       if (fields === undefined) throw new Error(`omniqa: account ${JSON.stringify(account)} is not in product.yaml`);
+      if (!accountOn(product, account, omniqa.environment.name)) throw new Error(`omniqa: account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${omniqa.environment.name}`);
       const page = await s.get<PageLike>("page");
       try {
         return await expectLogin(page, urlFor(omniqa) as string, product.crawl.loginPath, fields, account, { ...o, ...(product.crawl.signedIn === undefined ? {} : { signedIn: product.crawl.signedIn }) });

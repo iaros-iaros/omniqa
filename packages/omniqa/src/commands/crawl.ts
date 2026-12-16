@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { stderr, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { KNOWLEDGE_DIR, loadProduct, recordKnowledge, redactor, resolveEnvironmentUrl, selectEnvironment, productSecrets } from "@omniqa/core";
+import { accountOn, KNOWLEDGE_DIR, loadProduct, onlyOn, recordKnowledge, redactor, resolveEnvironmentUrl, selectEnvironment, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, launchBrowser, type CrawlOptions } from "@omniqa/web";
 import { gatherHosts } from "./knowledge.ts";
 import { indexProject } from "./reindex.ts";
@@ -18,7 +18,7 @@ const USAGE = `omniqa crawl [options]
   --env <name>            product.yaml environment (default: the first with explore on, dev tier first, else the first)
   --max-pages <n>         page budget (default: crawl.max_pages, 50)
   --max-depth <n>         link depth from the base url (default: crawl.max_depth, 3)
-  --account <name>        log in as this product.yaml account (default: crawl.account, else the first account)
+  --account <name>        log in as this product.yaml account (default: crawl.account, else the first account, of those the environment has)
   --no-login              crawl as a guest
 `;
 
@@ -56,9 +56,10 @@ export async function crawl(args: string[], cwd: string): Promise<number> {
   let options: CrawlOptions;
   try {
     const product = await loadProduct(cwd, env);
-    const { environment } = selectEnvironment(product, values.env);
-    const accountName = values["no-login"] === true ? undefined : (values.account ?? product.crawl.account);
+    const { name, environment } = selectEnvironment(product, values.env);
+    const accountName = values["no-login"] === true ? undefined : (values.account ?? [product.crawl.account, ...Object.keys(product.accounts)].find((n) => n !== undefined && accountOn(product, n, name)));
     if (accountName !== undefined && product.accounts[accountName] === undefined) throw new Error(`account ${JSON.stringify(accountName)} is not in product.yaml`);
+    if (accountName !== undefined && !accountOn(product, accountName, name)) throw new Error(`account ${JSON.stringify(accountName)} is ${onlyOn(product, accountName)}, not on ${name}`);
     options = {
       baseUrl: resolveEnvironmentUrl(environment, env.OMNIQA_BRANCH ? { branch: env.OMNIQA_BRANCH } : {}),
       outDir: join(cwd, KNOWLEDGE_DIR, "crawl"),

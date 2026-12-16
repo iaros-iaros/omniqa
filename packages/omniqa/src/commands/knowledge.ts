@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { stderr, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, budgeted, addHosts, BudgetExceeded, changelogGitEnv, createModels, docSources, HOSTS_FILE, ingest, ingestDocs, KNOWLEDGE_DIR, knowledgeCommit, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, PRODUCT_FILE, parseStaticSections, readState, recordKnowledge, redactor, renderReview, resolveEnvironmentUrl, RUNS_DIR, schemeCounts, secretValues, selectEnvironment, stampMaps, tierEnvironment, transcriptName, withReview, writeCoverageFile, type Environment, type KnowledgeCounts, type Product, type ReviewVerdict, type Scheme, type SchemeState, type StaticFacts, productSecrets } from "@omniqa/core";
+import { accountOn, ACCOUNTS_FILE, budgeted, onlyOn, addHosts, BudgetExceeded, changelogGitEnv, createModels, docSources, HOSTS_FILE, ingest, ingestDocs, KNOWLEDGE_DIR, knowledgeCommit, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, PRODUCT_FILE, parseStaticSections, readState, recordKnowledge, redactor, renderReview, resolveEnvironmentUrl, RUNS_DIR, schemeCounts, secretValues, selectEnvironment, stampMaps, tierEnvironment, transcriptName, withReview, writeCoverageFile, type Environment, type KnowledgeCounts, type Product, type ReviewVerdict, type Scheme, type SchemeState, type StaticFacts, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, createNetMap, launchBrowser, linkedHostsOf, writeNetMap, type ContextOptions, type CrawlResult, type PageLike } from "@omniqa/web";
 import { createKnowledgeCreator, pageRenderer, rebuildXref, SAVE_IT, xrefLine } from "../knowledge.ts";
 import { indexProject } from "./reindex.ts";
@@ -86,9 +86,12 @@ interface Pass {
   account?: { name: string; fields: Record<string, string>; loginPath: string; signedIn?: string };
 }
 
-/** A guest, then each account, each into a folder of its own under `root`; the first account's pages are `root` itself (the guest's, when there is no account). */
-function passesOf(product: Product, root: string): Pass[] {
-  const accounts = Object.entries(product.accounts);
+/**
+ * A guest, then each account the environment has, each into a folder of its own under `root`; the first account's pages
+ * are `root` itself (the guest's, when there is no account).
+ */
+export function passesOf(product: Product, root: string, environment: string): Pass[] {
+  const accounts = Object.entries(product.accounts).filter(([name]) => accountOn(product, name, environment));
   return [
     { as: "guest", outDir: accounts.length === 0 ? root : join(root, "guest") },
     ...accounts.map(([name, fields], i) => ({ as: name, outDir: i === 0 ? root : join(root, name), account: { name, fields, loginPath: product.crawl.loginPath, ...(product.crawl.signedIn === undefined ? {} : { signedIn: product.crawl.signedIn }) } })),
@@ -215,7 +218,7 @@ export async function buildKnowledge(cwd: string, env: NodeJS.ProcessEnv, o: Bui
   // and writes nothing. A build that went on over a site that was down wrote empty request files and paid for a scheme of them.
   if (chosen !== undefined) {
     const baseUrl = resolveEnvironmentUrl(chosen.environment, branch);
-    const passes = passesOf(product, join(knowledgeDir, "crawl"));
+    const passes = passesOf(product, join(knowledgeDir, "crawl"), chosen.name);
     const no = noCrawl(chosen.name, baseUrl, passes, await look(chosen.name, chosen.environment, baseUrl, passes));
     if (no !== undefined) throw new Error(stopLine(no, "Nothing was rewritten"));
   }
@@ -272,7 +275,7 @@ export async function buildKnowledge(cwd: string, env: NodeJS.ProcessEnv, o: Bui
       const { name: envName, environment } = chosen;
       const baseUrl = resolveEnvironmentUrl(environment, branch);
       const capture = createNetMap(baseUrl);
-      const passes = passesOf(product, join(knowledgeDir, "crawl"));
+      const passes = passesOf(product, join(knowledgeDir, "crawl"), envName);
       const results = await crawlPasses(passes, (page, pass) => crawlSite(page, { baseUrl, outDir: pass.outDir, maxPages: product.crawl.maxPages, maxDepth: product.crawl.maxDepth, exclude: product.crawl.exclude, deny: environment.deny, seeds: product.crawl.seeds, seed: environment, capture, redact, stamp, ...(pass.account === undefined ? {} : { account: pass.account }), log: (l) => progress(`crawl ${envName} as ${pass.as}: ${l}`) }), contextOptionsFor(environment, baseUrl));
       // The site was there a moment ago (pass 0) and is not now, or an account no longer signs in: what is on disk of the requests and the scheme stays.
       const gone = noCrawl(envName, baseUrl, passes, results);
@@ -281,7 +284,10 @@ export async function buildKnowledge(cwd: string, env: NodeJS.ProcessEnv, o: Bui
       const net = await writeNetMap(capture, knowledgeDir, stamp, { log: o.log, redact });
       // Who the crawl was made as: a guest the product keeps out is named with why, not among the actors.
       const walkedAs = passes.filter((_, i) => results[i]?.unreachable === undefined).map((p) => p.as);
-      const notAs = passes.flatMap((p, i) => (results[i]?.unreachable === undefined ? [] : [`${p.as} (${results[i]?.unreachable})`]));
+      const notAs = [
+        ...passes.flatMap((p, i) => (results[i]?.unreachable === undefined ? [] : [`${p.as} (${results[i]?.unreachable})`])),
+        ...Object.keys(product.accounts).filter((name) => !accountOn(product, name, envName)).map((name) => `${name} (${onlyOn(product, name)})`),
+      ];
       report.crawl = { environment: envName, actors: walkedAs, pages, requests: net.requests, endpoints: net.endpoints, scripts: net.scripts, sourceMaps: net.sourceMaps, forms: net.forms, edges: net.edges };
       await recordKnowledge(cwd, { lastCrawl: new Date().toISOString(), pages: results[passes.findIndex((p) => p.outDir === join(knowledgeDir, "crawl"))]?.pages ?? 0 });
       o.out(`crawl ${envName} as ${walkedAs.join(", ")}: ${pages} pages, ${net.requests} requests, ${net.endpoints} endpoints, ${plural(net.scripts, "script")} (${plural(net.sourceMaps, "source map")}), ${net.forms} forms, ${net.edges} links${notAs.length === 0 ? "" : `; not walked as ${notAs.join(", ")}`}`);

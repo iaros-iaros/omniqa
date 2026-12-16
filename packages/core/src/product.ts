@@ -276,6 +276,13 @@ function parseAccounts(v: unknown, env: Env, known: string[]): { accounts: Recor
 /** Whether an account is used on an environment: on every one, unless it names those it exists on. */
 export const accountOn = (product: Pick<Product, "accountEnvironments">, account: string, environment: string): boolean => product.accountEnvironments?.[account]?.includes(environment) ?? true;
 
+/** Where an account that names its environments exists, as the reason it is not used elsewhere: `on prod only`. */
+export const onlyOn = (product: Pick<Product, "accountEnvironments">, account: string): string => `on ${(product.accountEnvironments?.[account] ?? []).join(", ")} only`;
+
+/** An account as a model reads it: the names of its fields (never a value), where it exists when that is some environments, and its line's note. */
+export const describeAccount = (product: Pick<Product, "accounts" | "accountEnvironments">, name: string, note?: string): string =>
+  `${name} (${[Object.keys(product.accounts[name] ?? {}).join(", "), ...(product.accountEnvironments?.[name] === undefined ? [] : [onlyOn(product, name)]), ...(note === undefined ? [] : [note])].join("; ")})`;
+
 /** What the comment of each account's line says (its role, what it is for), from product.yaml's text as readProduct gives it. */
 export function accountNotes(text: string): Record<string, string> {
   const accounts = parseDocument(text).get("accounts", true);

@@ -227,6 +227,22 @@ test("omniqa knowledge build --env crawls a production-tier environment that exp
   }
 });
 
+test("an account that exists on other environments only is not walked as where the build crawls, and the crawl's line says so", async () => {
+  const yaml = join(dir, ".omniqa", "product.yaml");
+  const productYaml = await readFile(yaml, "utf8");
+  try {
+    await writeFile(yaml, productYaml.replace("\naccounts:\n", '\naccounts:\n  pro: { email: "pro@example.test", password: $OMNIQA_FREE_PASSWORD, environments: [prod] }\n'));
+    models.script("knowledge", [decide("write_scheme", scheme()), done("w")]);
+    models.script("review-knowledge", [{ verdict: "approve", feedback: "", evidence: "ok" }]);
+    const r = await runCli(["knowledge", "build", "--skip-static"], dir);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /(^|\n)crawl staging as guest, free: \d+ pages, [^\n]* links; not walked as pro \(on prod only\)\n/, r.stdout);
+    assert.ok(!existsSync(join(dir, ".omniqa", "knowledge", "crawl", "free", "home.md")), "free, the first account staging has, owns crawl/");
+  } finally {
+    await writeFile(yaml, productYaml);
+  }
+});
+
 const scriptScheme = (): void => {
   models.script("knowledge", [decide("write_scheme", scheme()), done("w")]);
   models.script("review-knowledge", [{ verdict: "approve", feedback: "", evidence: "ok" }]);

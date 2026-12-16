@@ -7,7 +7,7 @@ import { type ChangelogState, type ProposalsSection, type MarkerPush, type Synce
 import { contextOptionsFor, crawlSite, createNetMap, launchBrowser, writeNetMap, type BrowserLike, type CrawlResult } from "@omniqa/web";
 import { createGitHub } from "@omniqa/github";
 import { createGitLab, gitlabUrl } from "@omniqa/gitlab";
-import { gatherHosts, staticLine } from "./commands/knowledge.ts";
+import { gatherHosts, passesOf, staticLine } from "./commands/knowledge.ts";
 import { persistOutcome, selectGitHost } from "./commands/persist.ts";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
 import { persistedText } from "./commands/status.ts";
@@ -351,11 +351,7 @@ export async function updateKnowledge(ctx: SyncContext, r: Resolved, impact: Imp
     const baseUrl = resolveEnvironmentUrl(environment, ctx.env.OMNIQA_BRANCH ? { branch: ctx.env.OMNIQA_BRANCH } : {});
     const origin = new URL(baseUrl).origin;
     const capture = createNetMap(baseUrl);
-    const accounts = Object.entries(ctx.product.accounts);
-    const passes: { as: string; outDir: string; account?: { name: string; fields: Record<string, string>; loginPath: string } }[] = [
-      { as: "guest", outDir: accounts.length === 0 ? join(knowledgeDir, "crawl") : join(knowledgeDir, "crawl", "guest") },
-      ...accounts.map(([n, fields], i) => ({ as: n, outDir: i === 0 ? join(knowledgeDir, "crawl") : join(knowledgeDir, "crawl", n), account: { name: n, fields, loginPath: ctx.product.crawl.loginPath, ...(ctx.product.crawl.signedIn === undefined ? {} : { signedIn: ctx.product.crawl.signedIn }) } })),
-    ];
+    const passes = passesOf(ctx.product, join(knowledgeDir, "crawl"), envName);
     const tmp = await mkdtemp(join(tmpdir(), "omniqa-sync-crawl-"));
     const crawled = new Set<string>();
     /** The actors whose walk was not made (the site did not answer, an account did not sign in), each with why. */

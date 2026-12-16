@@ -1,6 +1,6 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-import { checkScheme, crossReference, docSources, INDEX_FILE, KNOWLEDGE_DIR, knowledgeCommit, knowledgeStamp, openIndex, parseEndpoints, parseForms, parseStaticSections, productSummary, readCrawl, readInstructions, readState, renderHits, renderScheme, renderXref, repoDirsOf, REVIEW_SCHEMA, runAgent, SCHEME_SCHEMA, schemeCounts, sectionsOf, type AgentTool, type JsonSchema, type Models, type OmniqaConfig, type Product, type ReviewVerdict, type Scheme, type Transcript, type XrefInputs, type RenderedPage } from "@omniqa/core";
+import { accountNotes, checkScheme, crossReference, describeAccount, readProduct, docSources, INDEX_FILE, KNOWLEDGE_DIR, knowledgeCommit, knowledgeStamp, openIndex, parseEndpoints, parseForms, parseStaticSections, productSummary, readCrawl, readInstructions, readState, renderHits, renderScheme, renderXref, repoDirsOf, REVIEW_SCHEMA, runAgent, SCHEME_SCHEMA, schemeCounts, sectionsOf, type AgentTool, type JsonSchema, type Models, type OmniqaConfig, type Product, type ReviewVerdict, type Scheme, type Transcript, type XrefInputs, type RenderedPage } from "@omniqa/core";
 import { launchBrowser, type BrowserLike } from "@omniqa/web";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
 import { loadSkill } from "./skills.ts";
@@ -157,7 +157,8 @@ export async function createKnowledgeCreator(o: KnowledgeCreatorOptions): Promis
       description: "The product under test: environments with tier, read-only flag and explore, projects, scope, accounts with their roles and field names (never values), repositories and documentation sources.",
       schema: object({}),
       run: async () => {
-        const accounts = Object.entries(o.product.accounts).map(([n, f]) => `${n} (${Object.keys(f).join(", ")})`);
+        const notes = accountNotes(readProduct(o.cwd));
+        const accounts = Object.keys(o.product.accounts).map((n) => describeAccount(o.product, n, notes[n]));
         return [
           productSummary(o.product, o.config.projects),
           `Scope: e2e${o.config.scope.api ? ", api" : ""}`,
