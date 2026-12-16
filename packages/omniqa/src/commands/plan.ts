@@ -284,7 +284,8 @@ const MAX_OFFERED = 10;
  * Where none is added, a person at a terminal may add accounts to the file before Enter. Nothing here stops the stage: an
  * account can be added any time.
  */
-async function lookForAccounts(cwd: string, o: StageOptions, models: Models, transcript: Transcript, product: Product): Promise<void> {
+/** `unread`: the team's suites the groundwork did not read whole, which the line that finds no account names apart. */
+async function lookForAccounts(cwd: string, o: StageOptions, models: Models, transcript: Transcript, product: Product, unread: string[]): Promise<void> {
   const team = (await suiteAccounts(cwd, product)).filter((a, i, all) => all.findIndex((b) => b.name === a.name) === i).slice(0, MAX_OFFERED);
   let found: FoundAccount[] | undefined;
   if (team.length < MAX_OFFERED) {
@@ -309,7 +310,11 @@ async function lookForAccounts(cwd: string, o: StageOptions, models: Models, tra
   for (const account of docs) if (await yes(`Found a test account in ${account.where}. Add it as ${JSON.stringify(account.name)}, role member?`)) fromDocs.push(account);
   wanted.push(...accountEntries(fromDocs));
   if (wanted.length > 0) return void (await addAccounts(cwd, wanted));
-  if (team.length === 0 && found?.length === 0) o.out(`    No test account found in the repository${(product.test_repos ?? []).length === 0 ? "" : ", the team's tests"} or the documents.`);
+  if (team.length === 0 && found?.length === 0) {
+    const looked = (product.test_repos ?? []).length > 0 && unread.length === 0 ? ", the team's tests" : "";
+    const apart = unread.length === 0 ? "" : `; ${unread.join(", ")} ${unread.length === 1 ? "was" : "were"} not read whole (the tests row above says why)`;
+    say(o, wrap(`No test account found in the repository${looked} or the documents${apart}.`, width() - 4).map((line) => `    ${line}`));
+  }
   if (o.terminal !== true) return;
   say(o, wrap(`Add accounts to ${ACCOUNTS_FILE} now and press Enter, or press Enter to go on as a guest only.`, width() - 4).map((line) => `    ${line}`));
   await o.reader.question(promptLine());
@@ -434,6 +439,7 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
   const secrets = [...secretValues(config, env), ...productSecrets(product)];
   const redact = redactor(secrets);
   const transcript = await openTranscript(join(cwd, RUNS_DIR), transcriptName("plan"), { redact });
+  const unread: string[] = [];
   if (from === "plan") {
     say(o, heading("Groundwork"));
     // A suite of the team's own is read whole, once a commit: the accounts it signs in with, where each exists, what deletes one.
@@ -441,11 +447,15 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
       try {
         const r = await readSuite({ tests, product, models: real, transcript, secrets, log: o.progress ?? o.log });
         const accounts = r.read?.accounts.length ?? 0;
-        if (r.why !== undefined) return `not read whole: ${r.why}`;
+        if (r.why !== undefined) {
+          unread.push(tests.name);
+          return `not read whole: ${r.why}`;
+        }
         const at = r.status === "unchanged" ? ` at ${r.read?.commit}` : "";
         return accounts === 0 ? `read whole${at}: no account found` : `read whole${at}: ${plural(accounts, "account")}`;
       } catch (err) {
         o.log(`reading the tests of ${tests.name} whole failed: ${firstLine((err as Error).message)}`);
+        unread.push(tests.name);
         return "not read whole: the model failed";
       }
     };
@@ -457,7 +467,7 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
     const looks = Object.keys(product.accounts).length === 0 && o.feedback === undefined && o.approve !== true;
     if (looks) {
       say(o, heading("Test accounts"));
-      await lookForAccounts(cwd, o, real, transcript, product);
+      await lookForAccounts(cwd, o, real, transcript, product, unread);
     }
     await nameAccountVars(cwd);
     // The file as it is now: with an account that was found, or that its owner added while the stage waited.

@@ -1150,7 +1150,8 @@ Where none is found, or each is refused:
 ```
 
 With `test_repos:` the first line names them too (`No test account found in the repository, the team's tests or the
-documents.`). The second sentence and its wait are a terminal's (stdin a TTY): the file is read again at Enter, and a plan is made with
+documents.`), and a suite the groundwork did not read whole apart (`No test account found in the repository or the
+documents; shop-e2e was not read whole (the tests row above says why).`). The second sentence and its wait are a terminal's (stdin a TTY): the file is read again at Enter, and a plan is made with
 what it holds. Piped or closed input is asked nothing. With no account either way, the stage says what the project
 gets (the `none` row) and goes on: nothing here stops it. `omniqa plan --approve` asks nothing and a round with
 `--feedback` revises the plan that is there, so neither looks for an account.
