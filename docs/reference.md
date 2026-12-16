@@ -1150,7 +1150,8 @@ Where none is found, or each is refused:
 ```
 
 With `test_repos:` the first line names them too (`No test account found in the repository, the team's tests or the
-documents.`). The second sentence and its wait are a terminal's (stdin a TTY): the file is read again at Enter, and a plan is made with
+documents.`), and a suite the groundwork did not read whole apart (`No test account found in the repository or the
+documents; shop-e2e was not read whole (the tests row above says why).`). The second sentence and its wait are a terminal's (stdin a TTY): the file is read again at Enter, and a plan is made with
 what it holds. Piped or closed input is asked nothing. With no account either way, the stage says what the project
 gets (the `none` row) and goes on: nothing here stops it. `omniqa plan --approve` asks nothing and a round with
 `--feedback` revises the plan that is there, so neither looks for an account.
@@ -1181,13 +1182,16 @@ variable of its project.
 ### The team's tests read whole
 
 Each `test_repos:` repository is read whole in the `plan` stage's groundwork, once a commit: the `writer` model, with
-`skills/read-tests.md`, lists its files, searches them and reads them (`list_files`, `search`, `read_file`, 16 calls at
-most), and reports the accounts its tests sign in with, ten at most: who signs in, as the file that holds the account
-writes it; the variable its password or code is read from; the environments of `product.yaml` it exists on, by the tests
+`skills/read-tests.md`, lists its files, searches them and reads them (`list_files`, `search`, `read_file`, 24 calls at
+most, the report due while 4 are left, so that a report the read refuses for its form can be sent again), and reports the
+accounts its tests sign in with, ten at most (one the suite has but no test signs in as is left out): who signs in, as the
+file that holds the account writes it; the variable its password or code is read from; the environments of `product.yaml` it exists on, by the tests
 that sign in as it; what its tests use it for and what they change of it. It reports too how the suite tests a flow that
 deletes an account. The report is written above the titles in `.omniqa/knowledge/tests/<name>.md` with the commit it was
 read at; listing the titles again keeps it, and a new commit of the suite is read again (a folder outside git, at every
-plan). The groundwork's row says what it found (`tests  40 tests  shop-e2e (12 files; read whole: 3 accounts)`).
+plan). The groundwork's row says what it found (`tests  40 tests  shop-e2e (12 files; read whole: 3 accounts)`), or why
+nothing was written (`not read whole: its report was refused: $.accounts[0].signIn is required, and 5 more problems`;
+`it ran out of steps`): the run's steps are in `.omniqa/runs/`, and the next plan reads the suite again.
 
 ```
 ## How the team's tests use accounts and test data

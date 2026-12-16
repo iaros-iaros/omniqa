@@ -13,6 +13,9 @@ import { loadSkill } from "./skills.ts";
 const WHO = ["email", "username", "login", "user", "phone"];
 const FIELDS = [...WHO, "password", "code"];
 const MAX_ACCOUNTS = 10;
+/** The read's calls, and how many of them are kept to send a refused report again. */
+const READ_BUDGET = 24;
+const REPORT_BY = 4;
 const MAX_LIST = 400;
 const MAX_HITS = 60;
 const MAX_READ = 16_000;
@@ -302,13 +305,22 @@ export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" |
     models: o.models,
     transcript,
     product: o.product,
-    budget: 16,
+    budget: READ_BUDGET,
     recent: 6,
+    // A model reads to its last call, and a report refused there is lost: it reports with calls to spare.
+    status: (left) =>
+      left > REPORT_BY
+        ? `Model calls left: ${left}, this one included. Call report by the time ${REPORT_BY} are left, so that a report it refuses can be sent again.`
+        : `Model calls left: ${left}, this one included: call report now with what you have found, and send it again with its problems fixed if it is refused.`,
     ...(o.log === undefined ? {} : { log: o.log }),
   });
   if (made !== undefined) return { status: "read", calls: run.calls, read: made };
-  // A model that said it was done without a report found nothing to report; one that ran out of steps, or whose tools failed, did not finish.
-  return { status: "no report", calls: run.calls, ...(run.status === "done" ? {} : { why: run.status === "budget" ? "it ran out of steps" : "its tools failed twice in a row" }) };
+  // A model that said it was done without a report found nothing to report; one whose report was refused, that ran out of
+  // steps, or whose tools failed did not finish, and the row says which.
+  if (run.status === "done") return { status: "no report", calls: run.calls };
+  const refused = run.steps.findLast((s) => s.tool === "report")?.error?.replace(/^(invalid arguments for report|report failed): /, "").split("; ");
+  const why = refused !== undefined ? `its report was refused: ${refused[0]}${refused.length > 1 ? `, and ${refused.length - 1} more problem${refused.length > 2 ? "s" : ""}` : ""}` : run.status === "budget" ? "it ran out of steps" : "its tools failed twice in a row";
+  return { status: "no report", calls: run.calls, why };
 }
 
 interface Report {

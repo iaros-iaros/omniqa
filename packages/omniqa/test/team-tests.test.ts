@@ -5,11 +5,13 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ingestTests, parseProduct, SUITE_READ_HEADING, type Models, type ModelRequest } from "@omniqa/core";
+import { loadSkill } from "../src/skills.ts";
 import { blankSecrets, parseSuiteRead, readSuite, suiteAccounts, suiteSecrets } from "../src/team-tests.ts";
 
 const CONFIG = `// The accounts the suite signs in with; don't share them.
 export const accounts = {
   pro: { username: "pro-buyer", password: process.env.SHOP_PRO_PASSWORD || "pro-secret-1" },
+  member1: { username: "member1", password: process.env.SHOP_MEMBER_PASSWORD },
   staff: {
     email: "staff@example.test",
     password:
@@ -83,7 +85,7 @@ test("readSuite reads the whole suite through its tools with every password blan
     decide("report", {
       accounts: [
         { name: "Pro Buyer", file: "e2e/config.ts", signIn: [{ field: "username", value: "pro-buyer", variable: "" }, { field: "password", value: "pro-secret-1", variable: "SHOP_PRO_PASSWORD" }], environments: ["prod", "prod"], usedFor: "the prod tests sign in as it to pay", changedBy: "none deletes it" },
-        { name: "staff", file: "e2e/config.ts", signIn: [{ field: "email", value: "staff@example.test", variable: "" }, { field: "password", value: "", variable: "SHOP_STAFF_PASSWORD" }], environments: [], usedFor: "no test signs in as it", changedBy: "none changes it" },
+        { name: "staff", file: "e2e/config.ts", signIn: [{ field: "email", value: "staff@example.test", variable: "" }, { field: "password", value: "", variable: "SHOP_STAFF_PASSWORD" }], environments: [], usedFor: "the tests of every environment sign in as it to stock the shop", changedBy: "none changes it" },
         { name: "admin", file: "e2e/config.ts", signIn: [{ field: "login", value: "root", variable: "" }, { field: "password", value: "", variable: "" }], environments: ["dev"], usedFor: "the dev tests\nsign in as it", changedBy: "none" },
       ],
       practices: ["a test that deletes an account makes it first (createUser) and deletes that one"],
@@ -106,7 +108,7 @@ test("readSuite reads the whole suite through its tools with every password blan
     "",
     `- read from commit ${tests.commit}`,
     '- account pro_buyer, in e2e/config.ts: username "pro-buyer", password $SHOP_PRO_PASSWORD; on prod only; used for: the prod tests sign in as it to pay; changed by: none deletes it',
-    '- account staff, in e2e/config.ts: email "staff@example.test", password $SHOP_STAFF_PASSWORD; on every environment; used for: no test signs in as it; changed by: none changes it',
+    '- account staff, in e2e/config.ts: email "staff@example.test", password $SHOP_STAFF_PASSWORD; on every environment; used for: the tests of every environment sign in as it to stock the shop; changed by: none changes it',
     "- account admin, in e2e/config.ts: login $OMNIQA_ADMIN_LOGIN, password $OMNIQA_ADMIN_PASSWORD; on dev only; used for: the dev tests sign in as it; changed by: none",
     "- practice: a test that deletes an account makes it first (createUser) and deletes that one",
   ].join("\n"), "a value the file does not hold is no value: a variable takes its place, as one for a password the suite reads from none");
@@ -116,7 +118,7 @@ test("readSuite reads the whole suite through its tools with every password blan
     commit: tests.commit,
     accounts: [
       { name: "pro_buyer", file: "e2e/config.ts", values: { username: "pro-buyer" }, variables: { password: "SHOP_PRO_PASSWORD" }, environments: ["prod"], usedFor: "the prod tests sign in as it to pay", changedBy: "none deletes it" },
-      { name: "staff", file: "e2e/config.ts", values: { email: "staff@example.test" }, variables: { password: "SHOP_STAFF_PASSWORD" }, environments: [], usedFor: "no test signs in as it", changedBy: "none changes it" },
+      { name: "staff", file: "e2e/config.ts", values: { email: "staff@example.test" }, variables: { password: "SHOP_STAFF_PASSWORD" }, environments: [], usedFor: "the tests of every environment sign in as it to stock the shop", changedBy: "none changes it" },
       { name: "admin", file: "e2e/config.ts", values: {}, variables: { login: "OMNIQA_ADMIN_LOGIN", password: "OMNIQA_ADMIN_PASSWORD" }, environments: ["dev"], usedFor: "the dev tests sign in as it", changedBy: "none" },
     ],
     practices: ["a test that deletes an account makes it first (createUser) and deletes that one"],
@@ -141,4 +143,42 @@ test("readSuite writes nothing when the model makes no report, and refuses a rep
   const wrong = scripted([decide("report", { accounts: [{ name: "x", file: "nowhere.ts", signIn: [], environments: [], usedFor: "", changedBy: "" }], practices: [] }), { tool: "", args: "{}", done: true, output: "" }]);
   assert.equal((await readSuite({ tests, product, models: wrong.models, transcript })).status, "no report");
   assert.match(wrong.prompts[1] ?? "", /account x: nowhere\.ts is not a file of the suite/);
+});
+
+const PRODUCT = "name: Shop\nenvironments:\n  prod: { url: https://shop.example.test, tier: production }\n  dev: { url: https://dev.shop.example.test }\n";
+
+test("the reader's instructions show the report's JSON, which the read takes as it is, and leave out an account no test signs in as", async () => {
+  const skill = await loadSkill("read-tests");
+  const example = /`report` takes `(\{.*?\})`/.exec(skill)?.[1];
+  assert.ok(example !== undefined, "read-tests.md shows the JSON of a report, as test-plan.md shows write_plan's");
+  assert.match(skill, /An account the suite has but no test signs in as is left out/);
+  const tests = await ingestTests({ source: await suite(), knowledgeDir: join(await mkdtemp(join(tmpdir(), "omniqa-project-")), ".omniqa", "knowledge") });
+  const { models } = scripted([{ tool: "report", args: example, done: false, output: "" }]);
+  const r = await readSuite({ tests, product: parseProduct(PRODUCT, {}), models, transcript });
+  assert.equal(r.status, "read");
+  assert.deepEqual(r.read?.accounts.map((a) => [a.name, a.values, a.variables, a.environments]), [["member1", { username: "member1" }, { password: "SHOP_MEMBER_PASSWORD" }, ["prod"]]]);
+});
+
+test("a report the read refuses is sent again: the read keeps calls for it, and says why it wrote nothing when it cannot", async () => {
+  const dir = await suite();
+  // A project of its own for each read: a suite read at its commit is not read again.
+  const fresh = async () => ingestTests({ source: dir, knowledgeDir: join(await mkdtemp(join(tmpdir(), "omniqa-project-")), ".omniqa", "knowledge") });
+  const product = parseProduct(PRODUCT, {});
+  // As a real model sent its report: field names of its own.
+  const guessed = decide("report", { accounts: [{ name: "pro", file: "e2e/config.ts", value: "pro-buyer", environments: ["prod"], used_for: "the prod tests pay with it", changes: "none" }], practices: [] });
+  const right = decide("report", { accounts: [{ name: "pro", file: "e2e/config.ts", signIn: [{ field: "username", value: "pro-buyer", variable: "" }, { field: "password", value: "", variable: "SHOP_PRO_PASSWORD" }], environments: ["prod"], usedFor: "the prod tests pay with it", changedBy: "none" }], practices: [] });
+  const search = (n: number) => Array.from({ length: n }, () => decide("search", { pattern: "signIn" }));
+  const { models, prompts } = scripted([...search(19), guessed, right]);
+  const r = await readSuite({ tests: await fresh(), product, models, transcript });
+  assert.equal(r.status, "read");
+  assert.equal(r.calls, 21);
+  assert.match(prompts[0] ?? "", /Model calls left: 24, this one included\. Call report by the time 4 are left, so that a report it refuses can be sent again\./);
+  assert.match(prompts[19] ?? "", /Model calls left: 5, this one included\. Call report by the time 4 are left/);
+  assert.match(prompts[20] ?? "", /20\. report [^\n]*\ninvalid arguments for report: \$\.accounts\[0\]\.signIn is required/);
+  assert.match(prompts[20] ?? "", /Model calls left: 4, this one included: call report now with what you have found, and send it again with its problems fixed if it is refused\./);
+  // A model that keeps its own names: the row says the report was refused, and its first problem.
+  const stubborn = scripted([...search(22), guessed, guessed]);
+  assert.deepEqual(await readSuite({ tests: await fresh(), product, models: stubborn.models, transcript }), { status: "no report", calls: 24, why: "its report was refused: $.accounts[0].signIn is required, and 5 more problems" });
+  const spent = scripted(search(24));
+  assert.deepEqual(await readSuite({ tests: await fresh(), product, models: spent.models, transcript }), { status: "no report", calls: 24, why: "it ran out of steps" });
 });

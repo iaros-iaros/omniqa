@@ -80,6 +80,18 @@ test("invalid tool args are rejected before run and an unknown tool is reported;
   assert.match(two.calls[1]!.request.prompt, /unknown tool "nope"; call one of echo or set done/);
 });
 
+test("a backslash JSON does not allow in a tool's arguments, as a regular expression writes it, reaches the tool as written", async () => {
+  const seen: unknown[] = [];
+  const grep: AgentTool = { ...echo, name: "grep", schema: { type: "object", properties: { pattern: { type: "string" } }, required: ["pattern"], additionalProperties: false }, run: async (a) => { seen.push(a.pattern); return "ok"; } };
+  // As a model writes a pattern in its args: `\(` and `\.` are no JSON escape; `\\d` is one (a backslash, then d), and so is `\t`.
+  const args = String.raw`{"pattern":"signUp\(|accounts\.admin|\\d+|a\tb"}`;
+  const { models, calls } = fakeModels([{ tool: "grep", args, done: false, output: "" }, done("ok")]);
+  const run = await runAgent({ role: "chat", skill: "s", tools: [grep], input: "x", models, transcript: (await transcript()).t });
+  assert.equal(run.status, "done");
+  assert.deepEqual(seen, [String.raw`signUp\(|accounts\.admin|\d+|a` + "\tb"]);
+  assert.doesNotMatch(calls[1]!.request.prompt, /invalid arguments/);
+});
+
 test("a tool error is fed back once, then the loop stops; the budget stops it too", async () => {
   const boom: AgentTool = { ...echo, run: async () => { throw new Error("disk full\nmore"); } };
   const { models, calls } = fakeModels([decide("echo", { text: "a" }), done("recovered")]);
