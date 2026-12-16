@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import { buildPlan, carryStatuses, caseNumbering, changeHunks, changeSetLines, checkPlan, chunkMarkdown, docSources, draftProblems, INDEX_FILE, KNOWLEDGE_DIR, leftOutLines, MAX_LEFT_OUT, openIndex, parsePlan, PLAN_SCHEMA, planPath, productSummary, readCrawl, readInstructions, readPlan, readState, recordedCommit, renderHits, renderPlan, renderPlanSummary, REVIEW_SCHEMA, runAgent, testIds, TIERS, writePlan, type AgentTool, type ChangeSet, type CrawlPage, type JsonSchema, type Models, type OmniqaConfig, type Plan, type PlanCase, type DraftCase, type PlanDraft, type Product, type ReviewVerdict, type Tier, type Transcript } from "@omniqa/core";
+import { buildPlan, carryStatuses, testsKnowledgeFile, caseNumbering, changeHunks, changeSetLines, checkPlan, chunkMarkdown, docSources, draftProblems, INDEX_FILE, KNOWLEDGE_DIR, leftOutLines, MAX_LEFT_OUT, openIndex, parsePlan, PLAN_SCHEMA, planPath, productSummary, readCrawl, readInstructions, readPlan, readState, recordedCommit, renderHits, renderPlan, renderPlanSummary, REVIEW_SCHEMA, runAgent, testIds, TIERS, writePlan, type AgentTool, type ChangeSet, type CrawlPage, type JsonSchema, type Models, type OmniqaConfig, type Plan, type PlanCase, type DraftCase, type PlanDraft, type Product, type ReviewVerdict, type Tier, type Transcript } from "@omniqa/core";
 import { signsIn } from "@omniqa/web";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
 import { newCaseDevices } from "./devices.ts";
@@ -120,6 +120,8 @@ export function signInFacts(product: Pick<Product, "accounts">, pages: Pick<Craw
 export function planPrompt(product: Product, config: OmniqaConfig, feedback?: string, previous?: Plan, leftOut: string[] = []): string {
   const tiers = [...new Set(Object.values(product.environments).map((e) => e.tier))].join(" and ");
   const lines = [`Write the test plan for ${product.name}: suites and cases for the ${tiers} tier${tiers.includes(" and ") ? "s, each case on one of them," : ""} and the scope e2e${config.scope.api ? " and api" : ""}. Use read_product, list_routes, search_knowledge and read_knowledge to ground every case, then call write_plan once with the whole plan and finish with a short summary of what it covers.`];
+  const own = (product.test_repos ?? []).map(testsKnowledgeFile);
+  if (own.length > 0) lines.push("", `The tests the team already has, apart from the product's, are listed by their titles in ${own.join(", ")}: read ${own.length === 1 ? "it" : "them"} with read_knowledge. Each flow they check that a test can do here is a case, ahead of what only the crawl or the maps show and within the plan's limits; what of them the plan leaves out is one line of leftOut.`);
   if (feedback !== undefined) lines.push("", `Feedback on your previous plan: ${feedback}`);
   const excluded = (previous?.suites ?? []).flatMap((s) => s.cases).filter((c) => c.status === "skipped");
   if (excluded.length > 0) lines.push("", "Excluded by the user on the plan review page (do not plan these again):", ...excluded.map((c) => `- ${c.title}`));
@@ -218,6 +220,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
           `Accounts: ${accounts.join("; ") || "none"}${o.product.roles.length === 0 ? "" : `; roles: ${o.product.roles.join(", ")}`}`,
           await signIn(),
           `Repositories: ${(o.product.repos ?? []).join(", ") || "none"}`,
+          ...((o.product.test_repos ?? []).length === 0 ? [] : [`Tests the team already has: ${(o.product.test_repos ?? []).map(testsKnowledgeFile).join(", ")}`]),
           `Documentation: ${(await docSources(o.cwd, o.product)).map((d) => d.label).join("; ") || "none"}`,
         ].join("\n");
       },

@@ -3,7 +3,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, knowledgeCommit, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Reviewed, type ReviewVerdict, type Role, type Transcript, productSecrets } from "@omniqa/core";
+import { ACCOUNTS_FILE, addAccounts, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Reviewed, type ReviewVerdict, type Role, type Transcript, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, launchBrowser, signsIn, type BrowserLike } from "@omniqa/web";
 import { accountEntries, accountsOwed, addedLine, findAccounts, productVars, type FoundAccount } from "../accounts.ts";
 import { createPlanner, OutOfSteps } from "../planner.ts";
@@ -51,6 +51,8 @@ export interface Groundwork {
   /** The environments that answer and give a guest no page (a 401, another site to sign in on, the crawl's own lists), each with why and what would get it crawled: no crawl of them as a guest, and the plan is made from what else is known. */
   guestless: { name: string; why: string; hint: string }[];
   repos: { name: string; files: number; status: "written" | "unchanged" }[];
+  /** The repositories of the tests the team already has (test_repos), each listed in knowledge/tests/<name>.md. */
+  tests: { name: string; files: number; tests: number }[];
   docs: { name: string; files: number; written: number; unchanged: number }[];
   files: number;
   chunks: number;
@@ -68,7 +70,7 @@ const pageCount = async (outDir: string): Promise<number> => (await readdir(outD
 export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<Groundwork> {
   const product = await loadProduct(cwd, env);
   const knowledgeDir = join(cwd, KNOWLEDGE_DIR);
-  const result: Groundwork = { pages: 0, crawled: [], kept: [], guestless: [], repos: [], docs: [], files: 0, chunks: 0 };
+  const result: Groundwork = { pages: 0, crawled: [], kept: [], guestless: [], repos: [], tests: [], docs: [], files: 0, chunks: 0 };
   const all = Object.entries(product.environments);
   // The dev tier first: its first environment owns crawl/ where there is one.
   const devs = [...all.filter(([, e]) => e.tier === "dev"), ...all.filter(([, e]) => e.tier === "prod")];
@@ -122,6 +124,11 @@ export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line
     const r = await ingest({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: config.changelog?.tokenEnv, log: (l) => log(`ingest: ${l}`) });
     log(`ingested ${r.name}: ${relative(cwd, r.file)} (${r.status}, ${r.files} files)`);
     result.repos.push({ name: r.name, files: r.files, status: r.status });
+  }
+  for (const source of product.test_repos ?? []) {
+    const t = await ingestTests({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: config.changelog?.tokenEnv, log: (l) => log(`tests: ${l}`) });
+    log(`read the tests of ${t.name}: ${relative(cwd, t.file)} (${t.tests} tests in ${t.files} files)`);
+    result.tests.push({ name: t.name, files: t.files, tests: t.tests });
   }
   if (result.repos.length > 0) {
     await stampMaps(knowledgeDir);
@@ -322,6 +329,7 @@ function groundworkLines(g: Groundwork): string[] {
   const rows = [
     crawl.length === 0 ? ["crawl", "none"] : ["crawl", plural(g.pages, "page"), crawl.join(", ")],
     g.repos.length === 0 ? ["repos", "none"] : ["repos", String(g.repos.length), g.repos.map((r) => `${r.name} (${r.status}, ${plural(r.files, "file")})`).join(", ")],
+    ...(g.tests.length === 0 ? [] : [["tests", plural(g.tests.reduce((sum, t) => sum + t.tests, 0), "test"), g.tests.map((t) => `${t.name} (${plural(t.files, "file")})`).join(", ")]]),
     g.docs.length === 0 ? ["docs", "none"] : ["docs", plural(g.docs.reduce((sum, d) => sum + d.files, 0), "file"), g.docs.map((d) => `${d.name} (${plural(d.files, "file")}, ${d.written} written, ${d.unchanged} unchanged)`).join(", ")],
     ["index", plural(g.chunks, "chunk"), `from ${plural(g.files, "file")}`],
   ];

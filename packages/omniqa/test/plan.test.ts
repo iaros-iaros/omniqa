@@ -36,6 +36,7 @@ let site: { url: string; close(): void };
 let models: FakeModelServer;
 let dir: string;
 let remote: string;
+let suite: string;
 
 /** A bare remote with two commits, so a shallow clone is told apart from a full one. */
 async function bareRepo(): Promise<string> {
@@ -65,7 +66,10 @@ before(async () => {
   await mkdir(docs);
   await writeFile(join(docs, "a.md"), "# A\n\n## A1\n");
   await writeFile(join(docs, "b.html"), "<h1>C</h1>");
-  await writeFile(join(dir, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: true }\n  prod: { url: ${site.url}/never, tier: production, explore: false, mutations: false }\nrepos: [${JSON.stringify(remote)}]\ndocs: [handbook]\n`);
+  suite = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
+  await mkdir(join(suite, "tests"), { recursive: true });
+  await writeFile(join(suite, "tests", "cart.spec.ts"), "test.describe('Cart', () => {\n  test('A guest adds the widget to the cart', async () => {});\n});\n");
+  await writeFile(join(dir, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: true }\n  prod: { url: ${site.url}/never, tier: production, explore: false, mutations: false }\nrepos: [${JSON.stringify(remote)}]\ntest_repos: [${JSON.stringify(suite)}]\ndocs: [handbook]\n`);
 });
 after(async () => {
   site.close();
@@ -78,6 +82,8 @@ test("groundwork crawls each dev environment as a guest within 15 pages, maps th
   assert.deepEqual(r.crawled, ["staging"]);
   assert.equal(r.pages, 3, logged.join("\n"));
   assert.deepEqual(r.repos.map((x) => [x.name, x.status]), [["shop-web", "written"]]);
+  assert.deepEqual(r.tests, [{ name: "shop-e2e", files: 1, tests: 1 }], "the tests the team already has are read from their titles");
+  assert.match(await readFile(join(dir, ".omniqa", "knowledge", "tests", "shop-e2e.md"), "utf8"), /^# Tests the team already has: shop-e2e\n[\s\S]*\n## tests\/cart\.spec\.ts\n- Cart\n  - A guest adds the widget to the cart\n$/);
   assert.deepEqual(r.docs, [{ name: "handbook", files: 2, written: 2, unchanged: 0 }, { name: "shop-web", files: 1, written: 1, unchanged: 0 }], "the clone's README.md is documentation without a docs: entry");
   assert.ok(r.chunks >= 4, `chunks ${r.chunks}`);
   const index = await readFile(join(dir, ".omniqa", "knowledge", "crawl", "index.md"), "utf8");
@@ -156,7 +162,8 @@ test("the planner writes the plan through write_plan, a mutating production case
     assert.match(errors[1]!, /^write_plan failed: case shop-1 mutates on the production tier, whose environments are read-only/);
     assert.match(errors[2]!, /^write_plan failed: case shop-1: knowledge file crawl\/nope\.md does not exist under \.omniqa\/knowledge/);
     assert.match(errors[3]!, /^write_plan failed: case shop-1: crawl\/index\.md is the crawl's bookkeeping, not a section; cite the page file \(crawl\/<route>\.md\) instead/);
-    assert.match(String(lines.find((l) => l.tool === "read_product")!.result), /^Product: Shop\nEnvironments: staging [^\n]+ \(dev, mutations on, explore on\); prod [^\n]+ \(prod, read-only, explore off\)\nProjects: desktop\nScope: e2e\nAccounts: none\nSign-in: product\.yaml has no account, so a test signs in only by typing what a user types[^\n]+\nRepositories: .*shop-web\.git\nDocumentation: handbook; shop-web: README\.md$/);
+    assert.match(String(lines.find((l) => l.tool === "read_product")!.result), /^Product: Shop\nEnvironments: staging [^\n]+ \(dev, mutations on, explore on\); prod [^\n]+ \(prod, read-only, explore off\)\nProjects: desktop\nScope: e2e\nAccounts: none\nSign-in: product\.yaml has no account, so a test signs in only by typing what a user types[^\n]+\nRepositories: .*shop-web\.git\nTests the team already has: tests\/shop-e2e\.md\nDocumentation: handbook; shop-web: README\.md$/);
+    assert.match(models.lastPrompt("planner"), /\n\nThe tests the team already has, apart from the product's, are listed by their titles in tests\/shop-e2e\.md: read it with read_knowledge\. Each flow they check that a test can do here is a case, /);
     assert.match(String(lines.find((l) => l.tool === "list_routes")!.result), /^- `\/` — Shop \(\d+ elements, 0 forms\)\n- `\/about` — About \(\d+ elements, 0 forms\)\n- `\/search` — Search \(\d+ elements, 1 forms\)$/);
     assert.match(String(lines.find((l) => l.tool === "write_plan" && l.error === undefined)!.result), /^plan written: 1 suite, 1 case \(dev 0, prod 1; P0 1, P1 0, P2 0; e2e 1, api 0\); 0 of 1 written$/);
     assert.match(models.lastPrompt("planner"), /^Task: Write the test plan for Shop[\s\S]*Feedback on your previous plan: name the page\n\nYour previous plan \(tests\/plan\.md\):\n# Test plan: Shop\n/);
@@ -216,7 +223,7 @@ test("omniqa plan runs the groundwork, the planner and reviewer rounds, asks for
   const r = await runCliWith(["plan"], dir, ["y"]);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   // The groundwork in columns: what, how much, of which; the last column wraps under itself.
-  assert.match(r.stdout, new RegExp(`^${rx(stage(1, "Plan"))}\\n  Groundwork\\n    crawl  3 pages +staging kept, prod gives a guest no page: its start page answered HTTP 404;\\n +check the environment's url in \\.omniqa\\/product\\.yaml\\n    repos  1 +shop-web \\(unchanged, 3 files\\)\\n    docs   3 files +handbook \\(2 files, 0 written, 2 unchanged\\), shop-web \\(1 file, 0 written,\\s+1\\s+unchanged\\)\\n    index  \\d+ chunks  from \\d+ files\\n`));
+  assert.match(r.stdout, new RegExp(`^${rx(stage(1, "Plan"))}\\n  Groundwork\\n    crawl  3 pages +staging kept, prod gives a guest no page: its start page answered HTTP 404;\\n +check the environment's url in \\.omniqa\\/product\\.yaml\\n    repos  1 +shop-web \\(unchanged, 3 files\\)\\n    tests  1 test +shop-e2e \\(1 file\\)\\n    docs   3 files +handbook \\(2 files, 0 written, 2 unchanged\\), shop-web \\(1 file, 0 written,\\s+1\\s+unchanged\\)\\n    index  \\d+ chunks  from \\d+ files\\n`));
   // A row for each round, under a line that names the two models at work.
   assert.ok(r.stdout.includes(`\n\n${PLANNING}up to 3 rounds\n${round(1, "1 suite, 1 case in 2 calls", "✖ revise", "more")}\n${round(2, "1 suite, 1 case in 2 calls", "✔ approve", "home route listed")}\n\n  Plan  tests/plan.md\n`), r.stdout);
   // No account is known and the documents spell none out: a line and a row, and piped input is asked nothing. The look is no round of the plan: its call is not among the plan's.
@@ -362,7 +369,7 @@ test("a fresh directory reaches an approved plan through the interview, the grou
   models.script("planner", [decide("list_routes", {}), decide("write_plan", { suites: [{ slug: "shop", title: "Shop", cases: [{ ...goodCase }] }] }), done("w")]);
   models.script("review-plan", [approve]);
   scriptKnowledge();
-  const answers = ["Shop2", "staging", site.url, "dev", "y", "", remote, "", "", "", "", "e2e", "both", "none", "openai-compatible", models.url, "OPENAI_API_KEY", "fake", "", "", "", "", "", "", "", "y"];
+  const answers = ["Shop2", "staging", site.url, "dev", "y", "", remote, "", "", "", "", "", "e2e", "both", "none", "openai-compatible", models.url, "OPENAI_API_KEY", "fake", "", "", "", "", "", "", "", "y"];
   const r = await runCliWith(["init"], fresh, answers, { OPENAI_API_KEY: "fake" });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, new RegExp(`OmniQA project ready for Shop2\\.[\\s\\S]*${rx(stage(1, "Plan"))}\\n  Groundwork\\n    crawl  3 pages +staging crawled\\n    repos  1 +shop-web \\(written, 3 files\\)\\n    docs   1 file +shop-web \\(1 file, 1 written, 0 unchanged\\)\\n[\\s\\S]*Plan approved[\\s\\S]*\\n  no problems\\n${rx(stage(4, "Knowledge", "omniqa knowledge build"))}[\\s\\S]*\\nReview the plan in your browser\\? \\[Y/n\\] \\nStage 5/5  Tests  omniqa write[\\s\\S]*\\n  written 0, needs a human 0, failed 1; [^\\n]+\\n[\\s\\S]*\\nomniqa init: stage tests: 1 case failed and none was written: the lines above say why\\. Fix it and run omniqa init again, or untick that case on the plan review page it offers first\\n$`), "the writer is unscripted here, so its case fails: every stage before the tests is done, and init says the last one is not");

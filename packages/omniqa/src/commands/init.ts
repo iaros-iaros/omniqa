@@ -43,6 +43,8 @@ export interface Answers {
   environments: EnvironmentAnswer[];
   /** Local paths or git urls. */
   repos: string[];
+  /** The repositories of the tests the team already has, apart from the product's (test_repos): local paths or git urls. Absent: none, and in answers of before the question. */
+  testRepos?: string[];
   /** Local paths or urls. */
   docs: string[];
   /** scope.api */
@@ -392,7 +394,7 @@ export function storedAnswers(v: unknown): Answers | undefined {
   const ok =
     record(a) && typeof a.name === "string" && typeof a.provider === "string" && typeof a.keyEnv === "string" && typeof a.testId === "string" && typeof a.ci === "string" &&
     Array.isArray(a.environments) && a.environments.length > 0 && a.environments.every((e) => record(e) && typeof e.name === "string" && typeof e.url === "string") &&
-    strings(a.repos) && strings(a.docs) && strings(a.notes) && record(a.apps) &&
+    strings(a.repos) && (a.testRepos === undefined || strings(a.testRepos)) && strings(a.docs) && strings(a.notes) && record(a.apps) &&
     Array.isArray(a.accounts) && a.accounts.every((acc) => record(acc) && typeof acc.name === "string" && typeof acc.role === "string" && record(acc.fields)) &&
     record(a.models) && Object.values(a.models).every((m) => record(m) && typeof m.model === "string");
   if (!ok) return undefined;
@@ -531,6 +533,7 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   // Where the product deploys from picks the hook of the setup steps: asked once a repository url names a host, whose CI is the default.
   const changelog = changelogOf(repos);
   const deployFrom = changelog === undefined ? undefined : await askUntil(DEPLOY_FROM_QUESTION, String(DEPLOY_FROM.indexOf(d.deployFrom ?? changelog.host) + 1), deployFromOf, "please answer 1, 2 or 3");
+  const testRepos = await list({ title: "Tests you already have (separate repo)", help: "A path or a git url on each line, Enter when done: a repository of the tests your team wrote, apart from the product's. Their titles are read, nothing is run, and the plan takes each flow they check that OmniQA can test." }, d.testRepos ?? []);
   const docs = await list({ title: "Documentation", help: "Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext)." }, d.docs);
   next("CI");
   const ci = await choice({ title: "CI of this project's repository", help: CI_CHOICES.join(", ") }, CI_CHOICES, (o.ciFlag as Ci | undefined) ?? ciDefault(repos, o.remote));
@@ -612,6 +615,7 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const a: Answers = { name, environments, repos, docs, api, devices, apps, accounts, provider, keyEnv, models, testId, ci, pages, notes };
   if (visual !== undefined) a.visual = visual;
   if (runnerTags.length > 0) a.runnerTags = runnerTags;
+  if (testRepos.length > 0) a.testRepos = testRepos;
   if (changelog !== undefined) a.changelog = changelog;
   if (deployFrom !== undefined) a.deployFrom = deployFrom;
   if (baseUrl !== undefined) a.baseUrl = baseUrl;
@@ -1135,6 +1139,7 @@ export function render(a: Answers, place: RepoPlace = { root: "", dir: "" }): Re
   // The accounts are in .omniqa/test-accounts.yaml, which init adds to and never rewrites: here, their roles.
   const accountLines = `roles: [${[...new Set(a.accounts.map((acc) => acc.role))].join(", ")}]   # the roles of the accounts, which are in ${ACCOUNTS_FILE} (omniqa init looks for them and asks before it adds one)\n`;
   const sources = (a.repos.length === 0 ? "" : `repos:                    # omniqa plan and omniqa ingest map these and read their README.md and docs/: local paths, or git urls cloned shallowly into .omniqa/repos/\n${a.repos.map((r) => `  - ${JSON.stringify(r)}\n`).join("")}`)
+    + ((a.testRepos ?? []).length === 0 ? "" : `test_repos:               # the tests your team already has, apart from the product's: omniqa plan reads their titles (nothing is installed or run) and plans each flow they check; local paths, or git urls cloned shallowly into .omniqa/repos/\n${(a.testRepos ?? []).map((r) => `  - ${JSON.stringify(r)}\n`).join("")}`)
     + (a.docs.length === 0 ? "" : `docs:                     # documentation omniqa plan and omniqa knowledge build read besides each repository's README.md and docs/: local files or directories (markdown, HTML, text; PDF through pdftotext) or urls\n${a.docs.map((d) => `  - ${JSON.stringify(d)}\n`).join("")}`);
   const accountEnv = a.accounts.length === 0 ? "# OMNIQA_FREE_EMAIL=\n# OMNIQA_FREE_PASSWORD=\n" : a.accounts.flatMap((acc) => Object.values(acc.fields)).map((v) => `${v}=\n`).join("");
   const deviceToken = runners.length === 0 ? "# AGENT_DEVICE_DAEMON_AUTH_TOKEN=\n" : "AGENT_DEVICE_DAEMON_AUTH_TOKEN=\n";

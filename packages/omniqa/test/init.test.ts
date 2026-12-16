@@ -15,6 +15,7 @@ import { gitIn, linkOmniqa, runCli, runCliWith } from "./helpers.ts";
 const flat = (text: string): string => text.replace(/\s+/g, " ");
 const TIER_Q = "Tier dev first runs, heals and generated tests land here prod the same powers behind its deny list; heals and new tests reach git through pull requests only";
 const DOCS_Q = "Documentation Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext).";
+const TESTS_Q = "Tests you already have (separate repo) A path or a git url on each line, Enter when done: a repository of the tests your team wrote, apart from the product's. Their titles are read, nothing is run, and the plan takes each flow they check that OmniQA can test.";
 const DEPLOY_Q = "Where is the product deployed from? 1 GitHub Actions 2 GitLab CI 3 elsewhere: a script, a server, by hand";
 const KINDS_Q = "Testing kinds e2e is always included; several as 2 3. 1 e2e agentic end-to-end tests 2 API deterministic request tests from the endpoint map 3 visual screenshot tests: each page against its baseline, on the machine that runs them";
 const KINDS_HINT = "! please answer 1, 2 or 3, several as 2 3, or with the names e2e, api and visual";
@@ -297,7 +298,7 @@ test("init's commented device projects and apps example load once uncommented", 
 });
 
 /** The interview's answers with one repository; `deploy` answers the deploy-from question, asked only when the repository url names a host. */
-const ANSWERS = (repo: string, ...deploy: string[]) => ["Shop", "staging", "https://staging.test/", "dev", "y", "production", "https://p.test", "prod", "n", "", repo, "", ...deploy, "guide.md", "", "", "", "maybe", "e2e, api", "", "none", "4", "http://127.0.0.1:1/v1", "OMNIQA_TEST_KEY", "anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5 fast", "anthropic/claude-sonnet-5.5 medium", "anthropic/claude-opus-5.5", "", "", "", "data-class", "production signs in through Google only", "test accounts have no payment method", ""];
+const ANSWERS = (repo: string, ...deploy: string[]) => ["Shop", "staging", "https://staging.test/", "dev", "y", "production", "https://p.test", "prod", "n", "", repo, "", ...deploy, "", "guide.md", "", "", "", "maybe", "e2e, api", "", "none", "4", "http://127.0.0.1:1/v1", "OMNIQA_TEST_KEY", "anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5 fast", "anthropic/claude-sonnet-5.5 medium", "anthropic/claude-opus-5.5", "", "", "", "data-class", "production signs in through Google only", "test accounts have no payment method", ""];
 
 test("the interview writes every file from the answers, records the onboarding stage and stops at plan without the model key", async () => {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
@@ -487,7 +488,7 @@ test("the interview asks again for a base url or a key env var name that is not 
   // Enter at the product and the environment's name, its url (the one answer without a default), then ten Enters take the rest of the environment, the sources, the CI,
   // the Pages question, the testing kind, the devices and the apps; then another OpenAI-compatible API, Enter at its base url, the url, the key as the key name, Enter, the model, and
   // the input ends. The key variables are blank, so the keys gate stops it before any model call.
-  const answers = ["", "", "http://127.0.0.1:9000", ...Array(10).fill(""), "4", "", "https://llm.example.test/v1", secret, "", "my-model"];
+  const answers = ["", "", "http://127.0.0.1:9000", ...Array(11).fill(""), "4", "", "https://llm.example.test/v1", secret, "", "my-model"];
   const r = await runCliWith(["init"], dir, answers, { OPENROUTER_API_KEY: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(flat(r.stdout), /API base url › ! the API's base url, starting with http:\/\/ or https:\/\/ \(e\.g\. http:\/\/localhost:11434\/v1\) › /, "another API's url has no default");
@@ -505,7 +506,7 @@ test("the provider question takes a number or a name: OpenAI and OpenRouter come
   const run = async (answers: string[]) => {
     const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
     await linkOmniqa(dir);
-    return { dir, r: await runCliWith(["init"], dir, ["", "", "http://127.0.0.1:9000", ...Array(10).fill(""), ...answers], { OPENROUTER_API_KEY: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" }) };
+    return { dir, r: await runCliWith(["init"], dir, ["", "", "http://127.0.0.1:9000", ...Array(11).fill(""), ...answers], { OPENROUTER_API_KEY: "", ANTHROPIC_API_KEY: "", OPENAI_API_KEY: "" }) };
   };
   const openai = await run(["5", "2"]);
   assert.ok(flat(openai.r.stdout).includes(`${PROVIDER_Q} › [1] ! please answer a number from 1 to 4 › [1] `), openai.r.stdout);
@@ -720,13 +721,13 @@ test("on GitLab the interview asks the runners' tags after the CI: none unless o
   const TAGS_Q = "Runner tags none, or the tags of the runners that take this project's jobs, separated by commas. Where no runner takes a job without a tag, a job that names none never starts: Settings → CI/CD → Runners lists them.";
   const answers = async (): Promise<{ runnerTags?: string[]; ci: string }> => (JSON.parse(await readFile(join(dir, ".omniqa", "state.json"), "utf8")) as { onboarding: { answers: { runnerTags?: string[]; ci: string } } }).onboarding.answers;
   // name, environment, url, tier, mutations, no second environment; the repository and the list's end; where it deploys from; no document; the CI; the tags
-  const first = await runCliWith(["init"], dir, ["", "", "http://127.0.0.1:9000", "", "", "", "https://gitlab.com/acme/web", "", "", "", "", "my default", "team_runner, docker"], keys);
+  const first = await runCliWith(["init"], dir, ["", "", "http://127.0.0.1:9000", "", "", "", "https://gitlab.com/acme/web", "", "", "", "", "", "my default", "team_runner, docker"], keys);
   assert.equal(first.code, 1, first.stdout + first.stderr);
   assert.match(first.stdout, /stage plan needs ANTHROPIC_API_KEY/);
   assert.ok(flat(first.stdout).includes(`› [gitlab] ${TAGS_Q} › [none] ! please answer none, or the runners' tags separated by commas: a tag is letters, digits, - _ and . › [none] Publish the scheme page on GitLab Pages?`), flat(first.stdout));
   assert.deepEqual([(await answers()).ci, (await answers()).runnerTags], ["gitlab", ["team_runner", "docker"]]);
   assert.match(await readFile(join(dir, ".omniqa", "ci", "dev.yml"), "utf8"), /\ne2e groups:\n  image: buildpack-deps:resolute-scm\n  tags:\n    - team_runner\n    - docker\n  rules:\n/);
-  const again = await runCliWith(["init", "--force"], dir, ["", "", "", "", "", "", "", "", "", "", "none"], keys);
+  const again = await runCliWith(["init", "--force"], dir, ["", "", "", "", "", "", "", "", "", "", "", "none"], keys);
   assert.equal(again.code, 1, again.stdout + again.stderr);
   assert.ok(flat(again.stdout).includes(`${TAGS_Q} › [team_runner, docker] Publish the scheme page on GitLab Pages?`), flat(again.stdout));
   assert.equal((await answers()).runnerTags, undefined);
@@ -1036,7 +1037,7 @@ test("the interview with a GitHub repository url asks where the product deploys 
   await writeFile(join(dir, "guide.md"), "# Guide\n");
   const r = await runCliWith(["init"], dir, ANSWERS("https://github.com/acme/web", "5", "2"));
   assert.equal(r.code, 1, r.stdout + r.stderr);
-  assert.ok(flat(r.stdout).includes(`› ${DEPLOY_Q} › [1] ! please answer 1, 2 or 3 › [1] ${DOCS_Q}`), "asked right after the repositories, GitHub Actions the default for a product on GitHub; a wrong answer is asked again");
+  assert.ok(flat(r.stdout).includes(`› ${DEPLOY_Q} › [1] ! please answer 1, 2 or 3 › [1] ${TESTS_Q} › ${DOCS_Q}`), "asked right after the repositories, GitHub Actions the default for a product on GitHub; a wrong answer is asked again");
   assert.match(flat(r.stdout), / \.github\/workflows\/omniqa\.yml the tests on every push that touches a test file.*? \.github\/workflows\/omniqa-deploy\.yml after a product deploy: the suite on the deployed environment, the failures posted and fixed, the knowledge where the change lands; set up below \.github\/workflows\/omniqa-write\.yml the tests you tick on a pull request OmniQA opened are written into it \.mcp\.json /);
   assert.doesNotMatch(flat(r.stdout), / To do nothing here stops init /, "no To do under the files: the three steps say where the secrets go");
   assert.doesNotMatch(r.stdout, /add under Settings|allow GitHub Actions to create and approve pull requests under|OMNIQA_DISPATCH_TOKEN|gh api/);
@@ -1066,7 +1067,7 @@ test("the deploy-from question takes a number or a name, defaults to the product
     return { r, answers: state.onboarding.answers };
   };
   const gitlab = await run("https://gitlab.com/acme/web", ["gitlab"]);
-  assert.ok(flat(gitlab.r.stdout).includes(`${DEPLOY_Q} › [2] ${DOCS_Q}`), "GitLab CI is the default for a product on GitLab");
+  assert.ok(flat(gitlab.r.stdout).includes(`${DEPLOY_Q} › [2] ${TESTS_Q} › ${DOCS_Q}`), "GitLab CI is the default for a product on GitLab");
   assert.deepEqual([gitlab.answers.changelog, gitlab.answers.deployFrom, gitlab.answers.ci], [{ host: "gitlab", repo: "acme/web" }, "gitlab", "gitlab"]);
   assert.match(gitlab.r.stdout, /\n    1 {2}Add the variables of this project\n       Settings → CI\/CD → Variables → Add variable \(masked\)\n/, "the CI follows the repository url: GitLab's steps");
   assert.ok(flat(gitlab.r.stdout).includes("put in acme/web → Settings → CI/CD → Variables → Add variable (masked) In acme/web's .gitlab-ci.yml, at the end of the deploy job's script:") && gitlab.r.stdout.includes("\n    3  Try it\n       Build → Pipelines → New pipeline, with a variable OMNIQA_ENV set to staging\n"));
@@ -1079,7 +1080,7 @@ test("the deploy-from question takes a number or a name, defaults to the product
   assert.equal(byDefault.answers.deployFrom, "github");
   assert.ok(flat(byDefault.r.stdout).includes("put in acme/web → Settings → Secrets and variables → Actions In acme/web's deploy workflow, after the step that deploys:"));
   const flagged = await run("", [], ["--repo", "https://github.com/acme/web", "--deploy-from", "other"]);
-  assert.ok(flat(flagged.r.stdout).includes(`› ${DEPLOY_Q} › [3] ${DOCS_Q}`), "--repo is the list's default, --deploy-from the question's");
+  assert.ok(flat(flagged.r.stdout).includes(`› ${DEPLOY_Q} › [3] ${TESTS_Q} › ${DOCS_Q}`), "--repo is the list's default, --deploy-from the question's");
   assert.deepEqual([flagged.answers.repos, flagged.answers.deployFrom], [["https://github.com/acme/web"], "other"]);
   const local = await run(await mkdtemp(join(tmpdir(), "omniqa-repo-")), []);
   assert.doesNotMatch(local.r.stdout, /Where is the product deployed from|Set up {2}three steps/, "a local path names no host: no question, no steps");
@@ -1178,8 +1179,25 @@ test("the smoke test answers the interview's questions in their order: the quick
   assert.match(flat(r.stdout), /Native apps [^›]*› \[none\] 6\/7 Models ─+ Model provider [^›]*› \[1\] Model and effort of each role [^›]*default every role not named below › \[moonshotai\/kimi-k3\.1-pro high\] /, "the provider's answer met the provider's question");
 });
 
+test("the interview asks for the tests a team already has after the product's repositories and before the documentation: they land under test_repos, and the changelog still follows the product's repository", async (t) => {
+  // Two environments from the flags, Enter through them; the product's repository, GitHub Actions; two repositories of tests.
+  const typed = [...Array.from({ length: 10 }, () => ""), "https://github.com/acme/shop", "", "", "https://github.com/acme/shop-e2e", "/work/legacy-e2e", "", ""];
+  let printed = "";
+  const write = t.mock.method(process.stdout, "write", (chunk: string) => ((printed += chunk), true));
+  const answers = await interview({ question: async (prompt) => ((printed += prompt), typed.shift()), close: () => undefined }, defaultsFrom(tmpdir(), { url: "https://staging.test", "prod-url": "https://shop.test" })).finally(() => write.mock.restore());
+  assert.ok(flat(printed).includes(`${DEPLOY_Q} › [1] ${TESTS_Q} › › › ${DOCS_Q}`), flat(printed));
+  assert.deepEqual([answers.repos, answers.testRepos, answers.changelog], [["https://github.com/acme/shop"], ["https://github.com/acme/shop-e2e", "/work/legacy-e2e"], { host: "github", repo: "acme/shop" }]);
+  const yaml = render(answers)[".omniqa/product.yaml"] as string;
+  assert.match(yaml, /\ntest_repos: +# the tests your team already has, apart from the product's: omniqa plan reads their titles \(nothing is installed or run\) and plans each flow they check; local paths, or git urls cloned shallowly into \.omniqa\/repos\/\n  - "https:\/\/github\.com\/acme\/shop-e2e"\n  - "\/work\/legacy-e2e"\n/);
+  assert.deepEqual(parseProduct(yaml, {}).test_repos, ["https://github.com/acme/shop-e2e", "/work/legacy-e2e"]);
+  assert.doesNotMatch(render({ ...answers, testRepos: [] })[".omniqa/product.yaml"] as string, /test_repos/, "none given, no line");
+  const { testRepos: _, ...before } = answers;
+  assert.deepEqual(storedAnswers(JSON.parse(JSON.stringify(before)))?.testRepos, undefined, "answers of before the question still load");
+  assert.equal(storedAnswers({ ...before, testRepos: "e2e" }), undefined, "a list it is not, it is not taken");
+});
+
 /** Enter through the interview of a project with staging and production from the flags, up to the kinds question. */
-const TO_KINDS = Array.from({ length: 14 }, () => "");
+const TO_KINDS = Array.from({ length: 15 }, () => "");
 
 test("the kinds question takes 1, 2 or 3, several as 2 3: a kind it no longer offers is asked again, and visual asks where its pages come from", async (t) => {
   const typed = [...TO_KINDS, "security", "4", "scan", "2 3", "", "both", "2", "", "cloud", "docker"];

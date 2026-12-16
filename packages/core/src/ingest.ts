@@ -543,6 +543,9 @@ export function testTitles(text: string, file: string): TestTitle[] {
   return out;
 }
 
+/** Where the tests of a repository the team already has are listed, relative to the knowledge folder: `tests/<name>.md`. */
+export const testsKnowledgeFile = (source: string): string => `tests/${repoName(source)}.md`;
+
 export interface TestsResult {
   name: string;
   /** `<knowledgeDir>/tests/<name>.md` */
@@ -571,7 +574,7 @@ export async function ingestTests(o: Pick<IngestOptions, "source" | "knowledgeDi
     const lines = titles.length === 0 ? ["- (no title it could read: the file's name is all there is)"] : titles.map((t) => `${"  ".repeat(t.depth)}- ${t.title}`);
     sections.push(["", `## ${rel}`, ...lines].join("\n"));
   }
-  const file = join(o.knowledgeDir, "tests", `${name}.md`);
+  const file = join(o.knowledgeDir, testsKnowledgeFile(name));
   const head = [`# Tests the team already has: ${name}`, "", `- source: ${o.source}`, ...(listed.commit === undefined ? [] : [`- commit: ${listed.commit}`])];
   const summary = `- ${tests} test${tests === 1 ? "" : "s"} in ${files} file${files === 1 ? "" : "s"}, read from their titles. Each test is a flow the team checks; an indented line is inside the group above it.`;
   await mkdir(dirname(file), { recursive: true });
