@@ -285,6 +285,22 @@ function stepPrompt(o: RunAgentOptions, steps: AgentStep[], callsLeft: number): 
   return { prompt: head + taken.join("") + rest, cuts: [head + taken.slice(0, frozen).join(""), ...taken.slice(frozen)].map((piece) => (end += piece.length)) };
 }
 
+/**
+ * A tool call's arguments. A backslash JSON does not allow, as a regular expression writes it in args that travel in a string
+ * (`signUp\(`), is the backslash it is written as: the call goes through instead of costing a step.
+ */
+function parseArgs(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    try {
+      return JSON.parse(text.replace(/\\(.)/gs, (escape, c: string) => (`"\\/bfnrtu`.includes(c) ? escape : `\\\\${c}`)));
+    } catch {
+      return undefined;
+    }
+  }
+}
+
 /** The tool loop: one decision per step on the named role, args validated before run, results fed back as text, every step a transcript line. Stops on done, on the budget, or on the second error in a row. */
 export async function runAgent(o: RunAgentOptions): Promise<AgentRun> {
   const started = Date.now();
@@ -343,12 +359,7 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentRun> {
       step.error = `unknown tool ${JSON.stringify(decision.tool)}; call one of ${o.tools.map((t) => t.name).join(", ")} or set done`;
     } else {
       step.tool = tool.name;
-      let args: unknown;
-      try {
-        args = JSON.parse(decision.args || "{}");
-      } catch {
-        args = undefined;
-      }
+      const args = parseArgs(decision.args || "{}");
       const problems = typeof args === "object" && args !== null && !Array.isArray(args) ? validate(tool.schema, args) : ["$ must be a JSON object literal"];
       if (problems.length > 0) {
         step.error = `invalid arguments for ${tool.name}: ${problems.join("; ")}`;
