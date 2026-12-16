@@ -550,6 +550,10 @@ export interface TestsResult {
   name: string;
   /** `<knowledgeDir>/tests/<name>.md` */
   file: string;
+  /** The folder the suite was read from: the path, or a git url's clone. */
+  dir: string;
+  /** Its commit, where it is a git work tree. */
+  commit?: string;
   /** Test files. */
   files: number;
   tests: number;
@@ -577,7 +581,29 @@ export async function ingestTests(o: Pick<IngestOptions, "source" | "knowledgeDi
   const file = join(o.knowledgeDir, testsKnowledgeFile(name));
   const head = [`# Tests the team already has: ${name}`, "", `- source: ${o.source}`, ...(listed.commit === undefined ? [] : [`- commit: ${listed.commit}`])];
   const summary = `- ${tests} test${tests === 1 ? "" : "s"} in ${files} file${files === 1 ? "" : "s"}, read from their titles. Each test is a flow the team checks; an indented line is inside the group above it.`;
+  // What a read of the whole suite wrote stays: it is made again when the suite has a new commit, not with the titles.
+  const kept = suiteReadOf(await readFile(file, "utf8").catch(() => ""));
+  const text = `${[...head, summary, ...sections].join("\n")}\n`;
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, `${[...head, summary, ...sections].join("\n")}\n`);
-  return { name, file, files, tests };
+  await writeFile(file, kept === undefined ? text : withSuiteRead(text, kept));
+  return { name, file, dir, files, tests, ...(listed.commit === undefined ? {} : { commit: listed.commit }) };
+}
+
+/** The heading of what a model read of the whole suite (how its tests use accounts and test data), above the titles. */
+export const SUITE_READ_HEADING = "## How the team's tests use accounts and test data";
+
+/** That section of a tests file, from its heading to the first test file's; none where it has none. */
+export function suiteReadOf(text: string): string | undefined {
+  const at = text.indexOf(`\n${SUITE_READ_HEADING}\n`);
+  if (at === -1) return undefined;
+  const next = text.indexOf("\n\n## ", at + 1);
+  return text.slice(at + 1, next === -1 ? undefined : next).trimEnd();
+}
+
+/** A tests file with `section` in the place of its read, or above its first test file where it has none. */
+export function withSuiteRead(text: string, section: string): string {
+  const old = suiteReadOf(text);
+  if (old !== undefined) return text.replace(old, () => section);
+  const at = text.indexOf("\n\n## ");
+  return at === -1 ? `${text.trimEnd()}\n\n${section}\n` : `${text.slice(0, at)}\n\n${section}${text.slice(at)}`;
 }

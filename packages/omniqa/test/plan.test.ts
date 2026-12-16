@@ -167,7 +167,7 @@ test("the planner writes the plan through write_plan, a mutating production case
     assert.match(errors[2]!, /^write_plan failed: case shop-1: knowledge file crawl\/nope\.md does not exist under \.omniqa\/knowledge/);
     assert.match(errors[3]!, /^write_plan failed: case shop-1: crawl\/index\.md is the crawl's bookkeeping, not a section; cite the page file \(crawl\/<route>\.md\) instead/);
     assert.match(String(lines.find((l) => l.tool === "read_product")!.result), /^Product: Shop\nEnvironments: staging [^\n]+ \(dev, mutations on, explore on\); prod [^\n]+ \(prod, read-only, explore off\)\nProjects: desktop\nScope: e2e\nAccounts: none\nSign-in: product\.yaml has no account, so a test signs in only by typing what a user types[^\n]+\nRepositories: .*shop-web\.git\nTests the team already has: tests\/shop-e2e\.md\nDocumentation: handbook; http:\/\/127\.0\.0\.1:\d+\/account; shop-web: README\.md$/);
-    assert.match(models.lastPrompt("planner"), /\n\nThe tests the team already has, apart from the product's, are listed by their titles in tests\/shop-e2e\.md: read it with read_knowledge\. Each flow they check that a test can do here is a case, past the plan's size limit where need be; the flows no test can do here are in leftOut, a line for each reason\.\n/);
+    assert.match(models.lastPrompt("planner"), /\n\nThe tests the team already has, apart from the product's, are listed by their titles in tests\/shop-e2e\.md: read it with read_knowledge\. Each flow they check that a test can do here is a case, past the plan's size limit where need be; the flows no test can do here are in leftOut, a line for each reason\. Where a suite was read whole, its file starts with how its tests use accounts and test data: use each account as they do, and test what deletes an account the way they do\.\n/);
     assert.match(models.lastPrompt("planner"), /then call write_plan once with the whole plan \(one of more than 40 cases in parts: write_plan with the first suites, add_suites with the rest\)/);
     assert.match(String(lines.find((l) => l.tool === "list_routes")!.result), /^- `\/` — Shop \(\d+ elements, 0 forms\)\n- `\/about` — About \(\d+ elements, 0 forms\)\n- `\/search` — Search \(\d+ elements, 1 forms\)$/);
     assert.match(String(lines.find((l) => l.tool === "write_plan" && l.error === undefined)!.result), /^plan written: 1 suite, 1 case \(dev 0, prod 1; P0 1, P1 0, P2 0; e2e 1, api 0\); 0 of 1 written$/);
@@ -228,11 +228,11 @@ test("omniqa plan runs the groundwork, the planner and reviewer rounds, asks for
   const r = await runCliWith(["plan"], dir, ["y"]);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   // The groundwork in columns: what, how much, of which; the last column wraps under itself.
-  assert.match(r.stdout, new RegExp(`^${rx(stage(1, "Plan"))}\\n  Groundwork\\n    crawl  3 pages +staging kept, prod gives a guest no page: its start page answered HTTP 404;\\n +check the environment's url in \\.omniqa\\/product\\.yaml\\n    repos  1 +shop-web \\(unchanged, 3 files\\)\\n    tests  1 test +shop-e2e \\(1 file\\)\\n    docs   3 files +handbook \\(2 files, 0 written, 2 unchanged\\), 127\\.0\\.0\\.1_\\d+__account \\(not\\s+read:\\s+opens\\s+a\\s+sign-in\\s+page;\\s+save\\s+it\\s+as\\s+a\\s+PDF\\s+or\\s+markdown\\s+file\\s+and\\s+list\\s+its\\s+path\\s+under\\s+docs:\\),\\s+shop-web\\s+\\(1\\s+file,\\s+0\\s+written,\\s+1\\s+unchanged\\)\\n    index  \\d+ chunks  from \\d+ files\\n`));
+  assert.match(r.stdout, new RegExp(`^${rx(stage(1, "Plan"))}\\n  Groundwork\\n    crawl  3 pages +staging kept, prod gives a guest no page: its start page answered HTTP 404;\\n +check the environment's url in \\.omniqa\\/product\\.yaml\\n    repos  1 +shop-web \\(unchanged, 3 files\\)\\n    tests  1 test +shop-e2e \\(1 file; read whole: no account found\\)\\n    docs   3 files +handbook \\(2 files, 0 written, 2 unchanged\\), 127\\.0\\.0\\.1_\\d+__account \\(not\\s+read:\\s+opens\\s+a\\s+sign-in\\s+page;\\s+save\\s+it\\s+as\\s+a\\s+PDF\\s+or\\s+markdown\\s+file\\s+and\\s+list\\s+its\\s+path\\s+under\\s+docs:\\),\\s+shop-web\\s+\\(1\\s+file,\\s+0\\s+written,\\s+1\\s+unchanged\\)\\n    index  \\d+ chunks  from \\d+ files\\n`));
   // A row for each round, under a line that names the two models at work.
   assert.ok(r.stdout.includes(`\n\n${PLANNING}up to 3 rounds\n${round(1, "1 suite, 1 case in 2 calls", "✖ revise", "more")}\n${round(2, "1 suite, 1 case in 2 calls", "✔ approve", "home route listed")}\n\n  Plan  tests/plan.md\n`), r.stdout);
   // No account is known and the documents spell none out: a line and a row, and piped input is asked nothing. The look is no round of the plan: its call is not among the plan's.
-  assert.match(r.stdout, new RegExp(`\\n    index  \\d+ chunks  from \\d+ files\\n\\n  Test accounts\\n    No test account found in the repository or the documents\\.\\n${rx(GUEST_ONLY)}\\n${rx(PLANNING)}`));
+  assert.match(r.stdout, new RegExp(`\\n    index  \\d+ chunks  from \\d+ files\\n\\n  Test accounts\\n    No test account found in the repository, the team's tests or the documents\\.\\n${rx(GUEST_ONLY)}\\n${rx(PLANNING)}`));
   assert.doesNotMatch(r.stdout, /press Enter/);
   assert.match(models.lastPrompt("review-plan"), /\nSign-in: product\.yaml has no account/, "the plan is a guest's");
   // The plan as a table with the reviewer's line, then a header for each stage that follows.
@@ -425,6 +425,44 @@ test("the plan stage looks for a test account before it asks: one a document spe
   const ended = await withDocs();
   assert.ok((await runCliWith(["init"], ended, [], env)).stdout.includes(`Add it as "demo", role member? [Y/n] ${GUEST_ONLY}`));
   assert.equal(existsSync(join(ended, ".omniqa", "test-accounts.yaml")), false);
+});
+
+test("the plan stage reads the team's tests whole and offers the accounts they sign in with first: who signs in is written as the suite writes it, the password by its variable, an account of some environments with them, and no password reaches the model or a file", async () => {
+  const own = await fakeProject(site.url, models);
+  const team = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
+  await mkdir(join(team, "e2e", "prod"), { recursive: true });
+  await writeFile(join(team, ".gitignore"), ".env\n");
+  await writeFile(join(team, ".env"), "SHOP_PRO_PASSWORD=pro-secret-1\n");
+  await writeFile(join(team, "e2e", "config.ts"), 'export const accounts = {\n  buyer: { username: "pro-buyer", password: process.env.SHOP_PRO_PASSWORD || "pro-secret-1" },\n  member: { email: "member@shop.test", password: process.env.SHOP_MEMBER_PASSWORD },\n};\n');
+  await writeFile(join(team, "e2e", "prod", "pay.spec.ts"), 'test("A buyer pays", async () => { await signIn(accounts.buyer); });\n');
+  await gitIn(team, "init", "-q");
+  await gitIn(team, "add", "-A");
+  await gitIn(team, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "suite");
+  const yaml = join(own, ".omniqa", "product.yaml");
+  await writeFile(yaml, `${(await readFile(yaml, "utf8")).replace("roles: []", `  prod: { url: ${site.url}/never, tier: production, explore: false }\nroles: []`)}test_repos: [${team}]\n`);
+  models.script("read-tests", [
+    decide("read_file", { path: "e2e/config.ts" }),
+    decide("report", {
+      accounts: [
+        { name: "buyer", file: "e2e/config.ts", signIn: [{ field: "username", value: "pro-buyer", variable: "" }, { field: "password", value: "", variable: "SHOP_PRO_PASSWORD" }], environments: ["prod"], usedFor: "the prod tests sign in as it to pay", changedBy: "none deletes it" },
+        { name: "member", file: "e2e/config.ts", signIn: [{ field: "email", value: "member@shop.test", variable: "" }, { field: "password", value: "", variable: "SHOP_MEMBER_PASSWORD" }], environments: [], usedFor: "no test signs in as it", changedBy: "none changes it" },
+      ],
+      practices: [],
+    }),
+  ]);
+  models.script("planner", [decide("write_plan", devSuite), done("w")]);
+  models.script("review-plan", [approve]);
+  const r = await runCliWith(["init"], own, ["y", "n", "y"], env);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /\n    tests +1 test +shop-e2e \(1 file; read whole: 2 accounts\)\n/);
+  assert.ok(r.stdout.includes("\n  Test accounts\n  › buyer (shop-e2e › e2e/config.ts): the prod tests sign in as it to pay; none deletes it. Add it, on prod only? [Y/n]   › member (shop-e2e › e2e/config.ts): no test signs in as it; none changes it. Add it? [Y/n] \n"), r.stdout);
+  assert.equal(await readFile(join(own, ".omniqa", "test-accounts.yaml"), "utf8"), `${ACCOUNTS_HEAD}buyer: { username: "pro-buyer", password: $SHOP_PRO_PASSWORD, environments: [prod] }   # role member; the prod tests sign in as it to pay; none deletes it; values: shop-e2e › e2e/config.ts\n`);
+  assert.match(models.lastPrompt("review-plan"), /\nSign-in: a test signs in as a product\.yaml account \(buyer\) through its login step; [^\n]*buyer is on prod only: a case signs in as it on a tier of its environments alone\.\n/);
+  assert.ok(r.stdout.endsWith(keys("SHOP_PRO_PASSWORD")), r.stdout);
+  assert.match(await readFile(join(own, ".omniqa", "knowledge", "tests", "shop-e2e.md"), "utf8"), /\n- account buyer, in e2e\/config\.ts: username "pro-buyer", password \$SHOP_PRO_PASSWORD; on prod only; /);
+  const runs = join(own, ".omniqa", "runs");
+  for (const name of [...(await readdir(runs)).map((n) => join(runs, n)), join(own, ".omniqa", "state.json"), join(own, ".omniqa", "test-accounts.yaml"), join(own, ".omniqa", "knowledge", "tests", "shop-e2e.md")]) assert.doesNotMatch(await readFile(name, "utf8"), /pro-secret-1/, name);
+  assert.doesNotMatch(r.stdout + r.stderr + models.lastPrompt("read-tests"), /pro-secret-1/);
 });
 
 test("at a terminal the plan stage waits where no test account is found: an account added to .omniqa/test-accounts.yaml before Enter is one the plan is made with", async () => {

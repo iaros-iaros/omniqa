@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Models } from "../src/model.ts";
-import { collectFacts, fetchRepos, ingest, ingestTests, listFiles, recordedCommit, renderMap, testTitles } from "../src/ingest.ts";
+import { collectFacts, fetchRepos, ingest, ingestTests, listFiles, recordedCommit, renderMap, SUITE_READ_HEADING, suiteReadOf, testTitles, withSuiteRead } from "../src/ingest.ts";
 import { repoDocFiles } from "../src/docs.ts";
 import { fixtureRepo } from "./dissect-fixture.ts";
 
@@ -398,7 +398,7 @@ test("ingestTests lists the tests of a repository the team already has in knowle
   }
   const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-kb-")), ".omniqa", "knowledge");
   const r = await ingestTests({ source: repo, knowledgeDir });
-  assert.deepEqual(r, { name: "shop-e2e", file: join(knowledgeDir, "tests", "shop-e2e.md"), files: 3, tests: 3 });
+  assert.deepEqual(r, { name: "shop-e2e", file: join(knowledgeDir, "tests", "shop-e2e.md"), dir: repo, files: 3, tests: 3 });
   assert.equal(await readFile(r.file, "utf8"), [
     "# Tests the team already has: shop-e2e",
     "",
@@ -427,4 +427,27 @@ test("ingestTests lists the tests of a repository the team already has in knowle
   const cloned = await ingestTests({ source: bare, knowledgeDir });
   assert.ok(existsSync(join(dirname(knowledgeDir), "repos", "shop-e2e", "tests", "checkout.spec.ts")));
   assert.match(await readFile(cloned.file, "utf8"), new RegExp(`\\n- source: ${bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n- commit: [0-9a-f]{7,}\\n`));
+  assert.equal(cloned.dir, join(dirname(knowledgeDir), "repos", "shop-e2e"), "where the suite is read from");
+  assert.match(cloned.commit ?? "", /^[0-9a-f]{7,}$/);
+});
+
+test("the tests file keeps what a read of the whole suite wrote, above the titles, when the titles are listed again", async () => {
+  const repo = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
+  await mkdir(join(repo, "tests"), { recursive: true });
+  await writeFile(join(repo, "tests", "cart.spec.ts"), "test('A member empties the cart', async () => {});\n");
+  const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-kb-")), ".omniqa", "knowledge");
+  const r = await ingestTests({ source: repo, knowledgeDir });
+  const titles = await readFile(r.file, "utf8");
+  assert.equal(suiteReadOf(titles), undefined);
+  const section = `${SUITE_READ_HEADING}\n\n- read from commit abc1234\n- practice: a test deletes only an account it signed up itself`;
+  const read = withSuiteRead(titles, section);
+  assert.equal(read, titles.replace("\n\n## tests/cart.spec.ts", `\n\n${section}\n\n## tests/cart.spec.ts`));
+  assert.equal(suiteReadOf(read), section);
+  assert.equal(withSuiteRead(read, `${SUITE_READ_HEADING}\n\n- read from commit def5678`), titles.replace("\n\n## tests/cart.spec.ts", `\n\n${SUITE_READ_HEADING}\n\n- read from commit def5678\n\n## tests/cart.spec.ts`), "a new read takes the old one's place");
+  await writeFile(r.file, read);
+  await writeFile(join(repo, "tests", "cart.spec.ts"), "test('A member empties the cart', async () => {});\ntest('A guest adds an item', async () => {});\n");
+  await ingestTests({ source: repo, knowledgeDir });
+  const again = await readFile(r.file, "utf8");
+  assert.equal(suiteReadOf(again), section, "listed again, the titles keep the read");
+  assert.match(again, /\n- A guest adds an item\n$/);
 });

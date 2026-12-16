@@ -517,9 +517,11 @@ git repository), then the interview (section 4.2) and `cd` into the folder.
 - **Repositories**: local paths or git urls (cloned shallowly into `.omniqa/repos/`). The knowledge build maps routes, API
   handlers, models, auth and pipelines from the code, without a model.
 - **Tests you already have (separate repo)**: a repository of the tests your team already wrote, apart from the product's,
-  as a local path or a git url. Their titles are read (nothing is installed or run), and the plan takes each flow they
-  check that a test can do here. A git url is read with the product's token: one it cannot read stops the plan stage
-  with the variable to set, and a local clone's path works too.
+  as a local path or a git url. Their titles are read, and the whole suite once a commit (nothing is installed or run):
+  the plan takes each flow they check that a test can do here, and the accounts they sign in with are offered as test
+  accounts, with the environments each one exists on (a password stays a variable of `.env`; no password reaches the
+  model). A git url is read with the product's token: one it cannot read stops the plan stage with the variable to set,
+  and a local clone's path works too.
 - **Documentation**: paths or urls (markdown, HTML, text; PDFs when `pdftotext` is installed). A url is opened as you
   type it: a page behind a sign-in, or one that shows no text, is said at once and not taken; save such a page as a PDF
   or markdown file in the folder and give its path instead.
