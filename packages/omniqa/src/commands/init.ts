@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep as pathSep } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, RUNS_DIR, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
+import { ACCOUNTS_FILE, addAccounts, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, docLinkProblem, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, RUNS_DIR, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
 import { deploySetup, type DeployFrom, type DeploySetup } from "../deploy-setup.ts";
 import { CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITHUB_INSTALL_OMNIQA, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_INSTALL_OMNIQA, GITLAB_PUSH, gitlabTags, GROUP_JOB, groupJobsFile, groupsPipelineFile, hasWriteJob, INSTALL_COMMENT, RUNNER_TAG, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
 import { accountsOwed, addedLine, unwalkedLine } from "../accounts.ts";
@@ -14,6 +14,7 @@ import { projectCi } from "./doctor.ts";
 import { pageByDefault, runStages } from "./plan.ts";
 import { runEnv } from "./test.ts";
 import { startPageCovers } from "../visual.ts";
+import { pageRenderer } from "../knowledge.ts";
 import { askingReader, terminalSinks } from "../progress.ts";
 import { bold, dim, good, key, noteLines, promptLine, questionLines, rule, section, table, todo, width, wrap, type Question } from "../ui.ts";
 
@@ -496,12 +497,18 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const yes = async (q: Question, def: boolean): Promise<boolean> => /^y(es)?$/i.test(await ask(q, def ? "y" : "n"));
   const choice = <T extends string>(q: Question, options: T[], def: T): Promise<T> => askUntil(q, def, (answer) => options.find((option) => option === answer.toLowerCase()), `please answer one of ${options.join(", ")}`);
   /** The block once, then a line an entry until an empty one. */
-  const list = async (q: Question, initial: string[]): Promise<string[]> => {
+  /** A list question: an answer a line until Enter. An answer `refuse` has something to say of is said and not taken. */
+  const list = async (q: Question, initial: string[], refuse?: (answer: string) => Promise<string | undefined>): Promise<string[]> => {
     say(["", ...questionLines(q)]);
     const out = [...initial];
     for (;;) {
       const answer = await typed(promptLine(), "");
       if (answer === "") return out;
+      const refused = await refuse?.(answer);
+      if (refused !== undefined) {
+        say(noteLines(refused));
+        continue;
+      }
       if (/\.pdf$/i.test(answer)) say(noteLines("PDFs are read through pdftotext (poppler) when it is installed; otherwise they are listed as unreadable"));
       out.push(answer);
     }
@@ -534,7 +541,15 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const changelog = changelogOf(repos);
   const deployFrom = changelog === undefined ? undefined : await askUntil(DEPLOY_FROM_QUESTION, String(DEPLOY_FROM.indexOf(d.deployFrom ?? changelog.host) + 1), deployFromOf, "please answer 1, 2 or 3");
   const testRepos = await list({ title: "Tests you already have (separate repo)", help: "A path or a git url on each line, Enter when done: a repository of the tests your team wrote, apart from the product's. Their titles are read, nothing is run, and the plan takes each flow they check that OmniQA can test." }, d.testRepos ?? []);
-  const docs = await list({ title: "Documentation", help: "Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext)." }, d.docs);
+  // A url is opened as it is typed, through the browser where the page draws its text: one OmniQA cannot read is said now, while another source can still be given.
+  const docPages = pageRenderer();
+  const docs = await list({ title: "Documentation", help: "Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext)." }, d.docs, async (answer) => {
+    if (!/^https?:\/\//i.test(answer)) return undefined;
+    const problem = await docLinkProblem(answer, { render: docPages.render });
+    if (problem === undefined) return undefined;
+    const instead = "save the page as a PDF or markdown file in this folder and give its path instead.";
+    return `${answer} ${problem}, so OmniQA can't read it. ${/^(answered|could not)/.test(problem) ? `Check the url, or ${instead}` : `${instead.charAt(0).toUpperCase()}${instead.slice(1)}`}`;
+  }).finally(() => docPages.close());
   next("CI");
   const ci = await choice({ title: "CI of this project's repository", help: CI_CHOICES.join(", ") }, CI_CHOICES, (o.ciFlag as Ci | undefined) ?? ciDefault(repos, o.remote));
   const runnerTags = ci === "gitlab" ? await askUntil(RUNNER_TAGS_QUESTION, d.runnerTags?.join(", ") ?? "none", runnerTagsOf, `please answer ${RUNNER_TAGS_HINT}: ${RUNNER_TAG_IS}`) : [];

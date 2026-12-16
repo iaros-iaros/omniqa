@@ -1,6 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-import { checkScheme, crossReference, docSources, INDEX_FILE, KNOWLEDGE_DIR, knowledgeCommit, knowledgeStamp, openIndex, parseEndpoints, parseForms, parseStaticSections, productSummary, readCrawl, readInstructions, readState, renderHits, renderScheme, renderXref, repoDirsOf, REVIEW_SCHEMA, runAgent, SCHEME_SCHEMA, schemeCounts, sectionsOf, type AgentTool, type JsonSchema, type Models, type OmniqaConfig, type Product, type ReviewVerdict, type Scheme, type Transcript, type XrefInputs } from "@omniqa/core";
+import { checkScheme, crossReference, docSources, INDEX_FILE, KNOWLEDGE_DIR, knowledgeCommit, knowledgeStamp, openIndex, parseEndpoints, parseForms, parseStaticSections, productSummary, readCrawl, readInstructions, readState, renderHits, renderScheme, renderXref, repoDirsOf, REVIEW_SCHEMA, runAgent, SCHEME_SCHEMA, schemeCounts, sectionsOf, type AgentTool, type JsonSchema, type Models, type OmniqaConfig, type Product, type ReviewVerdict, type Scheme, type Transcript, type XrefInputs, type RenderedPage } from "@omniqa/core";
+import { launchBrowser, type BrowserLike } from "@omniqa/web";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
 import { loadSkill } from "./skills.ts";
 
@@ -242,5 +243,33 @@ export async function createKnowledgeCreator(o: KnowledgeCreatorOptions): Promis
     review: async (scheme) => o.models.complete<ReviewVerdict>("reviewer", { system: system(reviewSkill), prompt: reviewPrompt(await facts(), typeof scheme === "string" ? scheme : renderScheme(scheme, o.product.name, await stamp())), schema: REVIEW_SCHEMA }),
     facts,
     close: () => index?.close(),
+  };
+}
+
+/** What to do with a documentation page OmniQA cannot read (a sign-in page, one without text), as the plan stage and the knowledge build say it. */
+export const SAVE_IT = "save it as a PDF or markdown file and list its path under docs:";
+
+/**
+ * Pages as the pinned Chrome draws them, for the documentation readers (core's `render`): the browser starts at the first page
+ * asked and stops at close(), so a reader that never needs it never starts it.
+ */
+export function pageRenderer(): { render: (url: string) => Promise<RenderedPage>; close: () => Promise<void> } {
+  let browser: Promise<BrowserLike> | undefined;
+  return {
+    render: async (url) => {
+      browser ??= launchBrowser();
+      const page = await (await browser).newPage();
+      try {
+        const response = await page.goto(url, { waitUntil: "load", timeout: 30_000 });
+        await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+        const seen = await page.evaluate<Omit<RenderedPage, "status">>("({ url: location.href, title: document.title, html: document.documentElement.outerHTML })");
+        return response === null ? seen : { ...seen, status: response.status() };
+      } finally {
+        await page.close();
+      }
+    },
+    close: async () => {
+      await (await browser?.catch(() => undefined))?.close();
+    },
   };
 }

@@ -7,6 +7,7 @@ import { ACCOUNTS_FILE, addAccounts, changelogGitEnv, createModels, docSources, 
 import { contextOptionsFor, crawlSite, launchBrowser, signsIn, type BrowserLike } from "@omniqa/web";
 import { accountEntries, accountsOwed, addedLine, findAccounts, productVars, type FoundAccount } from "../accounts.ts";
 import { createPlanner, OutOfSteps } from "../planner.ts";
+import { pageRenderer, SAVE_IT } from "../knowledge.ts";
 import { selectCases, writingEnvironment } from "../writer.ts";
 import { lineReader, type LineReader } from "../prompt.ts";
 import { envNames, runDoctor } from "./doctor.ts";
@@ -53,7 +54,8 @@ export interface Groundwork {
   repos: { name: string; files: number; status: "written" | "unchanged" }[];
   /** The repositories of the tests the team already has (test_repos), each listed in knowledge/tests/<name>.md. */
   tests: { name: string; files: number; tests: number }[];
-  docs: { name: string; files: number; written: number; unchanged: number }[];
+  /** Each documentation source, with why it was not read where it was not (a sign-in page, no text, an error). */
+  docs: { name: string; files: number; written: number; unchanged: number; unread?: string }[];
   files: number;
   chunks: number;
 }
@@ -135,15 +137,27 @@ export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line
     const known = (await readState(cwd)).knowledge?.repos ?? [];
     await recordKnowledge(cwd, { lastIngest: new Date().toISOString(), repos: [...new Set([...known, ...result.repos.map((r) => r.name)])].toSorted() });
   }
-  for (const source of await docSources(cwd, product)) {
-    try {
-      const d = await ingestDocs({ ...source, knowledgeDir, stamp: knowledgeStamp(await knowledgeCommit(knowledgeDir), new Date()) });
-      log(`docs ${d.name}: ${d.files} files (${d.written} written, ${d.unchanged} unchanged) → ${relative(cwd, d.dir)}/`);
-      for (const note of d.notes) log(`docs ${d.name}: ${note}`);
-      result.docs.push({ name: d.name, files: d.files, written: d.written, unchanged: d.unchanged });
-    } catch (err) {
-      log(`docs ${source.label}: ${(err as Error).message.split("\n")[0]}; skipped`);
+  const pages = pageRenderer();
+  try {
+    for (const source of await docSources(cwd, product)) {
+      try {
+        const d = await ingestDocs({ ...source, knowledgeDir, stamp: knowledgeStamp(await knowledgeCommit(knowledgeDir), new Date()), render: pages.render });
+        if (d.unread !== undefined) {
+          log(`docs ${d.name}: ${d.unread}; not read`);
+          result.docs.push({ name: d.name, files: 0, written: 0, unchanged: 0, unread: d.unread });
+          continue;
+        }
+        log(`docs ${d.name}: ${d.files} files (${d.written} written, ${d.unchanged} unchanged) → ${relative(cwd, d.dir)}/`);
+        for (const note of d.notes) log(`docs ${d.name}: ${note}`);
+        result.docs.push({ name: d.name, files: d.files, written: d.written, unchanged: d.unchanged });
+      } catch (err) {
+        const why = (err as Error).message.split("\n")[0] ?? "";
+        log(`docs ${source.label}: ${why}; skipped`);
+        result.docs.push({ name: source.label, files: 0, written: 0, unchanged: 0, unread: why });
+      }
     }
+  } finally {
+    await pages.close();
   }
   const index = await indexProject(cwd);
   result.files = index.files;
@@ -324,13 +338,16 @@ export function reviewerText(ps: PlanState | undefined, o: { full: boolean }): s
 }
 
 /** The groundwork as a table: what was read, how much of it, and of which environment, repository or source. */
+/** What a documentation page OmniQA cannot read says, and what to do about it (an error is about the url instead). */
+const UNREADABLE = /^(opens a sign-in page|shows no text)/;
+
 function groundworkLines(g: Groundwork): string[] {
   const crawl = [...g.crawled.map((n) => `${n} crawled`), ...g.kept.map((n) => `${n} kept`), ...g.guestless.map(({ name, why, hint }) => `${name} gives a guest no page: ${why}; ${hint}`)];
   const rows = [
     crawl.length === 0 ? ["crawl", "none"] : ["crawl", plural(g.pages, "page"), crawl.join(", ")],
     g.repos.length === 0 ? ["repos", "none"] : ["repos", String(g.repos.length), g.repos.map((r) => `${r.name} (${r.status}, ${plural(r.files, "file")})`).join(", ")],
     ...(g.tests.length === 0 ? [] : [["tests", plural(g.tests.reduce((sum, t) => sum + t.tests, 0), "test"), g.tests.map((t) => `${t.name} (${plural(t.files, "file")})`).join(", ")]]),
-    g.docs.length === 0 ? ["docs", "none"] : ["docs", plural(g.docs.reduce((sum, d) => sum + d.files, 0), "file"), g.docs.map((d) => `${d.name} (${plural(d.files, "file")}, ${d.written} written, ${d.unchanged} unchanged)`).join(", ")],
+    g.docs.length === 0 ? ["docs", "none"] : ["docs", plural(g.docs.reduce((sum, d) => sum + d.files, 0), "file"), g.docs.map((d) => (d.unread === undefined ? `${d.name} (${plural(d.files, "file")}, ${d.written} written, ${d.unchanged} unchanged)` : `${d.name} (not read: ${d.unread}${UNREADABLE.test(d.unread) ? `; ${SAVE_IT}` : ""})`)).join(", ")],
     ["index", plural(g.chunks, "chunk"), `from ${plural(g.files, "file")}`],
   ];
   return table(rows, { paint: [dim, bold] });

@@ -514,7 +514,9 @@ git repository), then the interview (section 4.2) and `cd` into the folder.
   as a local path or a git url. Their titles are read (nothing is installed or run), and the plan takes each flow they
   check that a test can do here. A git url is read with the product's token: one it cannot read stops the plan stage
   with the variable to set, and a local clone's path works too.
-- **Documentation**: paths or urls (markdown, HTML, text; PDFs when `pdftotext` is installed).
+- **Documentation**: paths or urls (markdown, HTML, text; PDFs when `pdftotext` is installed). A url is opened as you
+  type it: a page behind a sign-in, or one that shows no text, is said at once and not taken; save such a page as a PDF
+  or markdown file in the folder and give its path instead.
 - **Testing kinds**: `2` (or `api`) adds deterministic API tests from the endpoints the crawl recorded; `3` (or `visual`)
   adds screenshot tests, each page against its baseline on the machine that runs them, from the product's sitemap or
   the pages you list ([visual tests](reference.md#visual-tests)); several as `2 3`. Left off here, they are turned on later

@@ -6,9 +6,10 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPlan, createModels, loadConfig, loadProduct, openTranscript, parsePlan, readState, recordKnowledge, recordOnboarding, recordPlan, withReview, writePlan, type Plan } from "@omniqa/core";
+import { buildPlan, createModels, docName, isSignInPage, loadConfig, loadProduct, openTranscript, parsePlan, readState, recordKnowledge, recordOnboarding, recordPlan, withReview, writePlan, type Plan } from "@omniqa/core";
 import { brief, groundwork, missingEnvNames, planLines, reviewerText, runStages } from "../src/commands/plan.ts";
 import { createPlanner, OutOfSteps, PLAN_BUDGET, signInFacts } from "../src/planner.ts";
+import { pageRenderer } from "../src/knowledge.ts";
 import type { LineReader } from "../src/prompt.ts";
 import { cleanEnv, cliPath, fakeModelServer, fakeProject, gitIn, linkOmniqa, runCliLive, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
 
@@ -69,7 +70,7 @@ before(async () => {
   suite = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
   await mkdir(join(suite, "tests"), { recursive: true });
   await writeFile(join(suite, "tests", "cart.spec.ts"), "test.describe('Cart', () => {\n  test('A guest adds the widget to the cart', async () => {});\n});\n");
-  await writeFile(join(dir, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: true }\n  prod: { url: ${site.url}/never, tier: production, explore: false, mutations: false }\nrepos: [${JSON.stringify(remote)}]\ntest_repos: [${JSON.stringify(suite)}]\ndocs: [handbook]\n`);
+  await writeFile(join(dir, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: true }\n  prod: { url: ${site.url}/never, tier: production, explore: false, mutations: false }\nrepos: [${JSON.stringify(remote)}]\ntest_repos: [${JSON.stringify(suite)}]\ndocs: [handbook, ${site.url}/account]\n`);
 });
 after(async () => {
   site.close();
@@ -84,7 +85,7 @@ test("groundwork crawls each dev environment as a guest within 15 pages, maps th
   assert.deepEqual(r.repos.map((x) => [x.name, x.status]), [["shop-web", "written"]]);
   assert.deepEqual(r.tests, [{ name: "shop-e2e", files: 1, tests: 1 }], "the tests the team already has are read from their titles");
   assert.match(await readFile(join(dir, ".omniqa", "knowledge", "tests", "shop-e2e.md"), "utf8"), /^# Tests the team already has: shop-e2e\n[\s\S]*\n## tests\/cart\.spec\.ts\n- Cart\n  - A guest adds the widget to the cart\n$/);
-  assert.deepEqual(r.docs, [{ name: "handbook", files: 2, written: 2, unchanged: 0 }, { name: "shop-web", files: 1, written: 1, unchanged: 0 }], "the clone's README.md is documentation without a docs: entry");
+  assert.deepEqual(r.docs, [{ name: "handbook", files: 2, written: 2, unchanged: 0 }, { name: docName(`${site.url}/account`), files: 0, written: 0, unchanged: 0, unread: "opens a sign-in page" }, { name: "shop-web", files: 1, written: 1, unchanged: 0 }], "the clone's README.md is documentation without a docs: entry, and a page behind a sign-in is not read");
   assert.ok(r.chunks >= 4, `chunks ${r.chunks}`);
   const index = await readFile(join(dir, ".omniqa", "knowledge", "crawl", "index.md"), "utf8");
   assert.match(index, new RegExp(`^# Crawl of ${site.url}\\n\\nCrawled \\d{4}-\\d\\d-\\d\\d as guest: 3 pages, depth up to 2, budget 15`));
@@ -101,7 +102,7 @@ test("groundwork crawls each dev environment as a guest within 15 pages, maps th
   const state = JSON.parse(await readFile(join(dir, ".omniqa", "state.json"), "utf8")) as { knowledge: { pages: number; repos: string[]; chunks: number } };
   assert.deepEqual([state.knowledge.pages, state.knowledge.repos, state.knowledge.chunks], [3, ["shop-web"], r.chunks]);
   const again = await groundwork(dir, cleanEnv, (l) => logged.push(l));
-  assert.deepEqual([again.crawled, again.pages, again.repos.map((x) => x.status), again.docs], [[], 3, ["unchanged"], [{ name: "handbook", files: 2, written: 0, unchanged: 2 }, { name: "shop-web", files: 1, written: 0, unchanged: 1 }]]);
+  assert.deepEqual([again.crawled, again.pages, again.repos.map((x) => x.status), again.docs.map((d) => d.unread ?? d.unchanged)], [[], 3, ["unchanged"], [2, "opens a sign-in page", 1]]);
   assert.ok(logged.some((l) => /crawl of staging exists/.test(l)), logged.join("\n"));
 });
 
@@ -162,7 +163,7 @@ test("the planner writes the plan through write_plan, a mutating production case
     assert.match(errors[1]!, /^write_plan failed: case shop-1 mutates on the production tier, whose environments are read-only/);
     assert.match(errors[2]!, /^write_plan failed: case shop-1: knowledge file crawl\/nope\.md does not exist under \.omniqa\/knowledge/);
     assert.match(errors[3]!, /^write_plan failed: case shop-1: crawl\/index\.md is the crawl's bookkeeping, not a section; cite the page file \(crawl\/<route>\.md\) instead/);
-    assert.match(String(lines.find((l) => l.tool === "read_product")!.result), /^Product: Shop\nEnvironments: staging [^\n]+ \(dev, mutations on, explore on\); prod [^\n]+ \(prod, read-only, explore off\)\nProjects: desktop\nScope: e2e\nAccounts: none\nSign-in: product\.yaml has no account, so a test signs in only by typing what a user types[^\n]+\nRepositories: .*shop-web\.git\nTests the team already has: tests\/shop-e2e\.md\nDocumentation: handbook; shop-web: README\.md$/);
+    assert.match(String(lines.find((l) => l.tool === "read_product")!.result), /^Product: Shop\nEnvironments: staging [^\n]+ \(dev, mutations on, explore on\); prod [^\n]+ \(prod, read-only, explore off\)\nProjects: desktop\nScope: e2e\nAccounts: none\nSign-in: product\.yaml has no account, so a test signs in only by typing what a user types[^\n]+\nRepositories: .*shop-web\.git\nTests the team already has: tests\/shop-e2e\.md\nDocumentation: handbook; http:\/\/127\.0\.0\.1:\d+\/account; shop-web: README\.md$/);
     assert.match(models.lastPrompt("planner"), /\n\nThe tests the team already has, apart from the product's, are listed by their titles in tests\/shop-e2e\.md: read it with read_knowledge\. Each flow they check that a test can do here is a case, /);
     assert.match(String(lines.find((l) => l.tool === "list_routes")!.result), /^- `\/` — Shop \(\d+ elements, 0 forms\)\n- `\/about` — About \(\d+ elements, 0 forms\)\n- `\/search` — Search \(\d+ elements, 1 forms\)$/);
     assert.match(String(lines.find((l) => l.tool === "write_plan" && l.error === undefined)!.result), /^plan written: 1 suite, 1 case \(dev 0, prod 1; P0 1, P1 0, P2 0; e2e 1, api 0\); 0 of 1 written$/);
@@ -223,7 +224,7 @@ test("omniqa plan runs the groundwork, the planner and reviewer rounds, asks for
   const r = await runCliWith(["plan"], dir, ["y"]);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   // The groundwork in columns: what, how much, of which; the last column wraps under itself.
-  assert.match(r.stdout, new RegExp(`^${rx(stage(1, "Plan"))}\\n  Groundwork\\n    crawl  3 pages +staging kept, prod gives a guest no page: its start page answered HTTP 404;\\n +check the environment's url in \\.omniqa\\/product\\.yaml\\n    repos  1 +shop-web \\(unchanged, 3 files\\)\\n    tests  1 test +shop-e2e \\(1 file\\)\\n    docs   3 files +handbook \\(2 files, 0 written, 2 unchanged\\), shop-web \\(1 file, 0 written,\\s+1\\s+unchanged\\)\\n    index  \\d+ chunks  from \\d+ files\\n`));
+  assert.match(r.stdout, new RegExp(`^${rx(stage(1, "Plan"))}\\n  Groundwork\\n    crawl  3 pages +staging kept, prod gives a guest no page: its start page answered HTTP 404;\\n +check the environment's url in \\.omniqa\\/product\\.yaml\\n    repos  1 +shop-web \\(unchanged, 3 files\\)\\n    tests  1 test +shop-e2e \\(1 file\\)\\n    docs   3 files +handbook \\(2 files, 0 written, 2 unchanged\\), 127\\.0\\.0\\.1_\\d+__account \\(not\\s+read:\\s+opens\\s+a\\s+sign-in\\s+page;\\s+save\\s+it\\s+as\\s+a\\s+PDF\\s+or\\s+markdown\\s+file\\s+and\\s+list\\s+its\\s+path\\s+under\\s+docs:\\),\\s+shop-web\\s+\\(1\\s+file,\\s+0\\s+written,\\s+1\\s+unchanged\\)\\n    index  \\d+ chunks  from \\d+ files\\n`));
   // A row for each round, under a line that names the two models at work.
   assert.ok(r.stdout.includes(`\n\n${PLANNING}up to 3 rounds\n${round(1, "1 suite, 1 case in 2 calls", "✖ revise", "more")}\n${round(2, "1 suite, 1 case in 2 calls", "✔ approve", "home route listed")}\n\n  Plan  tests/plan.md\n`), r.stdout);
   // No account is known and the documents spell none out: a line and a row, and piped input is asked nothing. The look is no round of the plan: its call is not among the plan's.
@@ -258,7 +259,7 @@ test("N leaves the plan as a draft, free text runs one more planner round with t
   const asked = `\\n  Plan  tests/plan\\.md\\n    suites    1\\n    cases     1\\n    tiers     dev 1\\n    priority  P0 1 · P1 0 · P2 0\\n    reviewer  `;
   assert.match(fed.stdout, new RegExp(`^omniqa init: resuming at stage approval\\n${rx(stage(2, "Approval"))}${asked}needs a human[^\\n]*\\n\\n${rx(APPROVE)}\\n${rx(PLANNING)}1 round with your feedback\\n${rx(round(1, "1 suite, 1 case in 2 calls", "✔ approve", "home route listed"))}\\n${asked}approved after 1 round \\(3 model calls\\); evidence: home route listed\\n\\n${rx(APPROVE)}${rx(APPROVED)}\\n`));
   assert.equal(fed.stdout.split("Stage 2/5").length, 2, "one header for the stage, however often it asks");
-  assert.match(fed.stdout, new RegExp(`\\n  no problems\\n${rx(stage(4, "Knowledge", "omniqa knowledge build"))}  static: shop-web [^\\n]+\\n  docs: handbook[^\\n]+\\n  docs: shop-web 1 file \\(0 written, 1 unchanged\\)\\n  crawl staging as guest: [^\\n]+\\n  xref: [^\\n]+\\n  scheme: round 1: creator wrote 2 parts, 1 connection in 2 model calls; reviewer: approve — connected and cited\\n  scheme: approved after 1 round[^\\n]+\\n  index: [^\\n]+\\n  knowledge commit: shop-web [0-9a-f]+ built [^\\n]+\\nReview the plan in your browser\\? \\[Y/n\\] ${rx(stage(5, "Tests", "omniqa write (dev tier, budget 400 model calls)"))}  write: 1 case on staging`), "init goes on from the knowledge stage into the tests stage");
+  assert.match(fed.stdout, new RegExp(`\\n  no problems\\n${rx(stage(4, "Knowledge", "omniqa knowledge build"))}  static: shop-web [^\\n]+\\n  docs: handbook[^\\n]+\\n  docs: 127\\.0\\.0\\.1_\\d+__account not read: opens a sign-in page; save it as a PDF or markdown file and list its path under docs:\\n  docs: shop-web 1 file \\(0 written, 1 unchanged\\)\\n  crawl staging as guest: [^\\n]+\\n  xref: [^\\n]+\\n  scheme: round 1: creator wrote 2 parts, 1 connection in 2 model calls; reviewer: approve — connected and cited\\n  scheme: approved after 1 round[^\\n]+\\n  index: [^\\n]+\\n  knowledge commit: shop-web [0-9a-f]+ built [^\\n]+\\nReview the plan in your browser\\? \\[Y/n\\] ${rx(stage(5, "Tests", "omniqa write (dev tier, budget 400 model calls)"))}  write: 1 case on staging`), "init goes on from the knowledge stage into the tests stage");
   assert.match(models.lastPrompt("planner"), /Feedback on your previous plan: add a login case\n\nYour previous plan \(tests\/plan\.md\):/);
   assert.equal(parsePlan(await readFile(join(dir, "tests", "plan.md"), "utf8")).suites[0]!.cases[0]!.title, "A guest logs in");
   s = await state();
@@ -1078,4 +1079,24 @@ test("at a terminal the approval happens on the review page: Approve writes the 
   assert.equal(await revised.code, 0, revised.lines.join("\n"));
   const approvedPlan = (await readState(own)).plan as { round?: unknown; approvedAt?: string };
   assert.deepEqual([approvedPlan.round, typeof approvedPlan.approvedAt], [undefined, "string"], "an approved plan has no last round to show");
+});
+
+test("pageRenderer reads a page as the pinned Chrome draws it: the text an app's scripts write, and the sign-in route an app sends its visitor to", async () => {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "text/html");
+    if (req.url === "/app/") res.end("<title>Wiki</title><div id=root></div><script>document.getElementById('root').innerHTML = '<h1>Plans</h1><p>A member buys a plan from the pricing page.</p>'</script>");
+    else res.end("<title>Wiki</title><script>location.hash = '#/login'; document.title = 'Sign in | Wiki'</script>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const pages = pageRenderer();
+  try {
+    const app = await pages.render(`${base}/app/`);
+    assert.deepEqual([app.url, app.title, app.status, app.html.includes("<p>A member buys a plan from the pricing page.</p>")], [`${base}/app/`, "Wiki", 200, true]);
+    const gate = await pages.render(`${base}/gate/#/wiki/overview`);
+    assert.deepEqual([gate.url, gate.title, isSignInPage(`${base}/gate/#/wiki/overview`, gate)], [`${base}/gate/#/login`, "Sign in | Wiki", true]);
+  } finally {
+    await pages.close();
+    server.close();
+  }
 });

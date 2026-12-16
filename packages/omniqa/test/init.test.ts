@@ -9,7 +9,7 @@ import { devices } from "@omniqa/browser";
 import { loadConfig, loadProduct, parseInstructions, parseProduct, parseVisualPages, parseYaml, readState, recordOnboarding, runnerFor, SUBMIT_TEXT } from "@omniqa/core";
 import { runsTwice } from "../src/commands/doctor.ts";
 import { readyLines, changelogOf, ciDefault, ciTiers, defaultsFrom, devicesOf, HOOKS_NOTE, interview, kindsOf, render, storedAnswers, visualPagesOf, type EnvironmentAnswer } from "../src/commands/init.ts";
-import { gitIn, linkOmniqa, runCli, runCliWith } from "./helpers.ts";
+import { gitIn, linkOmniqa, runCli, runCliWith, shopSite } from "./helpers.ts";
 
 /** What the interview printed, every run of spaces and line breaks as one space: a block wraps to the width, and a test reads the words. */
 const flat = (text: string): string => text.replace(/\s+/g, " ");
@@ -1194,6 +1194,20 @@ test("the interview asks for the tests a team already has after the product's re
   const { testRepos: _, ...before } = answers;
   assert.deepEqual(storedAnswers(JSON.parse(JSON.stringify(before)))?.testRepos, undefined, "answers of before the question still load");
   assert.equal(storedAnswers({ ...before, testRepos: "e2e" }), undefined, "a list it is not, it is not taken");
+});
+
+test("a documentation url OmniQA cannot read is said at once and not taken: a page behind a sign-in, one that answers an error", async (t) => {
+  const site = await shopSite();
+  try {
+    const typed = [...Array.from({ length: 12 }, () => ""), `${site.url}/account`, `${site.url}/gone`, "guide.md", ""];
+    let printed = "";
+    const write = t.mock.method(process.stdout, "write", (chunk: string) => ((printed += chunk), true));
+    const answers = await interview({ question: async (prompt) => ((printed += prompt), typed.shift()), close: () => undefined }, defaultsFrom(tmpdir(), { url: "https://staging.test", "prod-url": "https://shop.test" })).finally(() => write.mock.restore());
+    assert.ok(flat(printed).includes(`${DOCS_Q} › ! ${site.url}/account opens a sign-in page, so OmniQA can't read it. Save the page as a PDF or markdown file in this folder and give its path instead. › ! ${site.url}/gone answered HTTP 404, so OmniQA can't read it. Check the url, or save the page as a PDF or markdown file in this folder and give its path instead. › › `), flat(printed));
+    assert.deepEqual(answers.docs, ["guide.md"], "a path is taken as it is; the urls it cannot read are not");
+  } finally {
+    site.close();
+  }
 });
 
 /** Enter through the interview of a project with staging and production from the flags, up to the kinds question. */

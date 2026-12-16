@@ -54,6 +54,6 @@ export type { CoverageStatus, RunResult, ScannedTest, ScannedFile, CoverageTest,
 export { README_FILE, writeReadme, readmeHasBlock, writeCoverageFile } from "./readme.ts";
 export type { ReadmeOutcome } from "./readme.ts";
 export type { CaseType, Priority, Tier, CaseStatus, PlanCase, PlanSuite, Plan, PlanDraft, DraftCase, PlanContext, PlanSummary, CaseAddition } from "./plan.ts";
-export { PDF_NOTE, DOC_CAPS, headingsOf, docName, readDocHeadings, renderDocHeadings, htmlToText, demoteHeadings, readDocs, docFileName, renderDoc, ingestDocs, repoDocFiles, repoDocSources, docSources } from "./docs.ts";
-export type { DocKind, DocFile, DocHeadings, DocOptions, DocSourceSpec, DocText, DocSource, IngestDocsOptions, IngestDocsResult } from "./docs.ts";
+export { PDF_NOTE, DOC_CAPS, headingsOf, docName, docLinkProblem, isSignInPage, readDocHeadings, renderDocHeadings, htmlToText, demoteHeadings, readDocs, docFileName, renderDoc, ingestDocs, repoDocFiles, repoDocSources, docSources } from "./docs.ts";
+export type { DocKind, DocFile, DocHeadings, DocOptions, DocSourceSpec, DocText, DocSource, IngestDocsOptions, IngestDocsResult, RenderedPage } from "./docs.ts";
 export { parse as parseYaml } from "yaml";

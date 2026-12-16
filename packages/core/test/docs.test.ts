@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { demoteHeadings, DOC_CAPS, docFileName, docName, docSources, headingsOf, htmlToText, ingestDocs, PDF_NOTE, readDocHeadings, readDocs, renderDocHeadings, repoDocSources } from "../src/docs.ts";
+import { demoteHeadings, DOC_CAPS, docFileName, docLinkProblem, docName, docSources, headingsOf, htmlToText, ingestDocs, isSignInPage, PDF_NOTE, readDocHeadings, readDocs, renderDocHeadings, repoDocSources, type RenderedPage } from "../src/docs.ts";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
@@ -25,6 +25,15 @@ before(async () => {
     } else if (req.url === "/many/") {
       res.setHeader("content-type", "text/html");
       res.end(`<h1>Many</h1>${Array.from({ length: 30 }, (_, i) => `<a href="/many/p${i}">p${i}</a>`).join("")}`);
+    } else if (req.url === "/private/") {
+      res.writeHead(302, { location: "/login?next=/private/" });
+      res.end();
+    } else if (req.url?.startsWith("/login")) {
+      res.setHeader("content-type", "text/html");
+      res.end("<title>Sign in</title><form><input name=email><input type=password name=password><button>Sign in</button></form>");
+    } else if (req.url === "/app/" || req.url === "/app/page") {
+      res.setHeader("content-type", "text/html");
+      res.end("<html><head><title>Wiki</title></head><body><div id=root></div><noscript>Turn on JavaScript</noscript><script src=/app.js></script></body></html>");
     } else if (req.url?.startsWith("/many/p")) {
       res.setHeader("content-type", "text/html");
       res.end(`<h1>${req.url}</h1>`);
@@ -163,4 +172,49 @@ test("docSources lists the docs: entries, then the README.md and docs/ markdown 
   assert.ok(existsSync(join(knowledgeDir, "docs", "shop-web", "docs__guide__setup.md")));
   assert.deepEqual((await readDocHeadings(repo, { files: ["README.md"] })).files.map((f) => [f.file, f.headings]), [["README.md", ["# Shop", "## What it does"]]]);
   assert.deepEqual(await repoDocSources(cwd, { repos: ["Shop-Web"], docs: ["Shop-Web"] }), [], "a docs: entry that names the repository itself reads it, so the repository adds nothing");
+});
+
+const LONG = "The wiki explains how a member buys a plan, what each plan includes and how a guest is asked to sign up. ".repeat(3);
+/** A wiki page as a browser draws it: a heading, the text and a link. */
+const drawn = (page: string): RenderedPage => ({ url: page, title: "Wiki", html: `<html><head><title>Wiki</title></head><body><h1>${page.endsWith("/page") ? "Plans" : "Wiki"}</h1><p>${LONG}</p><a href="/app/page">Plans</a></body></html>` });
+/** A page at the url a sign-in test asks, with what the case changes. */
+const landed = (over: Partial<RenderedPage>): RenderedPage => ({ url: "https://docs.example.test/guide/", title: "Guide", html: "<p>text</p>", ...over });
+const drawnText = async (page: string): Promise<RenderedPage> => ({ url: page, title: "Wiki", html: `<p>${LONG}</p>` });
+
+test("a documentation page that asks for a sign-in is not read, a page whose text only a browser draws is read through one, and a page that shows no text is said", async () => {
+  const signIn = await readDocs(`${url}/private/`);
+  assert.deepEqual([signIn.files, signIn.unread], [[], "opens a sign-in page"], "a redirect to a page with a password field, seen without a browser");
+  const shell = await readDocs(`${url}/app/`);
+  assert.deepEqual([shell.files, shell.unread], [[], "shows no text"], "an app's shell, read without a browser");
+  const asked: string[] = [];
+  const read = await readDocs(`${url}/app/`, { render: async (page) => (asked.push(page), drawn(page)) });
+  assert.deepEqual(read.files.map((f) => [f.file, f.title, f.body.includes("The wiki explains"), f.note]), [[`${url}/app/`, "Wiki", true, undefined], [`${url}/app/page`, "Wiki", true, undefined]], "the page and its link, each read through the browser");
+  assert.deepEqual(asked, [`${url}/app/`, `${url}/app/page`]);
+  assert.equal(read.files[0]?.sha256, (await readDocs(`${url}/app/`, { render: async (page) => ({ ...drawn(page), html: drawn(page).html.replace("<body>", "<body><script>const nonce = 1</script>") }) })).files[0]?.sha256, "a drawn page is keyed by its text, so a script's nonce does not rewrite it");
+  const google = await readDocs(`${url}/app/`, { render: async () => ({ url: `${url}/#/login`, title: "Sign in | Wiki", html: "<button>Sign in with Google</button>" }) });
+  assert.deepEqual([google.files, google.unread], [[], "opens a sign-in page"], "an app that sends its visitor to its own sign-in route");
+  const broken = await readDocs(`${url}/app/`, { render: async () => Promise.reject(new Error("Chrome for Testing is not installed: run omniqa install")) });
+  assert.deepEqual([broken.files, broken.unread], [[], "shows no text, and the browser could not draw it: Chrome for Testing is not installed: run omniqa install"]);
+  const kb = join(await mkdtemp(join(tmpdir(), "omniqa-kb-")), "knowledge");
+  const ingested = await ingestDocs({ source: `${url}/private/`, knowledgeDir: kb, stamp: "<!-- s -->" });
+  assert.deepEqual([ingested.files, ingested.written, ingested.unread, existsSync(join(kb, "docs"))], [0, 0, "opens a sign-in page", false], "nothing is written for a page that was not read");
+});
+
+test("isSignInPage: a password field, an HTTP sign-in, or a redirect to a sign-in route or an identity provider; a page that only mentions signing in is none", () => {
+  const asked = "https://docs.example.test/guide/";
+  assert.equal(isSignInPage(asked, landed({ html: "<input type='password'>" })), true);
+  assert.equal(isSignInPage(asked, landed({ status: 401 })), true);
+  for (const to of ["https://docs.example.test/login?next=/guide/", "https://docs.example.test/users/sign_in", "https://docs.example.test/#/login", "https://accounts.google.test/o/oauth2/auth", "https://login.example.test/", "https://docs.example.test/sso/start"]) assert.equal(isSignInPage(asked, landed({ url: to })), true, to);
+  assert.equal(isSignInPage(asked, landed({ title: "How to sign in", html: "<h1>How to sign in</h1><p>Open Sign in and type your email.</p>" })), false, "a page about signing in is a page");
+  assert.equal(isSignInPage("https://docs.example.test/guide/login", landed({ url: "https://docs.example.test/guide/login" })), false, "a page whose own url says login, asked as it is, is that page");
+  assert.equal(isSignInPage(asked, landed({ url: "https://docs.example.test/guide/authentication" })), false, "a route that only begins like one is none");
+});
+
+test("docLinkProblem says why a documentation url cannot be read, from the page alone, or nothing when it can", async () => {
+  assert.equal(await docLinkProblem(`${url}/guide/install`), undefined);
+  assert.equal(await docLinkProblem(`${url}/app/`, { render: drawnText }), undefined, "read through the browser");
+  assert.equal(await docLinkProblem(`${url}/private/`), "opens a sign-in page");
+  assert.equal(await docLinkProblem(`${url}/app/`), "shows no text");
+  assert.equal(await docLinkProblem(`${url}/gone`), "answered HTTP 404");
+  assert.match((await docLinkProblem("http://127.0.0.1:1/x")) ?? "", /^could not be opened \(.+\)$/);
 });
