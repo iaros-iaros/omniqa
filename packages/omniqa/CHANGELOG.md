@@ -1,5 +1,20 @@
 # omniqa
 
+## 0.34.0
+
+### Minor Changes
+
+- c4babc4: `omniqa update` updates OmniQA to the newest release: it says so when yours is the newest, and otherwise runs that release's installer on the folder your OmniQA is installed in, as the install line does.
+
+### Patch Changes
+
+- @omniqa/browser@0.34.0
+  - @omniqa/core@0.34.0
+  - @omniqa/device@0.34.0
+  - @omniqa/github@0.34.0
+  - @omniqa/gitlab@0.34.0
+  - @omniqa/web@0.34.0
+
 ## 0.33.0
 
 ### Minor Changes
