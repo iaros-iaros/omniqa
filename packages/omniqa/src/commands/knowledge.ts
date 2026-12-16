@@ -4,7 +4,7 @@ import { stderr, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { ACCOUNTS_FILE, budgeted, addHosts, BudgetExceeded, changelogGitEnv, createModels, docSources, HOSTS_FILE, ingest, ingestDocs, KNOWLEDGE_DIR, knowledgeCommit, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, PRODUCT_FILE, parseStaticSections, readState, recordKnowledge, redactor, renderReview, resolveEnvironmentUrl, RUNS_DIR, schemeCounts, secretValues, selectEnvironment, stampMaps, tierEnvironment, transcriptName, withReview, writeCoverageFile, type Environment, type KnowledgeCounts, type Product, type ReviewVerdict, type Scheme, type SchemeState, type StaticFacts, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, createNetMap, launchBrowser, linkedHostsOf, writeNetMap, type ContextOptions, type CrawlResult, type PageLike } from "@omniqa/web";
-import { createKnowledgeCreator, rebuildXref, xrefLine } from "../knowledge.ts";
+import { createKnowledgeCreator, pageRenderer, rebuildXref, SAVE_IT, xrefLine } from "../knowledge.ts";
 import { indexProject } from "./reindex.ts";
 import { runEnv } from "./test.ts";
 import { terminalSinks } from "../progress.ts";
@@ -223,10 +223,10 @@ export async function buildKnowledge(cwd: string, env: NodeJS.ProcessEnv, o: Bui
   try {
     // 1. the repository maps with their dissection and the analyst summary, then the stamp every later file carries
     if (o.skipStatic) o.out("static: skipped");
-    const gitEnv = changelogGitEnv(config, env);
+    const gitEnv = changelogGitEnv(config, env, product);
     for (const source of o.skipStatic ? [] : product.repos ?? []) {
       const before = budget.used;
-      const r = await ingest({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, deep: true, role: "analyst", models: budget.models, ...(gitEnv === undefined ? {} : { gitEnv }), log: (l) => progress(`ingest: ${l}`) });
+      const r = await ingest({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, deep: true, role: "analyst", models: budget.models, ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: config.changelog?.tokenEnv, log: (l) => progress(`ingest: ${l}`) });
       const parsed = r.static === undefined ? parseStaticSections(await readFile(r.file, "utf8")) : undefined;
       const s = r.static;
       const rowCounts: Record<string, number> = s === undefined ? { routes: parsed?.routes.length ?? 0, handlers: parsed?.handlers.length ?? 0, models: parsed?.models.length ?? 0 } : { routes: s.routes.length, handlers: s.handlers.length, models: s.models.length, auth: s.auth.length, flags: s.flags.length, integrations: s.integrations.length, env: s.env.length, pipeline: s.pipeline.length, tests: s.tests.length };
@@ -243,15 +243,24 @@ export async function buildKnowledge(cwd: string, env: NodeJS.ProcessEnv, o: Bui
 
     // 2. the documentation in full: the docs: entries, then each repository's own README.md and docs/
     const sources = await docSources(cwd, product);
-    for (const source of sources) {
-      try {
-        const d = await ingestDocs({ ...source, knowledgeDir, stamp });
-        for (const note of d.notes) o.log(`docs ${d.name}: ${note}`);
-        report.docs.push({ name: d.name, files: d.files, written: d.written, unchanged: d.unchanged });
-        o.out(`docs: ${d.name} ${plural(d.files, "file")} (${d.written} written, ${d.unchanged} unchanged)`);
-      } catch (err) {
-        o.out(`docs: ${source.label} failed: ${firstLine((err as Error).message)}; skipped`);
+    const docPages = pageRenderer();
+    try {
+      for (const source of sources) {
+        try {
+          const d = await ingestDocs({ ...source, knowledgeDir, stamp, render: docPages.render });
+          if (d.unread !== undefined) {
+            o.out(`docs: ${d.name} not read: ${d.unread}; ${SAVE_IT}`);
+            continue;
+          }
+          for (const note of d.notes) o.log(`docs ${d.name}: ${note}`);
+          report.docs.push({ name: d.name, files: d.files, written: d.written, unchanged: d.unchanged });
+          o.out(`docs: ${d.name} ${plural(d.files, "file")} (${d.written} written, ${d.unchanged} unchanged)`);
+        } catch (err) {
+          o.out(`docs: ${source.label} failed: ${firstLine((err as Error).message)}; skipped`);
+        }
       }
+    } finally {
+      await docPages.close();
     }
     if (sources.length === 0) o.out("docs: none");
     counts.docs = report.docs.reduce((n, d) => n + d.files, 0);

@@ -356,22 +356,37 @@ test("gitAuthEnv sends the token as an extraheader for the origin, GitHub as x-a
 
 test("changelogGitEnv reads the product token (changelog.tokenEnv, PRODUCT_REPO_TOKEN by default) when it is set, else the host's (gitHosts.<host>.tokenEnv, else <HOST>_TOKEN); nothing without a changelog or a value", () => {
   const minimal = { models: { default: { provider: "anthropic", model: "claude-opus-5-5" } } };
-  assert.equal(changelogGitEnv(normalizeConfig(minimal), { GITHUB_TOKEN: "t" }), undefined);
+  assert.equal(changelogGitEnv(normalizeConfig(minimal), { GITHUB_TOKEN: "t" }, {}), undefined);
   const github = normalizeConfig({ ...minimal, changelog: { host: "github", repo: "o/r" } });
-  assert.equal(changelogGitEnv(github, {}), undefined);
-  assert.equal(changelogGitEnv(github, { GITHUB_TOKEN: "t1" })?.GIT_CONFIG_KEY_0, "http.https://github.com/.extraheader");
+  assert.equal(changelogGitEnv(github, {}, {}), undefined);
+  assert.equal(changelogGitEnv(github, { GITHUB_TOKEN: "t1" }, {})?.GIT_CONFIG_KEY_0, "http.https://github.com/.extraheader");
   const user = (e: NodeJS.ProcessEnv | undefined) => Buffer.from((e?.GIT_CONFIG_VALUE_0 ?? "").replace("AUTHORIZATION: basic ", ""), "base64").toString();
-  assert.equal(user(changelogGitEnv(github, { GITHUB_TOKEN: "t1" })), "x-access-token:t1", "only the host's token set: it reads the product repository");
-  assert.equal(user(changelogGitEnv(github, { PRODUCT_REPO_TOKEN: "p0", GITHUB_TOKEN: "t1" })), "x-access-token:p0", "PRODUCT_REPO_TOKEN set: it comes first");
-  assert.equal(user(changelogGitEnv(github, { PRODUCT_REPO_TOKEN: "", GITHUB_TOKEN: "t1" })), "x-access-token:t1", "an empty product token counts as unset");
+  assert.equal(user(changelogGitEnv(github, { GITHUB_TOKEN: "t1" }, {})), "x-access-token:t1", "only the host's token set: it reads the product repository");
+  assert.equal(user(changelogGitEnv(github, { PRODUCT_REPO_TOKEN: "p0", GITHUB_TOKEN: "t1" }, {})), "x-access-token:p0", "PRODUCT_REPO_TOKEN set: it comes first");
+  assert.equal(user(changelogGitEnv(github, { PRODUCT_REPO_TOKEN: "", GITHUB_TOKEN: "t1" }, {})), "x-access-token:t1", "an empty product token counts as unset");
   const named = normalizeConfig({ ...minimal, changelog: { host: "github", repo: "o/r", tokenEnv: "PRODUCT_GITHUB_TOKEN" }, gitHosts: { github: { tokenEnv: "MY_TOKEN" } } });
-  assert.equal(user(changelogGitEnv(named, { MY_TOKEN: "x" })), "x-access-token:x", "the renamed product token unset: the host's named token");
-  assert.equal(user(changelogGitEnv(named, { PRODUCT_GITHUB_TOKEN: "p1", MY_TOKEN: "x" })), "x-access-token:p1", "the renamed product token set: it comes first");
-  assert.equal(changelogGitEnv(named, { PRODUCT_REPO_TOKEN: "p2" }), undefined, "renamed: the default name is not read");
+  assert.equal(user(changelogGitEnv(named, { MY_TOKEN: "x" }, {})), "x-access-token:x", "the renamed product token unset: the host's named token");
+  assert.equal(user(changelogGitEnv(named, { PRODUCT_GITHUB_TOKEN: "p1", MY_TOKEN: "x" }, {})), "x-access-token:p1", "the renamed product token set: it comes first");
+  assert.equal(changelogGitEnv(named, { PRODUCT_REPO_TOKEN: "p2" }, {}), undefined, "renamed: the default name is not read");
   const gitlab = normalizeConfig({ ...minimal, changelog: { host: "gitlab", repo: "g/p" }, gitHosts: { gitlab: { url: "https://gitlab.example.com", tokenEnv: "GL" } } });
-  assert.equal(changelogGitEnv(gitlab, { GL: "g" })?.GIT_CONFIG_KEY_0, "http.https://gitlab.example.com/.extraheader");
+  assert.equal(changelogGitEnv(gitlab, { GL: "g" }, {})?.GIT_CONFIG_KEY_0, "http.https://gitlab.example.com/.extraheader");
   const pathed = normalizeConfig({ ...minimal, changelog: { host: "gitlab", repo: "g/p" }, gitHosts: { gitlab: { url: "https://example.com/gitlab/", tokenEnv: "GL" } } });
-  assert.equal(changelogGitEnv(pathed, { GL: "g" })?.GIT_CONFIG_KEY_0, "http.https://example.com/gitlab/.extraheader");
+  assert.equal(changelogGitEnv(pathed, { GL: "g" }, {})?.GIT_CONFIG_KEY_0, "http.https://example.com/gitlab/.extraheader");
+});
+
+test("where the config names no url, changelogGitEnv sends the token to the server of the repository the changelog follows: a GitLab of its own is not gitlab.com", () => {
+  const minimal = { models: { default: { provider: "anthropic", model: "claude-opus-5-5" } } };
+  const gitlab = normalizeConfig({ ...minimal, changelog: { host: "gitlab", repo: "group/product" } });
+  const scope = (repos: string[]) => changelogGitEnv(gitlab, { PRODUCT_REPO_TOKEN: "p" }, { repos })?.GIT_CONFIG_KEY_0;
+  assert.equal(scope(["https://gitlab.example.test/group/product"]), "http.https://gitlab.example.test/.extraheader");
+  assert.equal(scope(["https://code.example.test:8443/group/product.git"]), "http.https://code.example.test:8443/.extraheader", "whatever its name, with its port: the url the clone asks");
+  assert.equal(scope(["https://gitlab.other.test/team/tools", "https://gitlab.example.test/Group/Product"]), "http.https://gitlab.example.test/.extraheader", "the changelog's repository, not the first one listed");
+  assert.equal(scope(["git@gitlab.example.test:group/product.git"]), "http.https://gitlab.example.test/.extraheader", "an ssh url names its server too");
+  assert.equal(scope(["../product"]), "http.https://gitlab.com/.extraheader", "no url of it: gitlab.com, as before");
+  const github = normalizeConfig({ ...minimal, changelog: { host: "github", repo: "o/r" } });
+  assert.equal(changelogGitEnv(github, { PRODUCT_REPO_TOKEN: "p" }, { repos: ["https://github.example.test/o/r"] })?.GIT_CONFIG_KEY_0, "http.https://github.example.test/.extraheader", "a GitHub Enterprise server");
+  const named = normalizeConfig({ ...minimal, changelog: { host: "gitlab", repo: "group/product" }, gitHosts: { gitlab: { url: "https://gitlab.example.com" } } });
+  assert.equal(changelogGitEnv(named, { PRODUCT_REPO_TOKEN: "p" }, { repos: ["https://gitlab.example.test/group/product"] })?.GIT_CONFIG_KEY_0, "http.https://gitlab.example.com/.extraheader", "the config's url comes first");
 });
 
 test("the last synced commits live in a ref of their own on the remote: pushSynced moves them without a branch, a commit on one or a merge, and readSynced reads them where the work tree pushes", async () => {

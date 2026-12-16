@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Models } from "../src/model.ts";
-import { collectFacts, fetchRepos, ingest, listFiles, recordedCommit, renderMap } from "../src/ingest.ts";
+import { collectFacts, fetchRepos, ingest, ingestTests, listFiles, recordedCommit, renderMap, testTitles } from "../src/ingest.ts";
 import { repoDocFiles } from "../src/docs.ts";
 import { fixtureRepo } from "./dissect-fixture.ts";
 
@@ -289,6 +291,33 @@ test("ingest hands gitEnv to the clone and the pull", async () => {
   assert.ok(lines.some((l) => l.startsWith("pull failed")), `the env reached the pull: ${lines.join(" | ")}`);
 });
 
+test("a repository that asks for a sign-in stops the clone at once, with no question on the terminal, and the pull too: both name the variable whose token signs in", async (t) => {
+  const server = createServer((_request, response) => response.writeHead(401, { "WWW-Authenticate": 'Basic realm="product"' }).end());
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const source = `http://127.0.0.1:${(server.address() as AddressInfo).port}/group/product.git`;
+  // No askpass program and none of this machine's credential helpers: what is left to git is the terminal, which it must not ask.
+  const gitEnv = { GIT_ASKPASS: "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-ingest-")), ".omniqa", "knowledge");
+  await assert.rejects(ingest({ source, knowledgeDir, gitEnv, tokenEnv: "PRODUCT_REPO_TOKEN" }), (err: Error) => {
+    assert.equal(err.message, `${source} asks for a sign-in: set PRODUCT_REPO_TOKEN to a token that can read it`);
+    assert.match(String((err.cause as Error | undefined)?.message), /terminal prompts disabled/, "git was told not to ask on the terminal");
+    return true;
+  });
+  await assert.rejects(ingest({ source, knowledgeDir, gitEnv }), /^Error: http:\/\/127\.0\.0\.1:\d+\/group\/product\.git asks for a sign-in, and omniqa has no token for it: clone it yourself and give its folder in repos:$/);
+  // A clone that is there pulls from the same server, and is mapped as it is.
+  const clone = join(dirname(knowledgeDir), "repos", "product");
+  await mkdir(clone, { recursive: true });
+  await writeFile(join(clone, "a.ts"), "export const a = 1;\n");
+  git(clone, "init", "-q");
+  git(clone, "add", "-A");
+  git(clone, "-c", "commit.gpgsign=false", "commit", "-qm", "one");
+  git(clone, "remote", "add", "origin", source);
+  const lines: string[] = [];
+  assert.equal((await ingest({ source, knowledgeDir, gitEnv, tokenEnv: "PRODUCT_REPO_TOKEN", log: (l) => lines.push(l) })).status, "written");
+  assert.ok(lines.includes(`pull failed, mapping the clone as is: ${source} asks for a sign-in: set PRODUCT_REPO_TOKEN to a token that can read it`), lines.join(" | "));
+});
+
 test("fetchRepos gives each repository's folder: a git url is cloned where it is not on disk, a clone that is there is left as it is, and what cannot be had is named", async () => {
   const work = await mkdtemp(join(tmpdir(), "omniqa-fetch-"));
   const origin = join(work, "web.git");
@@ -312,4 +341,90 @@ test("fetchRepos gives each repository's folder: a git url is cloned where it is
   await fetchRepos(cwd, product);
   assert.equal(existsSync(join(cwd, ".omniqa", "repos", "web", "kept.txt")), true);
   assert.equal(existsSync(join(cwd, ".omniqa", "repos", "web", "b.ts")), false);
+});
+
+test("testTitles reads the groups and tests of a test file with their nesting: describe, test and it in JavaScript and TypeScript, a feature's scenarios, test functions", () => {
+  const ts = [
+    "import { test } from '@playwright/test';",
+    "test.describe.configure({ mode: 'serial' });",
+    "test.describe('Checkout', () => {",
+    "  test.use({ locale: 'en' });",
+    "  test('A guest pays by card and sees the order number', async ({ page }) => {});",
+    "  test.describe.skip(`Saved cards`, () => {",
+    "    it(\"offers the member's saved card\", () => {});",
+    "    test.fixme('removes a card it can\\'t charge', () => {});",
+    "  });",
+    "  test(",
+    "    `buys the ${plan} plan`,",
+    "    async () => {},",
+    "  );",
+    "});",
+    "test('A guest signs up', async () => {});",
+  ].join("\n");
+  assert.deepEqual(testTitles(ts, "tests/checkout.spec.ts"), [
+    { title: "Checkout", depth: 0, group: true },
+    { title: "A guest pays by card and sees the order number", depth: 1, group: false },
+    { title: "Saved cards", depth: 1, group: true },
+    { title: "offers the member's saved card", depth: 2, group: false },
+    { title: "removes a card it can't charge", depth: 2, group: false },
+    { title: "buys the ${plan} plan", depth: 1, group: false },
+    { title: "A guest signs up", depth: 0, group: false },
+  ]);
+  assert.deepEqual(testTitles("Feature: Checkout\n  Scenario: A guest pays by card\n    Given a cart\n  Scenario Outline: A member pays with <card>\n", "features/checkout.feature"), [
+    { title: "Checkout", depth: 0, group: true },
+    { title: "A guest pays by card", depth: 1, group: false },
+    { title: "A member pays with <card>", depth: 1, group: false },
+  ]);
+  assert.deepEqual(testTitles("class TestCheckout:\n    def test_pays_by_card(self):\n        pass\n\ndef test_signs_up():\n    pass\n", "tests/test_checkout.py"), [
+    { title: "Checkout", depth: 0, group: true },
+    { title: "pays by card", depth: 1, group: false },
+    { title: "signs up", depth: 0, group: false },
+  ]);
+  assert.deepEqual(testTitles("export const signIn = async (page) => {};\n", "tests/checkout.spec.ts"), [], "no title, no test");
+});
+
+test("ingestTests lists the tests of a repository the team already has in knowledge/tests/<name>.md, a section a test file: page objects and config are no test, and a file whose titles it cannot read is named", async () => {
+  const repo = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
+  const files: Record<string, string> = {
+    "playwright.config.ts": "export default {};\n",
+    "tests/pages/CheckoutPage.ts": "export class CheckoutPage {}\n",
+    "tests/checkout.spec.ts": "test.describe('Checkout', () => {\n  test('A guest pays by card', async () => {});\n  test('A member reuses a saved card', async () => {});\n});\n",
+    "tests/plans.spec.ts": "for (const plan of plans) test(title(plan), async () => {});\n",
+    "features/search.feature": "Feature: Search\n  Scenario: A guest finds a product by its name\n",
+  };
+  for (const [file, text] of Object.entries(files)) {
+    await mkdir(dirname(join(repo, file)), { recursive: true });
+    await writeFile(join(repo, file), text);
+  }
+  const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-kb-")), ".omniqa", "knowledge");
+  const r = await ingestTests({ source: repo, knowledgeDir });
+  assert.deepEqual(r, { name: "shop-e2e", file: join(knowledgeDir, "tests", "shop-e2e.md"), files: 3, tests: 3 });
+  assert.equal(await readFile(r.file, "utf8"), [
+    "# Tests the team already has: shop-e2e",
+    "",
+    `- source: ${repo}`,
+    "- 3 tests in 3 files, read from their titles. Each test is a flow the team checks; an indented line is inside the group above it.",
+    "",
+    "## features/search.feature",
+    "- Search",
+    "  - A guest finds a product by its name",
+    "",
+    "## tests/checkout.spec.ts",
+    "- Checkout",
+    "  - A guest pays by card",
+    "  - A member reuses a saved card",
+    "",
+    "## tests/plans.spec.ts",
+    "- (no title it could read: the file's name is all there is)",
+    "",
+  ].join("\n"));
+  // A git url is cloned shallowly beside the product's repositories, as ingest clones one, and its commit is said.
+  git(repo, "init", "-q");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "suite");
+  const bare = `${repo}.git`;
+  execFileSync("git", ["clone", "-q", "--bare", repo, bare]);
+  const cloned = await ingestTests({ source: bare, knowledgeDir });
+  assert.ok(existsSync(join(dirname(knowledgeDir), "repos", "shop-e2e", "tests", "checkout.spec.ts")));
+  assert.match(await readFile(cloned.file, "utf8"), new RegExp(`\\n- source: ${bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n- commit: [0-9a-f]{7,}\\n`));
 });

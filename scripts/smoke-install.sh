@@ -150,11 +150,11 @@ fi
 # The quickstart: section 4 of docs/install.md.
 mkdir "$work/shop-qa" && cd "$work/shop-qa"
 # One answer a question, in the interview's order (the table of docs/install.md section 4): the product, the environment with
-# its url, tier and mutations, no second environment, no repository, the shop's README and no other document, the CI and the Pages
+# its url, tier and mutations, no second environment, no repository, no repository of tests, the shop's README and no other document, the CI and the Pages
 # question at their defaults, the kinds, no native app, the provider, then Enter to the end. A question
 # added to the interview shifts every answer after it: packages/omniqa/test/init.test.ts runs these answers through it.
 answers() {
-  printf '%s\n' Shop local "$shop" "" "" "" "" ../omniqa/examples/shop/README.md "" "" "" "e2e and api" "" "" \
+  printf '%s\n' Shop local "$shop" "" "" "" "" "" ../omniqa/examples/shop/README.md "" "" "" "e2e and api" "" "" \
     3 "" "" "" "" "" "" ""
 }
 interview() { answers | omniqa init; }

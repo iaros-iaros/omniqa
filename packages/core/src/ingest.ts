@@ -4,6 +4,7 @@ import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/pr
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { unattendedEnv } from "./git.ts";
 import { dissectStatic, isAuthName, renderStaticSections, STATIC_FORMAT, type StaticCaps, type StaticFacts } from "./dissect/static.ts";
 import type { Models } from "./model.ts";
 import type { JsonSchema } from "./schema.ts";
@@ -379,6 +380,8 @@ export interface IngestOptions {
   reposDir?: string;
   /** Extra environment for the clone and the pull of a git url: the credentials of a private repository (core's gitAuthEnv). */
   gitEnv?: NodeJS.ProcessEnv;
+  /** The variable whose token reads the repository (`changelog.tokenEnv`): a clone or a pull it refuses for want of a sign-in names it. */
+  tokenEnv?: string;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -403,10 +406,29 @@ export function repoDirsOf(cwd: string, product: { repos?: string[] }): Record<s
   return dirs;
 }
 
+/** What git says when it wanted a sign-in and had none to give: no credentials, no askpass, and no terminal to ask. */
+const SIGN_IN = /could not read (Username|Password)|Authentication failed/;
+
+/**
+ * A git command that reads `source` over the network (the clone, the pull) from `dir`: nothing is asked on the terminal, where
+ * no one would see the question under omniqa's lines and wait, and a repository that asks for a sign-in is said with the
+ * variable whose token gives one (`tokenEnv`) instead of in git's words.
+ */
+async function reach(source: string, args: string[], dir: string, o: { gitEnv?: NodeJS.ProcessEnv; tokenEnv?: string }): Promise<void> {
+  try {
+    await run("git", args, await unattendedEnv(dir, { ...process.env, ...o.gitEnv }));
+  } catch (err) {
+    if (!SIGN_IN.test((err as Error).message)) throw err;
+    const url = source.replace(/:\/\/[^@/\s]+@/, "://");
+    throw new Error(`${url} asks for a sign-in${o.tokenEnv === undefined ? ", and omniqa has no token for it: clone it yourself and give its folder in repos:" : `: set ${o.tokenEnv} to a token that can read it`}`, { cause: err });
+  }
+}
+
 /** A git url's shallow clone in `dir`. Shallow: the map reads the tree, and a later pull still lists the diff from the commit the clone had. A local path goes through file:// because git ignores --depth on a plain local clone. */
-async function clone(source: string, dir: string, gitEnv?: NodeJS.ProcessEnv): Promise<void> {
+// ponytail: no time limit, since a big repository's first clone takes minutes; git's http.lowSpeedLimit and http.lowSpeedTime if a stalled connection ever holds one.
+async function clone(source: string, dir: string, o: { gitEnv?: NodeJS.ProcessEnv; tokenEnv?: string } = {}): Promise<void> {
   await mkdir(dirname(dir), { recursive: true });
-  await run("git", ["clone", "-q", "--depth", "1", existsSync(source) ? pathToFileURL(resolve(source)).href : source, dir], gitEnv);
+  await reach(source, ["clone", "-q", "--depth", "1", existsSync(source) ? pathToFileURL(resolve(source)).href : source, dir], dirname(dir), o);
 }
 
 /**
@@ -420,30 +442,37 @@ export async function fetchRepos(cwd: string, product: { repos?: string[] }, git
   for (const source of product.repos ?? []) {
     const name = repoName(source);
     const dir = repoDirsOf(cwd, { repos: [source] })[name] as string;
-    if (!existsSync(dir) && isGitUrl(source)) await clone(source, dir, gitEnv).catch(() => undefined);
+    if (!existsSync(dir) && isGitUrl(source)) await clone(source, dir, { gitEnv }).catch(() => undefined);
     if (existsSync(dir)) dirs[name] = dir;
     else missing.push(name);
   }
   return { dirs, missing };
 }
 
+/**
+ * The folder a source is read from and its name: a local path as it is, a git url's shallow clone under `reposDir` (default
+ * `<knowledgeDir>/../repos`), made where it is not there yet and pulled where it is. A pull that fails leaves the clone as it was,
+ * read as it is (`reading`: what the line says is done with it).
+ */
+async function checkout(o: Pick<IngestOptions, "source" | "knowledgeDir" | "reposDir" | "gitEnv" | "tokenEnv">, log: (line: string) => void, reading: string): Promise<{ dir: string; name: string }> {
+  if (!isGitUrl(o.source)) return { dir: resolve(o.source), name: basename(resolve(o.source)) };
+  const name = repoName(o.source);
+  const dir = join(o.reposDir ?? join(dirname(o.knowledgeDir), "repos"), name);
+  if (existsSync(dir)) {
+    log(`pulling ${name}`);
+    await reach(o.source, ["-C", dir, "pull", "-q", "--ff-only"], dir, o).catch((err: Error) => log(`pull failed, ${reading} the clone as is: ${err.message.split("\n")[0]}`));
+  } else {
+    log(`cloning ${o.source}`);
+    await clone(o.source, dir, o);
+  }
+  return { dir, name };
+}
+
 /** Write `<knowledgeDir>/repos/<name>/map.md`. Incremental: unchanged when the commit is the one recorded in the map; otherwise rewritten with the diff listed. */
 export async function ingest(o: IngestOptions): Promise<IngestResult> {
   const log = o.log ?? (() => undefined);
   const now = o.now ?? (() => new Date());
-  let dir = resolve(o.source);
-  let name = basename(dir);
-  if (isGitUrl(o.source)) {
-    name = repoName(o.source);
-    dir = join(o.reposDir ?? join(dirname(o.knowledgeDir), "repos"), name);
-    if (existsSync(dir)) {
-      log(`pulling ${name}`);
-      await run("git", ["-C", dir, "pull", "-q", "--ff-only"], o.gitEnv).catch((err: Error) => log(`pull failed, mapping the clone as is: ${err.message.split("\n")[0]}`));
-    } else {
-      log(`cloning ${o.source}`);
-      await clone(o.source, dir, o.gitEnv);
-    }
-  }
+  const { dir, name } = await checkout(o, log, "mapping");
   const file = join(o.knowledgeDir, "repos", name, "map.md");
   const listed = await listFiles(dir);
   const existing = await readFile(file, "utf8").catch(() => "");
@@ -471,4 +500,84 @@ export async function ingest(o: IngestOptions): Promise<IngestResult> {
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, renderMap(facts, now(), overview, o.stamp));
   return result;
+}
+
+/** A test file of a repository of tests: a spec of a JavaScript runner, a feature, a test module (helpers, page objects and config are none). */
+const SUITE_FILE = /\.(test|spec|cy|e2e)\.[cm]?[jt]sx?$|\.feature$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|_spec\.rb$|(Test|Cest)\.php$|Tests?\.(java|kt)$/;
+const MAX_SUITE_FILES = 2_000;
+/** describe, test, it and their kin, with a title in quotes on the line or the next: JavaScript and TypeScript runners, and Ruby's. */
+const TEST_CALL = /^([ \t]*)(describe|context|suite|feature|it|test|specify|scenario)((?:\.(?:describe|only|skip|fixme|fail|slow|serial|parallel|concurrent|todo))*)[ \t]*\(?\s*(['"`])((?:\\.|(?!\4)[^\\\n])*)\4/gm;
+const GHERKIN = /^([ \t]*)(Feature|Rule|Scenario Outline|Scenario Template|Scenario|Example):[ \t]*(.+?)[ \t]*$/gm;
+const TEST_FUNCTION = /^([ \t]*)(?:(class)[ \t]+Test_?(\w*)|(?:def|func|(?:public[ \t]+)?function)[ \t]+[Tt]est_?(\w+)[ \t]*\()/gm;
+
+export interface TestTitle {
+  title: string;
+  /** How many groups it is inside. */
+  depth: number;
+  /** A group of tests (a describe, a feature, a test class), not a test. */
+  group: boolean;
+}
+
+/**
+ * The groups and tests of a test file in order, by their titles: describe, test and it (JavaScript, TypeScript, Ruby), a feature's
+ * scenarios, test functions (Python, Go, PHP). A title is as written, a template's `${…}` included.
+ * ponytail: nesting by indentation, which formatted code keeps; Java's @Test methods, Robot Framework and Codeception's methods are not read, and their files are named without titles.
+ */
+export function testTitles(text: string, file: string): TestTitle[] {
+  const found: { at: number; indent: number; title: string; group: boolean }[] = [];
+  if (file.endsWith(".feature")) {
+    for (const m of text.matchAll(GHERKIN)) found.push({ at: m.index, indent: (m[1] as string).length, title: m[3] as string, group: m[2] === "Feature" || m[2] === "Rule" });
+  } else if (/\.(py|go|php|java|kt)$/.test(file)) {
+    for (const m of text.matchAll(TEST_FUNCTION)) found.push({ at: m.index, indent: (m[1] as string).length, title: (m[2] === undefined ? (m[4] as string) : (m[3] as string)).replace(/_/g, " ").trim(), group: m[2] !== undefined });
+  } else {
+    for (const m of text.matchAll(TEST_CALL)) found.push({ at: m.index, indent: (m[1] as string).length, title: (m[5] as string).replace(/\\(.)/g, "$1"), group: ["describe", "context", "suite", "feature"].includes(m[2] as string) || (m[3] as string).includes(".describe") });
+  }
+  const open: number[] = [];
+  const out: TestTitle[] = [];
+  for (const f of found.toSorted((a, b) => a.at - b.at)) {
+    if (f.title === "") continue;
+    while (open.length > 0 && (open.at(-1) as number) >= f.indent) open.pop();
+    out.push({ title: f.title, depth: open.length, group: f.group });
+    if (f.group) open.push(f.indent);
+  }
+  return out;
+}
+
+/** Where the tests of a repository the team already has are listed, relative to the knowledge folder: `tests/<name>.md`. */
+export const testsKnowledgeFile = (source: string): string => `tests/${repoName(source)}.md`;
+
+export interface TestsResult {
+  name: string;
+  /** `<knowledgeDir>/tests/<name>.md` */
+  file: string;
+  /** Test files. */
+  files: number;
+  tests: number;
+}
+
+/**
+ * Write `<knowledgeDir>/tests/<name>.md`: the tests of a repository the team already has, apart from the product's, a section a
+ * test file with its groups and tests by their titles. Nothing is installed or run. A git url is cloned and pulled as `ingest`
+ * does it.
+ */
+export async function ingestTests(o: Pick<IngestOptions, "source" | "knowledgeDir" | "reposDir" | "gitEnv" | "tokenEnv" | "log">): Promise<TestsResult> {
+  const { dir, name } = await checkout(o, o.log ?? (() => undefined), "reading");
+  const listed = await listFiles(dir);
+  const sections: string[] = [];
+  let files = 0;
+  let tests = 0;
+  // ponytail: the first MAX_SUITE_FILES test files in path order; a bigger suite needs its folders listed as repositories of their own.
+  for (const rel of listed.files.filter((f) => SUITE_FILE.test(f)).slice(0, MAX_SUITE_FILES)) {
+    const titles = testTitles(await readCapped(dir, rel), rel);
+    files++;
+    tests += titles.filter((t) => !t.group).length;
+    const lines = titles.length === 0 ? ["- (no title it could read: the file's name is all there is)"] : titles.map((t) => `${"  ".repeat(t.depth)}- ${t.title}`);
+    sections.push(["", `## ${rel}`, ...lines].join("\n"));
+  }
+  const file = join(o.knowledgeDir, testsKnowledgeFile(name));
+  const head = [`# Tests the team already has: ${name}`, "", `- source: ${o.source}`, ...(listed.commit === undefined ? [] : [`- commit: ${listed.commit}`])];
+  const summary = `- ${tests} test${tests === 1 ? "" : "s"} in ${files} file${files === 1 ? "" : "s"}, read from their titles. Each test is a flow the team checks; an indented line is inside the group above it.`;
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, `${[...head, summary, ...sections].join("\n")}\n`);
+  return { name, file, files, tests };
 }

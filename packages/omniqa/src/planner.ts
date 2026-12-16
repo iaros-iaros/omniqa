@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import { buildPlan, carryStatuses, caseNumbering, changeHunks, changeSetLines, checkPlan, chunkMarkdown, docSources, draftProblems, INDEX_FILE, KNOWLEDGE_DIR, leftOutLines, MAX_LEFT_OUT, openIndex, parsePlan, PLAN_SCHEMA, planPath, productSummary, readCrawl, readInstructions, readPlan, readState, recordedCommit, renderHits, renderPlan, renderPlanSummary, REVIEW_SCHEMA, runAgent, testIds, TIERS, writePlan, type AgentTool, type ChangeSet, type CrawlPage, type JsonSchema, type Models, type OmniqaConfig, type Plan, type PlanCase, type DraftCase, type PlanDraft, type Product, type ReviewVerdict, type Tier, type Transcript } from "@omniqa/core";
+import { buildPlan, carryStatuses, testsKnowledgeFile, caseNumbering, changeHunks, changeSetLines, checkPlan, chunkMarkdown, docSources, draftProblems, INDEX_FILE, KNOWLEDGE_DIR, leftOutLines, MAX_LEFT_OUT, openIndex, parsePlan, PLAN_SCHEMA, planPath, productSummary, readCrawl, readInstructions, readPlan, readState, recordedCommit, renderHits, renderPlan, renderPlanSummary, REVIEW_SCHEMA, runAgent, testIds, TIERS, writePlan, type AgentTool, type ChangeSet, type CrawlPage, type JsonSchema, type Models, type OmniqaConfig, type Plan, type PlanCase, type DraftCase, type PlanDraft, type Product, type ReviewVerdict, type Tier, type Transcript } from "@omniqa/core";
 import { signsIn } from "@omniqa/web";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
 import { newCaseDevices } from "./devices.ts";
@@ -50,6 +50,13 @@ export const PLAN_MAX_TOKENS = 16_000;
  * again all that was read: the 16 calls of one real round took 320k input tokens, 24 full ones take about 900k.
  */
 export const PLAN_BUDGET = 24;
+/** The cases one answer holds with room to spare: a longer plan is written in parts, write_plan and then add_suites. */
+const PLAN_PART = 40;
+/**
+ * The calls a plan of the team's own tests gets on top of PLAN_BUDGET: each flow they check is a case, past the size limit,
+ * and a long plan is written in parts. ponytail: a fixed room, some 300 cases; from the count of their tests if a suite is larger.
+ */
+export const PLAN_PART_CALLS = 8;
 /** An anchoring round reads a few knowledge files and calls anchor_cases once. */
 export const ANCHOR_BUDGET = 8;
 const MAX_FILE = 16_000;
@@ -119,7 +126,9 @@ export function signInFacts(product: Pick<Product, "accounts">, pages: Pick<Craw
 
 export function planPrompt(product: Product, config: OmniqaConfig, feedback?: string, previous?: Plan, leftOut: string[] = []): string {
   const tiers = [...new Set(Object.values(product.environments).map((e) => e.tier))].join(" and ");
-  const lines = [`Write the test plan for ${product.name}: suites and cases for the ${tiers} tier${tiers.includes(" and ") ? "s, each case on one of them," : ""} and the scope e2e${config.scope.api ? " and api" : ""}. Use read_product, list_routes, search_knowledge and read_knowledge to ground every case, then call write_plan once with the whole plan and finish with a short summary of what it covers.`];
+  const lines = [`Write the test plan for ${product.name}: suites and cases for the ${tiers} tier${tiers.includes(" and ") ? "s, each case on one of them," : ""} and the scope e2e${config.scope.api ? " and api" : ""}. Use read_product, list_routes, search_knowledge and read_knowledge to ground every case, then call write_plan once with the whole plan (one of more than ${PLAN_PART} cases in parts: write_plan with the first suites, add_suites with the rest) and finish with a short summary of what it covers.`];
+  const own = (product.test_repos ?? []).map(testsKnowledgeFile);
+  if (own.length > 0) lines.push("", `The tests the team already has, apart from the product's, are listed by their titles in ${own.join(", ")}: read ${own.length === 1 ? "it" : "them"} with read_knowledge. Each flow they check that a test can do here is a case, past the plan's size limit where need be; the flows no test can do here are in leftOut, a line for each reason.`);
   if (feedback !== undefined) lines.push("", `Feedback on your previous plan: ${feedback}`);
   const excluded = (previous?.suites ?? []).flatMap((s) => s.cases).filter((c) => c.status === "skipped");
   if (excluded.length > 0) lines.push("", "Excluded by the user on the plan review page (do not plan these again):", ...excluded.map((c) => `- ${c.title}`));
@@ -147,7 +156,7 @@ export function anchorPrompt(plan: Plan, ids: string[]): string {
   ].join("\n");
 }
 
-/** The writer role on the kernel with the shipped test-plan skill and the tools read_product, search_knowledge, read_knowledge, list_routes and write_plan; the reviewer role judges with review-plan. */
+/** The writer role on the kernel with the shipped test-plan skill and the tools read_product, search_knowledge, read_knowledge, list_routes, write_plan and add_suites; the reviewer role judges with review-plan. */
 export async function createPlanner(o: PlannerOptions): Promise<Planner> {
   const log = o.log ?? (() => undefined);
   const now = o.now ?? (() => new Date());
@@ -201,9 +210,11 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
   ].join("\n");
 
   let written: Plan | undefined;
+  /** The draft `written` was made from, which add_suites adds to. */
+  let drafted: PlanDraft | undefined;
   /** What the plan in `written` leaves out, as its write_plan said. */
   let left: string[] = [];
-  /** The plan the current draft revises: its written, skipped and needs-human statuses are carried into the new one. */
+  /** The plan the current draft revises, or the one on disk when it began: its written, skipped and needs-human statuses are carried into the new one. */
   let previousPlan: Plan | undefined;
   const tools: AgentTool[] = [
     {
@@ -218,6 +229,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
           `Accounts: ${accounts.join("; ") || "none"}${o.product.roles.length === 0 ? "" : `; roles: ${o.product.roles.join(", ")}`}`,
           await signIn(),
           `Repositories: ${(o.product.repos ?? []).join(", ") || "none"}`,
+          ...((o.product.test_repos ?? []).length === 0 ? [] : [`Tests the team already has: ${(o.product.test_repos ?? []).map(testsKnowledgeFile).join(", ")}`]),
           `Documentation: ${(await docSources(o.cwd, o.product)).map((d) => d.label).join("; ") || "none"}`,
         ].join("\n");
       },
@@ -253,32 +265,51 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
       name: "write_plan",
       description: `Write the whole plan to tests/plan.md. Ids and statuses are assigned; the plan is validated first (one tier and one to three tags a case, read-only production cases, api only in scope, every case anchored to an existing knowledge file or a route) and refused with the problems to fix. leftOut takes what the plan does not cover although the product has it or the user asked for it: ${MAX_LEFT_OUT} lines at most, each with why no test can do it here and what would allow it; the user is shown them beside the plan.`,
       schema: { ...PLAN_SCHEMA, description: "The plan: suites with their cases, and what it leaves out" },
+      run: (a) => save(a as unknown as PlanDraft),
+    },
+    {
+      name: "add_suites",
+      description: `Add suites to the plan write_plan wrote in this round, for a plan too long for one answer: write_plan takes the first suites and add_suites the next, ${PLAN_PART} cases or fewer a call. A suite whose slug the plan has takes the cases; leftOut lines join the plan's. The whole plan is validated again and written, or refused with the problems to fix and left as it was.`,
+      schema: { ...PLAN_SCHEMA, description: "The suites to add, and what more the plan leaves out" },
       run: async (a) => {
-        const header: Omit<Plan, "suites"> = { product: o.product.name, date: now().toISOString().slice(0, 10) };
-        const commit = await productCommit();
-        if (commit !== undefined) header.productCommit = commit;
-        const knowledge = (await readState(o.cwd)).knowledge?.commit;
-        if (knowledge !== undefined) header.knowledgeCommit = knowledge;
-        const draft = a as unknown as PlanDraft;
-        // A case of the planner's carries its tags: the groups a user runs by are made here, with the plan.
-        const untagged = draftProblems(draft);
-        if (untagged.length > 0) throw new Error(untagged.join("; "));
-        for (const suite of draft.suites) for (const c of suite.cases) c.knowledge = c.knowledge.map(normalizeRef);
-        // The ids the tests on disk carry are taken too: a case a re-plan dropped long ago may have left its test there.
-        const before = previousPlan ?? (await readPlan(file));
-        // The planner knows no device: an e2e case runs on the ones new cases run on here, and one a re-plan found again keeps its own.
-        const plan = parsePlan(renderPlan(carryStatuses(buildPlan(draft, header, await newCaseDevices(o.cwd, o.config, before)), before, await testIds(o.cwd, join(o.cwd, o.config.testDir)))));
-        const problems = checkPlan(plan, ctx);
-        for (const c of plan.suites.flatMap((s) => s.cases)) problems.push(...referenceProblems(knowledgeDir, c));
-        if (problems.length > 0) throw new Error(problems.join("; "));
-        await writePlan(file, plan);
-        written = plan;
-        left = leftOutLines(draft);
-        const given = (draft.leftOut ?? []).filter((line) => line.trim() !== "").length;
-        return `plan written: ${renderPlanSummary(plan)}${left.length === 0 ? "" : `; left out: ${given > left.length ? `the first ${left.length} of ${given} lines` : `${left.length} line${left.length === 1 ? "" : "s"}`} kept for the user`}`;
+        if (drafted === undefined) throw new Error("no plan written in this round yet: write_plan takes the first suites, add_suites the rest");
+        const more = a as unknown as PlanDraft;
+        const draft = structuredClone(drafted);
+        draft.leftOut = [...(draft.leftOut ?? []), ...(more.leftOut ?? [])];
+        for (const suite of more.suites) {
+          const same = draft.suites.find((x) => x.slug === suite.slug);
+          if (same === undefined) draft.suites.push(suite);
+          else same.cases.push(...suite.cases);
+        }
+        return save(draft);
       },
     },
   ];
+
+  /** A whole draft validated and written to tests/plan.md: write_plan's, or the one add_suites makes of it and what it adds. */
+  async function save(draft: PlanDraft): Promise<string> {
+    const header: Omit<Plan, "suites"> = { product: o.product.name, date: now().toISOString().slice(0, 10) };
+    const commit = await productCommit();
+    if (commit !== undefined) header.productCommit = commit;
+    const knowledge = (await readState(o.cwd)).knowledge?.commit;
+    if (knowledge !== undefined) header.knowledgeCommit = knowledge;
+    // A case of the planner's carries its tags: the groups a user runs by are made here, with the plan.
+    const untagged = draftProblems(draft);
+    if (untagged.length > 0) throw new Error(untagged.join("; "));
+    for (const suite of draft.suites) for (const c of suite.cases) c.knowledge = c.knowledge.map(normalizeRef);
+    // The ids the tests on disk carry are taken too: a case a re-plan dropped long ago may have left its test there.
+    // The planner knows no device: an e2e case runs on the ones new cases run on here, and one a re-plan found again keeps its own.
+    const plan = parsePlan(renderPlan(carryStatuses(buildPlan(draft, header, await newCaseDevices(o.cwd, o.config, previousPlan)), previousPlan, await testIds(o.cwd, join(o.cwd, o.config.testDir)))));
+    const problems = checkPlan(plan, ctx);
+    for (const c of plan.suites.flatMap((s) => s.cases)) problems.push(...referenceProblems(knowledgeDir, c));
+    if (problems.length > 0) throw new Error(problems.join("; "));
+    await writePlan(file, plan);
+    written = plan;
+    drafted = draft;
+    left = leftOutLines(draft);
+    const given = (draft.leftOut ?? []).filter((line) => line.trim() !== "").length;
+    return `plan written: ${renderPlanSummary(plan)}${left.length === 0 ? "" : `; left out: ${given > left.length ? `the first ${left.length} of ${given} lines` : `${left.length} line${left.length === 1 ? "" : "s"}`} kept for the user`}`;
+  }
 
   /** The cases an anchoring round may write, set per round, and what it anchored. */
   let pending = new Set<string>();
@@ -323,7 +354,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
       pending = new Set(ids);
       anchored = [];
       try {
-        await runAgent({ role: "writer", skill, tools: [...tools.filter((t) => t.name !== "write_plan"), anchorTool], input: anchorPrompt(plan, ids), models: o.models, transcript: o.transcript, budget: ANCHOR_BUDGET, product: o.product, projects: o.config.projects, state: await readState(o.cwd), instructions, log });
+        await runAgent({ role: "writer", skill, tools: [...tools.filter((t) => t.name !== "write_plan" && t.name !== "add_suites"), anchorTool], input: anchorPrompt(plan, ids), models: o.models, transcript: o.transcript, budget: ANCHOR_BUDGET, product: o.product, projects: o.config.projects, state: await readState(o.cwd), instructions, log });
       } finally {
         pending = new Set();
       }
@@ -331,9 +362,11 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
     },
     async draft(feedback, previous, leftOut) {
       written = undefined;
+      drafted = undefined;
       left = [];
-      previousPlan = previous;
-      const run = await runAgent({ role: "writer", skill, tools, input: planPrompt(o.product, o.config, feedback, previous, leftOut), models: o.models, transcript: o.transcript, budget: PLAN_BUDGET, maxTokens: PLAN_MAX_TOKENS, product: o.product, projects: o.config.projects, state: await readState(o.cwd), instructions, log });
+      // The plan the round revises, else the one on disk: every write of the round carries its statuses, add_suites' too.
+      previousPlan = previous ?? (await readPlan(file));
+      const run = await runAgent({ role: "writer", skill, tools, input: planPrompt(o.product, o.config, feedback, previous, leftOut), models: o.models, transcript: o.transcript, budget: PLAN_BUDGET + ((o.product.test_repos ?? []).length > 0 ? PLAN_PART_CALLS : 0), maxTokens: PLAN_MAX_TOKENS, product: o.product, projects: o.config.projects, state: await readState(o.cwd), instructions, log });
       if (written === undefined && run.status === "budget") throw new OutOfSteps(`the planner used all ${run.calls} of its steps and wrote no plan (${spent(run.steps)}); its steps are in ${relative(o.cwd, o.transcript.file)}`);
       if (written === undefined) throw new Error(`the planner finished without writing a plan (${run.status}): ${run.output || "no output"}`);
       return written;

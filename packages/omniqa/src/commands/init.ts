@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep as pathSep } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, RUNS_DIR, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
+import { ACCOUNTS_FILE, addAccounts, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, docLinkProblem, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, RUNS_DIR, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
 import { deploySetup, type DeployFrom, type DeploySetup } from "../deploy-setup.ts";
 import { CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITHUB_INSTALL_OMNIQA, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_INSTALL_OMNIQA, GITLAB_PUSH, gitlabTags, GROUP_JOB, groupJobsFile, groupsPipelineFile, hasWriteJob, INSTALL_COMMENT, RUNNER_TAG, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
 import { accountsOwed, addedLine, unwalkedLine } from "../accounts.ts";
@@ -14,6 +14,7 @@ import { projectCi } from "./doctor.ts";
 import { pageByDefault, runStages } from "./plan.ts";
 import { runEnv } from "./test.ts";
 import { startPageCovers } from "../visual.ts";
+import { pageRenderer } from "../knowledge.ts";
 import { askingReader, terminalSinks } from "../progress.ts";
 import { bold, dim, good, key, noteLines, promptLine, questionLines, rule, section, table, todo, width, wrap, type Question } from "../ui.ts";
 
@@ -43,6 +44,8 @@ export interface Answers {
   environments: EnvironmentAnswer[];
   /** Local paths or git urls. */
   repos: string[];
+  /** The repositories of the tests the team already has, apart from the product's (test_repos): local paths or git urls. Absent: none, and in answers of before the question. */
+  testRepos?: string[];
   /** Local paths or urls. */
   docs: string[];
   /** scope.api */
@@ -392,7 +395,7 @@ export function storedAnswers(v: unknown): Answers | undefined {
   const ok =
     record(a) && typeof a.name === "string" && typeof a.provider === "string" && typeof a.keyEnv === "string" && typeof a.testId === "string" && typeof a.ci === "string" &&
     Array.isArray(a.environments) && a.environments.length > 0 && a.environments.every((e) => record(e) && typeof e.name === "string" && typeof e.url === "string") &&
-    strings(a.repos) && strings(a.docs) && strings(a.notes) && record(a.apps) &&
+    strings(a.repos) && (a.testRepos === undefined || strings(a.testRepos)) && strings(a.docs) && strings(a.notes) && record(a.apps) &&
     Array.isArray(a.accounts) && a.accounts.every((acc) => record(acc) && typeof acc.name === "string" && typeof acc.role === "string" && record(acc.fields)) &&
     record(a.models) && Object.values(a.models).every((m) => record(m) && typeof m.model === "string");
   if (!ok) return undefined;
@@ -494,12 +497,16 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const yes = async (q: Question, def: boolean): Promise<boolean> => /^y(es)?$/i.test(await ask(q, def ? "y" : "n"));
   const choice = <T extends string>(q: Question, options: T[], def: T): Promise<T> => askUntil(q, def, (answer) => options.find((option) => option === answer.toLowerCase()), `please answer one of ${options.join(", ")}`);
   /** The block once, then a line an entry until an empty one. */
-  const list = async (q: Question, initial: string[]): Promise<string[]> => {
+  /** A list question: an answer a line until Enter. What `look` says of an answer is said, and an answer it does not take is left out. */
+  const list = async (q: Question, initial: string[], look?: (answer: string) => Promise<{ say: string; take: boolean } | undefined>): Promise<string[]> => {
     say(["", ...questionLines(q)]);
     const out = [...initial];
     for (;;) {
       const answer = await typed(promptLine(), "");
       if (answer === "") return out;
+      const seen = await look?.(answer);
+      if (seen !== undefined) say(noteLines(seen.say));
+      if (seen?.take === false) continue;
       if (/\.pdf$/i.test(answer)) say(noteLines("PDFs are read through pdftotext (poppler) when it is installed; otherwise they are listed as unreadable"));
       out.push(answer);
     }
@@ -531,7 +538,16 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   // Where the product deploys from picks the hook of the setup steps: asked once a repository url names a host, whose CI is the default.
   const changelog = changelogOf(repos);
   const deployFrom = changelog === undefined ? undefined : await askUntil(DEPLOY_FROM_QUESTION, String(DEPLOY_FROM.indexOf(d.deployFrom ?? changelog.host) + 1), deployFromOf, "please answer 1, 2 or 3");
-  const docs = await list({ title: "Documentation", help: "Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext)." }, d.docs);
+  const testRepos = await list({ title: "Tests you already have (separate repo)", help: "A path or a git url on each line, Enter when done: a repository of the tests your team wrote, apart from the product's. Their titles are read, nothing is run, and the plan takes each flow they check that OmniQA can test." }, d.testRepos ?? []);
+  // A url is opened as it is typed, through the browser where the page draws its text: one OmniQA cannot read is said now, while another source can still be given.
+  const docPages = pageRenderer();
+  const docs = await list({ title: "Documentation", help: "Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext)." }, d.docs, async (answer) => {
+    if (!/^https?:\/\//i.test(answer)) return undefined;
+    const problem = await docLinkProblem(answer, { render: docPages.render });
+    if (problem === undefined) return undefined;
+    const instead = "save the page as a PDF or markdown file in this folder and give its path instead.";
+    return { say: `${answer} ${problem}, so OmniQA can't read it. ${/^(answered|could not)/.test(problem) ? `Check the url, or ${instead}` : `${instead.charAt(0).toUpperCase()}${instead.slice(1)}`}`, take: false };
+  }).finally(() => docPages.close());
   next("CI");
   const ci = await choice({ title: "CI of this project's repository", help: CI_CHOICES.join(", ") }, CI_CHOICES, (o.ciFlag as Ci | undefined) ?? ciDefault(repos, o.remote));
   const runnerTags = ci === "gitlab" ? await askUntil(RUNNER_TAGS_QUESTION, d.runnerTags?.join(", ") ?? "none", runnerTagsOf, `please answer ${RUNNER_TAGS_HINT}: ${RUNNER_TAG_IS}`) : [];
@@ -608,10 +624,12 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   }
   next("Last details");
   const testId = await ask({ title: "Test id attribute" }, d.testId);
-  const notes = await list({ title: "Anything else the agents should know?", help: "A note on each line, Enter when done, e.g. production signs in through Google only. Written to .omniqa/instructions.md, which every model prompt carries." }, d.notes);
+  // Nothing opens a link in a note: said as it is typed, with where a repository or a page is read.
+  const notes = await list({ title: "Anything else the agents should know?", help: "A note on each line, Enter when done, e.g. production signs in through Google only. Written to .omniqa/instructions.md, which every model prompt carries." }, d.notes, async (answer) => (/https?:\/\//i.test(answer) ? { say: `Notes are not opened, so the agents read this link as text. List a repository under repos: or test_repos:, or a page under docs:, in ${PRODUCT_FILE}: omniqa plan reads them.`, take: true } : undefined));
   const a: Answers = { name, environments, repos, docs, api, devices, apps, accounts, provider, keyEnv, models, testId, ci, pages, notes };
   if (visual !== undefined) a.visual = visual;
   if (runnerTags.length > 0) a.runnerTags = runnerTags;
+  if (testRepos.length > 0) a.testRepos = testRepos;
   if (changelog !== undefined) a.changelog = changelog;
   if (deployFrom !== undefined) a.deployFrom = deployFrom;
   if (baseUrl !== undefined) a.baseUrl = baseUrl;
@@ -1135,6 +1153,7 @@ export function render(a: Answers, place: RepoPlace = { root: "", dir: "" }): Re
   // The accounts are in .omniqa/test-accounts.yaml, which init adds to and never rewrites: here, their roles.
   const accountLines = `roles: [${[...new Set(a.accounts.map((acc) => acc.role))].join(", ")}]   # the roles of the accounts, which are in ${ACCOUNTS_FILE} (omniqa init looks for them and asks before it adds one)\n`;
   const sources = (a.repos.length === 0 ? "" : `repos:                    # omniqa plan and omniqa ingest map these and read their README.md and docs/: local paths, or git urls cloned shallowly into .omniqa/repos/\n${a.repos.map((r) => `  - ${JSON.stringify(r)}\n`).join("")}`)
+    + ((a.testRepos ?? []).length === 0 ? "" : `test_repos:               # the tests your team already has, apart from the product's: omniqa plan reads their titles (nothing is installed or run) and plans each flow they check; local paths, or git urls cloned shallowly into .omniqa/repos/\n${(a.testRepos ?? []).map((r) => `  - ${JSON.stringify(r)}\n`).join("")}`)
     + (a.docs.length === 0 ? "" : `docs:                     # documentation omniqa plan and omniqa knowledge build read besides each repository's README.md and docs/: local files or directories (markdown, HTML, text; PDF through pdftotext) or urls\n${a.docs.map((d) => `  - ${JSON.stringify(d)}\n`).join("")}`);
   const accountEnv = a.accounts.length === 0 ? "# OMNIQA_FREE_EMAIL=\n# OMNIQA_FREE_PASSWORD=\n" : a.accounts.flatMap((acc) => Object.values(acc.fields)).map((v) => `${v}=\n`).join("");
   const deviceToken = runners.length === 0 ? "# AGENT_DEVICE_DAEMON_AUTH_TOKEN=\n" : "AGENT_DEVICE_DAEMON_AUTH_TOKEN=\n";

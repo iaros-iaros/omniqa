@@ -134,8 +134,18 @@ async function walk(root: string, rel: string, out: string[]): Promise<void> {
   }
 }
 
+/** A page as a browser shows it once its scripts ran: where it ended up, its title, its HTML and the status it answered. */
+export interface RenderedPage {
+  url: string;
+  title: string;
+  html: string;
+  status?: number;
+}
+
 export interface DocOptions {
   fetch?: typeof fetch;
+  /** Opens a url in a browser. A page with little text is read again through it (an app draws its text with its scripts), and a sign-in it sends its visitor to is seen. Without it, a page is read as fetched. */
+  render?: (url: string) => Promise<RenderedPage>;
   /** The text of a PDF, or undefined when it cannot be read. Default: `pdftotext -layout <file> -`. */
   pdftotext?: (file: string) => Promise<string | undefined>;
   /** The documents of a directory source to read, relative to it, instead of every document found by walking it (a repository's own README.md and docs/). */
@@ -248,6 +258,8 @@ export interface DocSource {
   source: string;
   name: string;
   files: DocText[];
+  /** Why a url source was not read at all: `opens a sign-in page`, `shows no text`. */
+  unread?: string;
 }
 
 const sha256 = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
@@ -296,18 +308,85 @@ const htmlTitle = (html: string): string | undefined => {
 
 const kindOf = (type: string, url: string): DocKind => (type.includes("html") ? "html" : type.includes("markdown") || /\.(md|markdown)$/i.test(new URL(url).pathname) ? "md" : "txt");
 
-/** Fetch one page as a DocText; a failed fetch is a note, not an error, so one dead link does not sink the source. */
-async function fetchDoc(url: string, fetchImpl: typeof fetch): Promise<DocText> {
-  let response: Response;
-  try {
-    response = await fetchImpl(url);
-  } catch (err) {
-    return { file: url, kind: "txt", title: basename(new URL(url).pathname) || "home", body: "", headings: [], sha256: sha256(""), note: (err as Error).message.split("\n")[0] ?? "fetch failed" };
-  }
-  const text = (await response.text()).slice(0, DOC_CAPS.bytes);
-  if (!response.ok) return { file: url, kind: "txt", title: basename(new URL(url).pathname) || "home", body: "", headings: [], sha256: sha256(text), note: `HTTP ${response.status}` };
+/** Fewer characters of text than this, and a page is read again through a browser where one is given: its scripts may draw the rest. */
+// ponytail: a fixed threshold; a static page this short is drawn once more for nothing, which costs a page load.
+const MIN_TEXT = 200;
+const PASSWORD_FIELD = /<input\b[^>]*\btype\s*=\s*["']?password\b/i;
+const SIGN_IN_HOST = /^(login|signin|sso|auth|accounts|id|idp)\./i;
+const SIGN_IN_ROUTE = /(^|[/#!?&=._-])(log[-_]?in|sign[-_]?in|sso|auth|oauth2?|saml)([/#?&=._-]|$)/i;
+const SIGN_IN = "opens a sign-in page";
+
+/**
+ * Whether the page a documentation url led to asks its visitor to sign in instead of showing the document: an HTTP sign-in, a
+ * password field, or a redirect to a sign-in route (`/login`, `#/login`, `/users/sign_in`, `/sso/…`) or an identity provider's
+ * host (`accounts.…`, `login.…`). A page that only talks about signing in, at the url asked, is a page.
+ * ponytail: a sign-in drawn at the url asked without a password field (a lone "Sign in with Google" button) is not seen.
+ */
+export function isSignInPage(asked: string, page: RenderedPage): boolean {
+  if (page.status === 401 || PASSWORD_FIELD.test(page.html)) return true;
+  const from = URL.parse(asked);
+  const to = URL.parse(page.url);
+  if (from === null || to === null || `${to.origin}${to.pathname}${to.hash}` === `${from.origin}${from.pathname}${from.hash}`) return false;
+  return SIGN_IN_HOST.test(to.hostname) || SIGN_IN_ROUTE.test(`${to.pathname}${to.hash}`);
+}
+
+/** One page of a url source: the document and its same-origin links, or why it was not read (`unread`), or the status it failed with (`failed`). A fetch that throws throws. */
+interface PageRead {
+  doc?: DocText;
+  links: string[];
+  unread?: string;
+  failed?: string;
+}
+
+/**
+ * Read one documentation page: fetched, and where that gives little text or an error, drawn by `render` (a browser) and read
+ * so, keyed by its text since a drawn page's markup changes from one load to the next. A sign-in page, or a page that shows
+ * no text either way, is not read.
+ */
+async function readPage(url: string, fetchImpl: typeof fetch, render: DocOptions["render"]): Promise<PageRead> {
+  const response = await fetchImpl(url);
+  const raw = (await response.text()).slice(0, DOC_CAPS.bytes);
   const kind = kindOf(response.headers.get("content-type") ?? "", url);
-  return docText(url, kind, text, text, kind === "html" ? htmlTitle(text) : undefined);
+  const fetched: RenderedPage = { url: response.url || url, title: htmlTitle(raw) ?? "", html: kind === "html" ? raw : "", status: response.status };
+  if (isSignInPage(url, fetched)) return { links: [], unread: SIGN_IN };
+  if (kind !== "html") return response.ok ? { doc: docText(url, kind, raw, raw), links: [] } : { links: [], failed: `HTTP ${response.status}` };
+  const text = htmlToText(raw);
+  let drawn: RenderedPage | undefined;
+  let browserless: string | undefined;
+  if (render !== undefined && (!response.ok || text.length < MIN_TEXT)) {
+    const seen = await render(url).catch((err: Error) => err);
+    if (seen instanceof Error) browserless = seen.message.split("\n")[0];
+    else if (isSignInPage(url, seen)) return { links: [], unread: SIGN_IN };
+    else if ((seen.status === undefined || seen.status < 400) && htmlToText(seen.html).length > (response.ok ? text.length : -1)) drawn = seen;
+  }
+  if (drawn !== undefined) {
+    const drawnText = htmlToText(drawn.html);
+    return { doc: docText(url, "html", drawnText, drawn.html, drawn.title === "" ? undefined : drawn.title), links: pageLinks(drawn.html, drawn.url) };
+  }
+  if (!response.ok) return { links: [], failed: `HTTP ${response.status}` };
+  if (text === "") return { links: [], unread: browserless === undefined ? "shows no text" : `shows no text, and the browser could not draw it: ${browserless}` };
+  return { doc: docText(url, "html", raw, raw, htmlTitle(raw)), links: pageLinks(raw, url) };
+}
+
+/** Fetch one page as a DocText; a failed fetch, a sign-in page or one without text is a note, not an error, so one dead link does not sink the source. */
+async function fetchDoc(url: string, fetchImpl: typeof fetch, render: DocOptions["render"]): Promise<DocText> {
+  const noted = (note: string): DocText => ({ file: url, kind: "txt", title: basename(new URL(url).pathname) || "home", body: "", headings: [], sha256: sha256(""), note });
+  try {
+    const page = await readPage(url, fetchImpl, render);
+    return page.doc ?? noted(page.unread ?? page.failed ?? "not read");
+  } catch (err) {
+    return noted((err as Error).message.split("\n")[0] ?? "fetch failed");
+  }
+}
+
+/** Why OmniQA cannot read the documentation page at `url`, from the page alone (its links are not followed), or undefined when it can. */
+export async function docLinkProblem(url: string, o: Pick<DocOptions, "fetch" | "render"> = {}): Promise<string | undefined> {
+  try {
+    const page = await readPage(url, o.fetch ?? globalThis.fetch, o.render);
+    return page.unread ?? (page.failed === undefined ? undefined : `answered ${page.failed}`);
+  } catch (err) {
+    return `could not be opened (${(err as Error).message.split("\n")[0]})`;
+  }
 }
 
 /** Same-origin links of a page, hash and query dropped, in document order, deduped. */
@@ -333,13 +412,12 @@ export async function readDocs(source: string, o: DocOptions = {}): Promise<DocS
   const name = docName(source);
   if (isUrl(source)) {
     const fetchImpl = o.fetch ?? globalThis.fetch;
-    const response = await fetchImpl(source);
-    if (!response.ok) throw new Error(`HTTP ${response.status} from ${source}`);
-    const text = (await response.text()).slice(0, DOC_CAPS.bytes);
-    const kind = kindOf(response.headers.get("content-type") ?? "", source);
-    const files = [docText(source, kind, text, text, kind === "html" ? htmlTitle(text) : undefined)];
-    // ponytail: one level deep from the given page; a docs site with an index of indexes needs the pages listed one by one.
-    if (kind === "html") for (const link of pageLinks(text, source).slice(0, DOC_CAPS.urlPages - 1)) files.push(await fetchDoc(link, fetchImpl));
+    const first = await readPage(source, fetchImpl, o.render);
+    if (first.failed !== undefined) throw new Error(`${first.failed} from ${source}`);
+    if (first.doc === undefined) return { source, name, files: [], unread: first.unread ?? "not read" };
+    const files = [first.doc];
+    // ponytail: one level deep from the given page; a docs site with an index of indexes needs the pages listed one by one. A drawn app's links by hash (#/…) are not followed.
+    for (const link of first.links.filter((l) => l !== source).slice(0, DOC_CAPS.urlPages - 1)) files.push(await fetchDoc(link, fetchImpl, o.render));
     return { source, name, files };
   }
   const root = resolve(source);
@@ -399,6 +477,8 @@ export interface IngestDocsResult {
   unchanged: number;
   /** Documents that could not be read in full (PDFs without pdftotext, dead links). */
   notes: string[];
+  /** Why a url source was not read at all (`opens a sign-in page`, `shows no text`): nothing was written for it. */
+  unread?: string;
 }
 
 /** Write `docs/<name>/<file>.md` per document; a file whose recorded sha256 equals the document's is left as it is, fetch time included. */
@@ -406,6 +486,7 @@ export async function ingestDocs(o: IngestDocsOptions): Promise<IngestDocsResult
   const now = o.now ?? (() => new Date());
   const d = await readDocs(o.source, o);
   const dir = join(o.knowledgeDir, "docs", d.name);
+  if (d.unread !== undefined) return { name: d.name, dir, files: 0, written: 0, unchanged: 0, notes: [], unread: d.unread };
   await mkdir(dir, { recursive: true });
   const remote = isUrl(o.source);
   let written = 0;
