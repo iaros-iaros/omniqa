@@ -385,7 +385,7 @@ test("a fresh directory reaches an approved plan through the interview, the grou
 });
 
 const devSuite = { suites: [{ slug: "shop", title: "Shop", cases: [{ ...goodCase }] }] };
-const ACCOUNTS_HEAD = "# The accounts OmniQA signs in with. Each field names a variable of .env: no value is written here.\n# An account holds what its sign-in takes: an email, a username or a phone, with a password or a one-time code (code).\n# On an environment that allows mutations, a test may change or delete what these accounts own.\n";
+const ACCOUNTS_HEAD = "# The accounts OmniQA signs in with: what each sign-in takes, an email, a username or a phone, with a password or a one-time code (code).\n# A password or a code names a variable of .env and is never written here; who signs in may be written as it is.\n# environments: [prod] names the environments an account exists on; an account without it is on every one.\n# On an environment that allows mutations, a test may change or delete what these accounts own.\n";
 
 test("the plan stage looks for a test account before it asks: one a document spells out is offered, yes writes it to .omniqa/test-accounts.yaml as names of variables with where its values are written, the plan is made with it and the keys step names its variables; no value of the passage is in the output, the file or a transcript, and a no is no account", async () => {
   const withDocs = async (): Promise<string> => {

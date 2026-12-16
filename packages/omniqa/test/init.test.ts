@@ -465,7 +465,7 @@ test("a repeated init does not cost the interview: a project that is there is na
   assert.doesNotMatch(on.stdout, /Product name \[|Account name/);
   assert.ok(existsSync(join(dir, "omniqa.config.ts")));
   assert.equal((await readState(dir)).onboarding?.stage, "plan");
-  assert.match(await readFile(join(dir, ".omniqa", "test-accounts.yaml"), "utf8"), /^# The accounts OmniQA signs in with\. [^\n]+\n# [^\n]+\n# [^\n]+\nfree: \{ email: \$OMNIQA_FREE_EMAIL, password: \$OMNIQA_FREE_PASSWORD \} {3}# role member\nboss: \{ email: \$OMNIQA_BOSS_EMAIL \} {3}# role admin\n$/);
+  assert.match(await readFile(join(dir, ".omniqa", "test-accounts.yaml"), "utf8"), /^# The accounts OmniQA signs in with: [^\n]+\n# [^\n]+\n# [^\n]+\n# [^\n]+\nfree: \{ email: \$OMNIQA_FREE_EMAIL, password: \$OMNIQA_FREE_PASSWORD \} {3}# role member\nboss: \{ email: \$OMNIQA_BOSS_EMAIL \} {3}# role admin\n$/);
   assert.match(flat(on.stdout), / \.omniqa\/test-accounts\.yaml the accounts OmniQA signs in with, as names of variables: free, boss; their values go in \.env /);
   const moved = await loadProduct(dir, { OMNIQA_FREE_EMAIL: "e", OMNIQA_FREE_PASSWORD: "p", OMNIQA_BOSS_EMAIL: "b" });
   assert.deepEqual([moved.accounts, moved.roles], [{ free: { email: "e", password: "p" }, boss: { email: "b" } }, ["member", "admin"]]);

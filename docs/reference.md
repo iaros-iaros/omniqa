@@ -1048,17 +1048,23 @@ test ran: such a file would otherwise run on every environment, a dev-only test 
 
 ### Test accounts
 
-`.omniqa/test-accounts.yaml` holds the accounts OmniQA signs in with: a name, and each field as the name of a variable
-of `.env`. It is committed; no value is written in it.
+`.omniqa/test-accounts.yaml` holds the accounts OmniQA signs in with: a name, and its fields. A password or a code is the
+name of a variable of `.env`, never its value; who signs in (`email`, `username`, `login`, `user`, `phone`) is a
+variable too, or written as it is. It is committed.
 
 ```yaml
-# The accounts OmniQA signs in with. Each field names a variable of .env: no value is written here.
-# An account holds what its sign-in takes: an email, a username or a phone, with a password or a one-time code (code).
+# The accounts OmniQA signs in with: what each sign-in takes, an email, a username or a phone, with a password or a one-time code (code).
+# A password or a code names a variable of .env and is never written here; who signs in may be written as it is.
+# environments: [prod] names the environments an account exists on; an account without it is on every one.
 # On an environment that allows mutations, a test may change or delete what these accounts own.
 demo: { email: $OMNIQA_DEMO_EMAIL, password: $OMNIQA_DEMO_PASSWORD }   # role member; values: docs/readme/readme.md › Accounts
 staff: { phone: $OMNIQA_STAFF_PHONE, code: $OMNIQA_STAFF_CODE }        # role admin: a phone and the fixed code the test environment takes
 mailed: { email: $OMNIQA_MAILED_EMAIL }                                # role member: a link is sent to its mailbox
+pro: { username: "pro-buyer", password: $PRO_PASSWORD, environments: [prod] }   # role member; a subscription bought in advance
 ```
+
+`environments:` takes names of `product.yaml`'s environments; a name that is none stops the command
+(`product.yaml: accounts.pro.environments names staging, which is not an environment (prod, dev)`).
 
 An account in the file is a test account: on an environment with `mutations: true` OmniQA signs in with it and may
 change or delete what it owns. A project with no account does everything as a guest: no signed-in case is planned and
@@ -1083,7 +1089,8 @@ The file is read wherever `product.yaml` is: its accounts are set into the produ
 and `accountFields` name them as they did when `product.yaml` held them. `accounts:` in `product.yaml` still loads;
 with both, every account is read, and the file's entry is the one read for a name they share. A file that is not this
 shape stops the command with one line that names the entry, never its value
-(`test-accounts.yaml: demo.password must be $NAME, the name of a variable of .env in capitals: no value is written in this file`).
+(`test-accounts.yaml: demo.password must be $NAME, the name of a variable of .env in capitals: only who signs in (email, username, login, user, phone) is written as it is`).
+A value written as it is is still a value of the account: no line, transcript or report shows it.
 
 **`omniqa init` looks before it asks.** The interview has no account questions. In the `plan` stage, after the
 groundwork and where no account is known yet, the index is searched for the passages of the repositories and the
