@@ -1,5 +1,21 @@
 # omniqa
 
+## 0.33.0
+
+### Minor Changes
+
+- ec585e1: `omniqa init` asks for the tests your team already has ("Tests you already have (separate repo)", `test_repos:` in `.omniqa/product.yaml`): the plan stage reads their titles, nothing installed or run, and the planner makes each flow they check a case, past the plan's usual 12 suites of 8 cases where need be (a long plan is written in parts). A documentation url OmniQA cannot read (a sign-in page, a page with no text) is said as you type it, and the plan stage's row says it was not read instead of counting it as a file; a page whose text only a browser draws is read through the pinned Chrome. A link in a note is said not to be opened.
+
+### Patch Changes
+
+- 8ca5fed: `omniqa init`, the knowledge build and `omniqa sync` no longer hang on a private product repository on a GitLab or GitHub server of its own: the product token goes to the server of the repository's url in `repos:` (it went to gitlab.com or github.com unless `gitHosts.<host>.url` was set), and a repository that asks for a sign-in stops the clone at once with a line naming the variable to set, where git used to wait for a username on the terminal until Ctrl-C.
+- @omniqa/browser@0.33.0
+  - @omniqa/core@0.33.0
+  - @omniqa/device@0.33.0
+  - @omniqa/github@0.33.0
+  - @omniqa/gitlab@0.33.0
+  - @omniqa/web@0.33.0
+
 ## 0.32.1
 
 ### Patch Changes
