@@ -1,6 +1,6 @@
 {
   "name": "@omniqa/web",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "private": true,
   "description": "OmniQA's web engine: the page snapshot, locators, the crawler and network capture on the browser driver",
   "license": "Apache-2.0",
