@@ -9,7 +9,10 @@ name: release
 # publishes them as the GitHub release v<version>, the latest one, with omniqa's changelog entry as its notes. The image
 # of omniqa serve (Dockerfile) is then built from that release's Linux archives and published as
 # ghcr.io/iaros-iaros/omniqa:<version> and :latest, the image the .omniqa/serve/compose.yaml of omniqa init names (IMAGE in
-# packages/omniqa/src/commands/init.ts), with the workflow's own token (packages: write).
+# packages/omniqa/src/commands/init.ts), with the workflow's own token (packages: write). What that job takes from Docker Hub
+# it takes signed in as the account of the variable DOCKERHUB_USERNAME and the secret DOCKERHUB_TOKEN (a personal access
+# token of that account: its default access, to read public repositories, is enough), where they are set under Settings,
+# Secrets and variables, Actions. The username is a variable as Docker's guide has it: a secret is masked in every log line.
 # The two actions that are not GitHub's own are named by commit, with the release it is beside: this job writes to this
 # repository, and a tag or a branch is whatever its owner last pushed.
 on:
@@ -73,6 +76,19 @@ jobs:
       - run: gh release download "v$VERSION" --pattern 'omniqa-linux-*.tar.gz' --dir "$RUNNER_TEMP/image"
         env:
           GH_TOKEN: ${{ github.token }}
+      # Docker Hub limits what a guest takes from it by address, and GitHub's runners share theirs with everybody's jobs:
+      # signed in, this job's three downloads from it (the QEMU handlers below, the builder and the image's base in the build)
+      # count against that account. Without the variable and the secret, or with a sign-in Docker Hub refuses, it goes on as a
+      # guest.
+      - run: |
+          if [ -z "$USERNAME" ] || [ -z "$TOKEN" ]; then
+            echo "DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is not set: Docker Hub's downloads are a guest's"
+          elif ! echo "$TOKEN" | docker login --username "$USERNAME" --password-stdin; then
+            echo "::warning::Docker Hub refused the sign-in of DOCKERHUB_USERNAME and DOCKERHUB_TOKEN: its downloads are a guest's"
+          fi
+        env:
+          USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
       # One image for Intel and AMD and for ARM processors, of which Docker takes the machine's: the ARM half is built under
       # QEMU (the handlers docker/setup-qemu-action installs), by a builder that makes an image of two platforms.
       - run: docker run --privileged --rm tonistiigi/binfmt --install arm64
