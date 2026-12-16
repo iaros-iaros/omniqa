@@ -8,7 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildPlan, createModels, docName, isSignInPage, loadConfig, loadProduct, openTranscript, parsePlan, readState, recordKnowledge, recordOnboarding, recordPlan, withReview, writePlan, type Plan } from "@omniqa/core";
 import { brief, groundwork, missingEnvNames, planLines, reviewerText, runStages } from "../src/commands/plan.ts";
-import { createPlanner, OutOfSteps, PLAN_BUDGET, signInFacts } from "../src/planner.ts";
+import { createPlanner, OutOfSteps, PLAN_BUDGET, PLAN_PART_CALLS, signInFacts } from "../src/planner.ts";
+
+/** The planner's calls in the fixture project, whose product.yaml names the team's own tests: room for a plan written in parts. */
+const BUDGET = PLAN_BUDGET + PLAN_PART_CALLS;
 import { pageRenderer } from "../src/knowledge.ts";
 import type { LineReader } from "../src/prompt.ts";
 import { cleanEnv, cliPath, fakeModelServer, fakeProject, gitIn, linkOmniqa, runCliLive, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
@@ -164,7 +167,8 @@ test("the planner writes the plan through write_plan, a mutating production case
     assert.match(errors[2]!, /^write_plan failed: case shop-1: knowledge file crawl\/nope\.md does not exist under \.omniqa\/knowledge/);
     assert.match(errors[3]!, /^write_plan failed: case shop-1: crawl\/index\.md is the crawl's bookkeeping, not a section; cite the page file \(crawl\/<route>\.md\) instead/);
     assert.match(String(lines.find((l) => l.tool === "read_product")!.result), /^Product: Shop\nEnvironments: staging [^\n]+ \(dev, mutations on, explore on\); prod [^\n]+ \(prod, read-only, explore off\)\nProjects: desktop\nScope: e2e\nAccounts: none\nSign-in: product\.yaml has no account, so a test signs in only by typing what a user types[^\n]+\nRepositories: .*shop-web\.git\nTests the team already has: tests\/shop-e2e\.md\nDocumentation: handbook; http:\/\/127\.0\.0\.1:\d+\/account; shop-web: README\.md$/);
-    assert.match(models.lastPrompt("planner"), /\n\nThe tests the team already has, apart from the product's, are listed by their titles in tests\/shop-e2e\.md: read it with read_knowledge\. Each flow they check that a test can do here is a case, /);
+    assert.match(models.lastPrompt("planner"), /\n\nThe tests the team already has, apart from the product's, are listed by their titles in tests\/shop-e2e\.md: read it with read_knowledge\. Each flow they check that a test can do here is a case, past the plan's size limit where need be; the flows no test can do here are in leftOut, a line for each reason\.\n/);
+    assert.match(models.lastPrompt("planner"), /then call write_plan once with the whole plan \(one of more than 40 cases in parts: write_plan with the first suites, add_suites with the rest\)/);
     assert.match(String(lines.find((l) => l.tool === "list_routes")!.result), /^- `\/` — Shop \(\d+ elements, 0 forms\)\n- `\/about` — About \(\d+ elements, 0 forms\)\n- `\/search` — Search \(\d+ elements, 1 forms\)$/);
     assert.match(String(lines.find((l) => l.tool === "write_plan" && l.error === undefined)!.result), /^plan written: 1 suite, 1 case \(dev 0, prod 1; P0 1, P1 0, P2 0; e2e 1, api 0\); 0 of 1 written$/);
     assert.match(models.lastPrompt("planner"), /^Task: Write the test plan for Shop[\s\S]*Feedback on your previous plan: name the page\n\nYour previous plan \(tests\/plan\.md\):\n# Test plan: Shop\n/);
@@ -177,8 +181,8 @@ test("the planner writes the plan through write_plan, a mutating production case
   }
 });
 
-test("a planner that spends every step without writing a plan says what the steps went to and where they are kept", async () => {
-  models.script("planner", Array.from({ length: PLAN_BUDGET }, (_, i) => decide(i < 2 ? "list_routes" : "read_product", {})));
+test("a planner that spends every step without writing a plan says what the steps went to and where they are kept; with the team's own tests it has room for a plan in parts", async () => {
+  models.script("planner", Array.from({ length: BUDGET }, (_, i) => decide(i < 2 ? "list_routes" : "read_product", {})));
   const config = await loadConfig(dir);
   const product = await loadProduct(dir, env);
   const transcript = await openTranscript(join(dir, ".omniqa", "runs"), "plan-steps.jsonl");
@@ -186,7 +190,7 @@ test("a planner that spends every step without writing a plan says what the step
   try {
     await assert.rejects(planner.draft(), (err: Error) => {
       assert.ok(err instanceof OutOfSteps, "nothing to fix in the project: the stage says to run again");
-      assert.equal(err.message, `the planner used all ${PLAN_BUDGET} of its steps and wrote no plan (read_product ${PLAN_BUDGET - 2}, list_routes 2); its steps are in .omniqa/runs/plan-steps.jsonl`);
+      assert.equal(err.message, `the planner used all ${BUDGET} of its steps and wrote no plan (read_product ${BUDGET - 2}, list_routes 2); its steps are in .omniqa/runs/plan-steps.jsonl`);
       return true;
     });
     assert.match(models.lastPrompt("planner"), /\nThis is the last model call: finish the task with it\.\n\nDecide: /, "the planner is told when it is on its last step");
@@ -286,10 +290,10 @@ test("omniqa plan --feedback runs one round and --approve skips the question; an
   assert.match(failed.stdout, /\nomniqa plan: stage plan failed: the planner finished without writing a plan \(done\): unscripted; fix it and run omniqa plan again\n$/);
   assert.equal(parsePlan(await readFile(join(dir, "tests", "plan.md"), "utf8")).suites[0]!.cases[0]!.title, "A guest searches", "the plan on disk survives a failed round");
   // A planner that read until its steps ran out: nothing here is the user's to fix, so the line says what happened and to run again.
-  models.script("planner", Array.from({ length: PLAN_BUDGET }, () => decide("read_product", {})));
+  models.script("planner", Array.from({ length: BUDGET }, () => decide("read_product", {})));
   const spent = await runCliWith(["plan"], dir, ["y"]);
   assert.equal(spent.code, 1);
-  assert.match(spent.stdout, new RegExp(`\\nomniqa plan: stage plan failed: the planner used all ${PLAN_BUDGET} of its steps and wrote no plan \\(read_product ${PLAN_BUDGET}\\); its steps are in \\.omniqa/runs/[^ /]+-plan\\.jsonl; run omniqa plan again, and if it happens again give the writer role another model \\(models\\.writer in omniqa\\.config\\.ts\\)\\n$`));
+  assert.match(spent.stdout, new RegExp(`\\nomniqa plan: stage plan failed: the planner used all ${BUDGET} of its steps and wrote no plan \\(read_product ${BUDGET}\\); its steps are in \\.omniqa/runs/[^ /]+-plan\\.jsonl; run omniqa plan again, and if it happens again give the writer role another model \\(models\\.writer in omniqa\\.config\\.ts\\)\\n$`));
 });
 
 test("a planner round with the user's feedback that fails at the approval question says why in one line and hands the feedback back as the command that tries it again: it ended on a stack trace, the feedback gone", async () => {
@@ -628,6 +632,44 @@ test("a re-plan keeps the id, the written and skipped statuses of the cases whos
     assert.deepEqual(plan.suites[0]!.cases.map((c) => [c.id, c.title, c.status, c.file]), [["shop-3", "A guest searches the shop", "planned", undefined], ["shop-1", "A guest sees the shop", "written", "tests/shop.e2e.ts"], ["shop-2", "A guest reads the about page", "skipped", undefined]]);
     assert.match(models.lastPrompt("planner"), /\n\nExcluded by the user on the plan review page \(do not plan these again\):\n- A guest reads the about page\n/);
     assert.match(await readFile(join(own, "tests", "plan.md"), "utf8"), /\| shop-2 \| A guest reads the about page \|[^\n]*\| skipped \| none \|\n/);
+  } finally {
+    planner.close();
+  }
+});
+
+/** A plan's suites as their slugs, and their cases as id, title and status. */
+const planRows = (p: Plan) => p.suites.map((x) => [x.slug, x.cases.map((c) => [c.id, c.title, c.status])]);
+
+test("a plan too long for one answer is written in parts: add_suites adds to what write_plan wrote, a suite named again takes the cases, a case of the plan before keeps its id and status, and add_suites first is refused", async () => {
+  const own = await fakeProject(site.url, models);
+  await writeFile(join(own, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true }\n`);
+  await mkdir(join(own, ".omniqa", "knowledge", "crawl"), { recursive: true });
+  await writeFile(join(own, ".omniqa", "knowledge", "crawl", "home.md"), "# / — Shop\n\n### Page\n\n- route: /\n");
+  const shopCase = { title: "A guest sees the shop", type: "e2e", priority: "P0", tier: "dev", tags: ["@shop"], mutating: false, preconditions: "", knowledge: ["crawl/home.md › Page"], routes: ["/"] };
+  const aboutCase = { ...shopCase, title: "A guest reads the about page", routes: ["/about"] };
+  const onDisk = buildPlan({ suites: [{ slug: "about", title: "About", cases: [aboutCase] }] }, { product: "Shop", date: "2026-10-22" });
+  onDisk.suites[0]!.cases[0]!.status = "written";
+  onDisk.suites[0]!.cases[0]!.file = "tests/about.e2e.ts";
+  await writePlan(join(own, "tests", "plan.md"), onDisk);
+  models.script("planner", [
+    decide("add_suites", { suites: [{ slug: "shop", title: "Shop", cases: [shopCase] }] }),
+    decide("write_plan", suites(shopCase)),
+    decide("add_suites", { suites: [{ slug: "shop", title: "Shop", cases: [{ ...shopCase, title: "A guest searches the shop" }] }, { slug: "about", title: "About", cases: [aboutCase] }], leftOut: ["Orders: seeing them takes a member. An account would allow it."] }),
+    done("w"),
+  ]);
+  const config = await loadConfig(own);
+  const transcript = await openTranscript(join(own, ".omniqa", "runs"), "plan-parts.jsonl");
+  const planner = await createPlanner({ cwd: own, env, config, product: await loadProduct(own, env), models: createModels(config.models, { env }), transcript });
+  try {
+    const plan = await planner.draft();
+    // The written case came in the second part: its status is carried from the plan the round started from, not from the first part.
+    const want = [["shop", [["shop-1", "A guest sees the shop", "planned"], ["shop-2", "A guest searches the shop", "planned"]]], ["about", [["about-1", "A guest reads the about page", "written"]]]];
+    assert.deepEqual(planRows(plan), want);
+    assert.deepEqual(planRows(parsePlan(await readFile(join(own, "tests", "plan.md"), "utf8"))), want);
+    assert.deepEqual(planner.leftOut(), ["Orders: seeing them takes a member. An account would allow it."]);
+    const steps = (await readFile(transcript.file, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { tool?: string; result?: string; error?: string }).filter((l) => l.tool === "add_suites");
+    assert.equal(steps[0]!.error, "add_suites failed: no plan written in this round yet: write_plan takes the first suites, add_suites the rest");
+    assert.match(String(steps[1]!.result), /^plan written: 2 suites, 3 cases /);
   } finally {
     planner.close();
   }
