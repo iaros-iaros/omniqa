@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ACCOUNTS_FILE, addAccounts, addHosts, DEFAULT_CRAWL_EXCLUDES, HOSTS_FILE, mergeAccounts, readAccounts, readProduct, parseProduct, parseHosts, readHosts, loadProduct, productForModels, productSecrets, replays, replayWords, resolveEnvironmentUrl, selectEnvironment, switchedOn, tierEnvironment } from "../src/product.ts";
+import { accountNotes, accountOn, ACCOUNTS_FILE, addAccounts, addHosts, describeAccount, DEFAULT_CRAWL_EXCLUDES, HOSTS_FILE, mergeAccounts, readAccounts, readProduct, parseProduct, parseHosts, readHosts, loadProduct, productForModels, productSecrets, replays, replayWords, resolveEnvironmentUrl, selectEnvironment, switchedOn, tierEnvironment } from "../src/product.ts";
 
 const minimal = `
 name: Demo
@@ -272,7 +272,7 @@ test("repos, test_repos and docs are optional source lists", () => {
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: https://s } }\ntest_repos: x\n", {}), /product\.yaml: test_repos must be a list of strings/);
 });
 
-const HEAD = "# The accounts OmniQA signs in with. Each field names a variable of .env: no value is written here.\n# An account holds what its sign-in takes: an email, a username or a phone, with a password or a one-time code (code).\n# On an environment that allows mutations, a test may change or delete what these accounts own.\n";
+const HEAD = "# The accounts OmniQA signs in with: what each sign-in takes, an email, a username or a phone, with a password or a one-time code (code).\n# A password or a code names a variable of .env and is never written here; who signs in may be written as it is.\n# environments: [prod] names the environments an account exists on; an account without it is on every one.\n# On an environment that allows mutations, a test may change or delete what these accounts own.\n";
 
 test("the accounts of .omniqa/test-accounts.yaml are read where product.yaml is: the file alone, product.yaml alone as an older version wrote it, both with the file winning on a name they share, and the comments of product.yaml kept", async () => {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-accounts-"));
@@ -314,9 +314,29 @@ test("a broken test-accounts.yaml stops with one line that names the file and th
   assert.throws(() => mergeAccounts(product, "demo: { email: $A\n"), /^Error: test-accounts\.yaml: [^\n]+; each account is a name with its fields \(whatever its sign-in takes\), each field the name of a variable of \.env: demo: \{ email: \$OMNIQA_DEMO_EMAIL, password: \$OMNIQA_DEMO_PASSWORD \}$/);
   assert.throws(() => mergeAccounts(product, "- demo\n"), /^Error: test-accounts\.yaml: each account is a name with its fields/);
   assert.throws(() => mergeAccounts(product, "demo: $DEMO\n"), /^Error: test-accounts\.yaml: demo: each account is a name with its fields/);
-  assert.throws(() => mergeAccounts(product, "demo: { email: $DEMO_EMAIL, password: hunter22 }\n"), /^Error: test-accounts\.yaml: demo\.password must be \$NAME, the name of a variable of \.env in capitals: no value is written in this file$/, "the value itself is not repeated");
+  assert.throws(() => mergeAccounts(product, "demo: { email: $DEMO_EMAIL, password: hunter22 }\n"), /^Error: test-accounts\.yaml: demo\.password must be \$NAME, the name of a variable of \.env in capitals: only who signs in \(email, username, login, user, phone\) is written as it is$/, "the value itself is not repeated");
+  assert.throws(() => mergeAccounts(product, "demo: { phone: 15550001, code: $DEMO_CODE }\n"), /^Error: test-accounts\.yaml: demo\.phone must be \$NAME, the name of a variable of \.env in capitals, or the value in quotes$/);
+  assert.throws(() => mergeAccounts(product, "demo: { email: $DEMO_EMAIL, environments: prod }\n"), /^Error: test-accounts\.yaml: demo\.environments must be a list of environment names: environments: \[prod\]$/);
   assert.throws(() => mergeAccounts(product, "demo: { email: $demo email }\n"), /^Error: test-accounts\.yaml: demo\.email must be \$NAME/);
   assert.throws(() => mergeAccounts(product, "demo: { email: $demo_email }\n"), /^Error: test-accounts\.yaml: demo\.email must be \$NAME/, "a name the keys step would not read off the file");
+});
+
+test("an account may write who signs in as it is and name the environments it exists on: a password or a code stays a variable, environments is no field and no secret, the line's comment is its note, and a name that is no environment stops the load", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-accounts-"));
+  await mkdir(join(dir, ".omniqa"));
+  await writeFile(join(dir, ".omniqa", "product.yaml"), "name: D\nenvironments:\n  prod: { url: https://d.example, tier: prod }\n  dev: { url: https://dev.d.example }\n");
+  await writeFile(join(dir, ACCOUNTS_FILE), `${HEAD}pro: { username: "pro user", password: $PRO_PASSWORD, environments: [prod] }   # role member; a preloaded subscription\nfree: { email: $FREE_EMAIL, password: $FREE_PASSWORD }\n`);
+  const env = { PRO_PASSWORD: "p-secret", FREE_EMAIL: "f@d.example", FREE_PASSWORD: "f-secret" };
+  const p = await loadProduct(dir, env);
+  assert.deepEqual(p.accounts, { pro: { username: "pro user", password: "p-secret" }, free: { email: "f@d.example", password: "f-secret" } });
+  assert.deepEqual(p.accountEnvironments, { pro: ["prod"] });
+  assert.deepEqual([accountOn(p, "pro", "prod"), accountOn(p, "pro", "dev"), accountOn(p, "free", "dev")], [true, false, true], "an account that names no environment is on every one");
+  assert.ok(!productSecrets(p).includes("prod"), "where an account exists is no value to hide");
+  assert.deepEqual(await readAccounts(dir), { pro: { password: "PRO_PASSWORD" }, free: { email: "FREE_EMAIL", password: "FREE_PASSWORD" } }, "the variables, which .env.example and the keys step name: a value written as it is is none");
+  assert.deepEqual(accountNotes(readProduct(dir)), { pro: "role member; a preloaded subscription" });
+  assert.deepEqual([describeAccount(p, "pro", "role member; a preloaded subscription"), describeAccount(p, "free")], ["pro (username, password; on prod only; role member; a preloaded subscription)", "free (email, password)"], "what a model reads of an account: field names, where it exists, its note; never a value");
+  await writeFile(join(dir, ACCOUNTS_FILE), "pro: { username: pro, password: $PRO_PASSWORD, environments: [staging] }\n");
+  await assert.rejects(loadProduct(dir, env), /^Error: product\.yaml: accounts\.pro\.environments names staging, which is not an environment \(prod, dev\)$/);
 });
 
 test("addAccounts writes accounts to test-accounts.yaml as variable names, with the file's head the first time; what its owner wrote there stays to the letter, and a name the file has is left as it is", async () => {
@@ -336,6 +356,8 @@ test("addAccounts writes accounts to test-accounts.yaml as variable names, with 
   assert.deepEqual(Object.keys((await loadProduct(dir, { OMNIQA_DEMO_EMAIL: "e", OMNIQA_DEMO_PASSWORD: "p", OMNIQA_ACCOUNT_2_PHONE: "+1", OMNIQA_ACCOUNT_2_CODE: "0000", T: "t" })).accounts), ["demo", "QA lead 2", "true"]);
   assert.deepEqual(await addAccounts(dir, [{ name: "demo", fields: { email: "X" } }]), []);
   assert.equal(await readFile(file, "utf8"), after, "nothing new: the file is not written");
+  assert.deepEqual(await addAccounts(dir, [{ name: "pro", values: { username: "pro \"3\"" }, fields: { password: "PRO_PASSWORD" }, environments: ["prod"], note: "role member; from e2e › config.ts" }]), ["pro"]);
+  assert.equal(await readFile(file, "utf8"), `${after}pro: { username: "pro \\"3\\"", password: $PRO_PASSWORD, environments: [prod] }   # role member; from e2e › config.ts\n`, "who signs in as it is, in quotes; then the variables; then where the account exists");
 });
 
 test("an environment's tier is prod, and production is read as prod", () => {

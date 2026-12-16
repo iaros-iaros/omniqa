@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { createAgent, createMemory, createModels, describeAction, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PRODUCT_FILE, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
+import { accountOn, createAgent, createMemory, createModels, describeAction, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PRODUCT_FILE, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
 import { createBrowserSession, hostPatterns, linkedPatterns } from "@omniqa/web";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient } from "@omniqa/device";
 import { authFile, parseSignUp, signUpWith, sitePath, tearDown } from "../auth.ts";
@@ -145,6 +145,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
   const product = parseProduct(productText, env);
   const { name, environment } = selectEnvironment(product, o.env);
   if (o.account !== undefined && product.accounts[o.account] === undefined) throw new Error(`account ${JSON.stringify(o.account)} is not in product.yaml`);
+  if (o.account !== undefined && !accountOn(product, o.account, name)) throw new Error(`account ${JSON.stringify(o.account)} is ${onlyOn(product, o.account)}, not on ${name}`);
   if (o.path !== undefined && !sitePath(o.path)) throw new Error(`path must be a path on the environment starting with /, not ${JSON.stringify(o.path)}`);
   if (o.allowExplore !== undefined) o.log(`exploration enabled on ${JSON.stringify(o.allowExplore)} for this session (allowExplore)`);
   const explore = environment.explore || o.allowExplore === name;

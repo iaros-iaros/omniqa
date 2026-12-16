@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describeProject, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, loadProduct, openIndex, planPath, readPlan, readState, renderHits, renderPlanSummary, replayWords, type Environment, type JsonSchema } from "@omniqa/core";
+import { describeAccount, describeProject, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, loadProduct, openIndex, planPath, readPlan, readState, renderHits, renderPlanSummary, replayWords, type Environment, type JsonSchema } from "@omniqa/core";
 import { failedSpecs } from "../commands/generate.ts";
 import { coverageText } from "../commands/coverage.ts";
 import { hasKnowledge, indexProject } from "../commands/reindex.ts";
@@ -69,7 +69,7 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
           ...Object.entries(product.environments).map(([n, e]) => `  ${n}: ${e.url} (${envFlags(e)})`),
           `projects: ${config.projects.map(describeProject).join(", ")}`,
           `roles: ${product.roles.join(", ") || "none"}`,
-          `accounts: ${Object.entries(product.accounts).map(([n, f]) => `${n} (${Object.keys(f).join(", ")})`).join(", ") || "none"}`,
+          `accounts: ${Object.keys(product.accounts).map((n) => describeAccount(product, n)).join(", ") || "none"}`,
         ].join("\n");
       },
     },

@@ -85,7 +85,7 @@ before(async () => {
   site = await shopSite();
   models = await fakeModelServer();
   dir = await fakeProject(site.url, models);
-  await writeFile(join(dir, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: true, deny: [/about] }\n  prod: { url: ${site.url}, tier: production, explore: false }\naccounts:\n  free: { email: a@b.test, password: pw }\n`);
+  await writeFile(join(dir, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: true, deny: [/about] }\n  prod: { url: ${site.url}, tier: production, explore: false }\naccounts:\n  free: { email: a@b.test, password: pw }\n  pro: { email: p@b.test, password: pw, environments: [prod] }\n`);
 });
 after(async () => {
   // A server left behind by a failed assertion would keep the runner alive.
@@ -134,7 +134,7 @@ test("the server speaks MCP 2025-11-25 over stdio: initialize, ping, tools/list,
 test("omniqa_product names environments, projects and accounts without values; omniqa_search needs knowledge, then finds it", async () => {
   const c = mcpClient(dir);
   const product = await c.text("omniqa_product");
-  assert.match(product, /^product: Shop\nenvironments:\n  staging: http:\/\/127\.0\.0\.1:\d+ \(dev, explore on, replay on, deny: \/about\)\n  prod: http:\/\/127\.0\.0\.1:\d+ \(prod, explore off, replay on\)\nprojects: desktop\nroles: none\naccounts: free \(email, password\)$/);
+  assert.match(product, /^product: Shop\nenvironments:\n  staging: http:\/\/127\.0\.0\.1:\d+ \(dev, explore on, replay on, deny: \/about\)\n  prod: http:\/\/127\.0\.0\.1:\d+ \(prod, explore off, replay on\)\nprojects: desktop\nroles: none\naccounts: free \(email, password\), pro \(email, password; on prod only\)$/);
   assert.doesNotMatch(product, /a@b\.test|\bpw\b/);
   assert.equal(await c.fails("omniqa_search", { query: "chips" }), "no knowledge yet: run omniqa ingest or omniqa crawl first");
   await mkdir(join(dir, ".omniqa", "knowledge"), { recursive: true });
@@ -274,6 +274,7 @@ test("the session honours explore, allowExplore, deny and accounts like a test r
   assert.match(await c.text("omniqa_snapshot"), /Logged in as a@b\.test/);
   assert.match(await c.text("omniqa_close"), /async \(\{ page, logIn \}\) => \{\n  await page\.goto\("\/"\);\n  await logIn\("free"\);\n\}\);/);
   assert.equal(await c.fails("omniqa_open", { account: "nope" }), 'account "nope" is not in product.yaml');
+  assert.equal(await c.fails("omniqa_open", { account: "pro" }), 'account "pro" is on prod only, not on staging');
   assert.equal(await c.fails("omniqa_open", { project: "tablet" }), 'project "tablet" is not configured (desktop)');
   assert.equal(await c.close(), 0);
 });

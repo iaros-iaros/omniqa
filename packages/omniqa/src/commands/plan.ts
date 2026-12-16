@@ -3,9 +3,10 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Reviewed, type ReviewVerdict, type Role, type Transcript, productSecrets } from "@omniqa/core";
+import { ACCOUNTS_FILE, addAccounts, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, launchBrowser, signsIn, type BrowserLike } from "@omniqa/web";
 import { accountEntries, accountsOwed, addedLine, findAccounts, productVars, type FoundAccount } from "../accounts.ts";
+import { readSuite, suiteAccounts } from "../team-tests.ts";
 import { createPlanner, OutOfSteps } from "../planner.ts";
 import { pageRenderer, SAVE_IT } from "../knowledge.ts";
 import { selectCases, writingEnvironment } from "../writer.ts";
@@ -24,8 +25,9 @@ const USAGE = `omniqa plan [--feedback "<text>"] [--approve] | omniqa plan revie
 
   The planning stages of omniqa init on an existing project: groundwork (a 15-page guest crawl of every
   environment, the dev tier first, unless one exists, so the product has to be running there; it
-  follows links and sends nothing; the repository maps, the documentation headings, the index), on a
-  project with no test account a look for one in the repositories and the documents (one found is added to
+  follows links and sends nothing; the repository maps, the team's tests read whole once a commit, the
+  documentation headings, the index), on a project with no test account the accounts the team's tests sign
+  in with and a look for one in the repositories and the documents (each one is added to
   .omniqa/test-accounts.yaml when you say yes), then the planner (the
   writer role with skills/test-plan.md) and the plan reviewer (the reviewer role with skills/review-plan.md) for up to
   three rounds, your approval of tests/plan.md (on a page in your browser at a terminal; OMNIQA_NO_OPEN=1 or piped input ask
@@ -52,8 +54,8 @@ export interface Groundwork {
   /** The environments that answer and give a guest no page (a 401, another site to sign in on, the crawl's own lists), each with why and what would get it crawled: no crawl of them as a guest, and the plan is made from what else is known. */
   guestless: { name: string; why: string; hint: string }[];
   repos: { name: string; files: number; status: "written" | "unchanged" }[];
-  /** The repositories of the tests the team already has (test_repos), each listed in knowledge/tests/<name>.md. */
-  tests: { name: string; files: number; tests: number }[];
+  /** The repositories of the tests the team already has (test_repos), each listed in knowledge/tests/<name>.md, with what a read of it whole found. */
+  tests: { name: string; files: number; tests: number; read?: string }[];
   /** Each documentation source, with why it was not read where it was not (a sign-in page, no text, an error). */
   docs: { name: string; files: number; written: number; unchanged: number; unread?: string }[];
   files: number;
@@ -69,7 +71,7 @@ const pageCount = async (outDir: string): Promise<number> => (await readdir(outD
  * and no form, only what the repository says. The crawl follows links and nothing else: no form is sent here, whatever mutations says,
  * and no model acts, so explore (may a model plan a step there) has no say in it.
  */
-export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<Groundwork> {
+export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line: string) => void, readTests?: (tests: TestsResult) => Promise<string>): Promise<Groundwork> {
   const product = await loadProduct(cwd, env);
   const knowledgeDir = join(cwd, KNOWLEDGE_DIR);
   const result: Groundwork = { pages: 0, crawled: [], kept: [], guestless: [], repos: [], tests: [], docs: [], files: 0, chunks: 0 };
@@ -130,7 +132,8 @@ export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line
   for (const source of product.test_repos ?? []) {
     const t = await ingestTests({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: config.changelog?.tokenEnv, log: (l) => log(`tests: ${l}`) });
     log(`read the tests of ${t.name}: ${relative(cwd, t.file)} (${t.tests} tests in ${t.files} files)`);
-    result.tests.push({ name: t.name, files: t.files, tests: t.tests });
+    const read = await readTests?.(t);
+    result.tests.push({ name: t.name, files: t.files, tests: t.tests, ...(read === undefined ? {} : { read }) });
   }
   if (result.repos.length > 0) {
     await stampMaps(knowledgeDir);
@@ -270,27 +273,43 @@ const say = (o: Pick<StageOptions, "out">, lines: string[]): void => {
 /** What a project with no test account gets, said wherever a plan is made for one, with what would allow more: the `none` row of the accounts' block. */
 const GUEST_ONLY = `No signed-in page is tested, and what changes or deletes something is done as a guest only. Add accounts to ${ACCOUNTS_FILE} any time, then run omniqa init.`;
 
+/** The accounts offered at most, a question each: those the read of the team's tests found first, then the documents'. */
+const MAX_OFFERED = 10;
+
 /**
- * Where no test account is known, before the planner: a look through what the groundwork indexed, then one question per
- * account found. Yes writes it to test-accounts.yaml as names of variables (its values are pasted into .env by the user:
- * none passes through here); the end of piped input is a no. Where none is added, a person at a terminal may add accounts
- * to the file before Enter. Nothing here stops the stage: an account can be added any time.
+ * Where no test account is known, before the planner: the accounts a read of the team's tests found (who signs in as their
+ * file writes it, the password by the variable the suite reads it from, the environments the account exists on), then a look
+ * through what the groundwork indexed, one question per account. Yes writes it to test-accounts.yaml: a password or a code as
+ * the name of a variable (its value is pasted into .env by the user: none passes through here). The end of piped input is a no.
+ * Where none is added, a person at a terminal may add accounts to the file before Enter. Nothing here stops the stage: an
+ * account can be added any time.
  */
-async function lookForAccounts(cwd: string, o: StageOptions, models: Models, transcript: Transcript): Promise<void> {
+async function lookForAccounts(cwd: string, o: StageOptions, models: Models, transcript: Transcript, product: Product): Promise<void> {
+  const team = (await suiteAccounts(cwd, product)).filter((a, i, all) => all.findIndex((b) => b.name === a.name) === i).slice(0, MAX_OFFERED);
   let found: FoundAccount[] | undefined;
-  try {
-    found = await findAccounts({ cwd, models, transcript });
-  } catch (err) {
-    // A model that does not answer here is the planner's to report, in the next call: the look proposes nothing.
-    o.log(`the look for test accounts failed: ${firstLine((err as Error).message)}`);
+  if (team.length < MAX_OFFERED) {
+    try {
+      found = await findAccounts({ cwd, models, transcript });
+    } catch (err) {
+      // A model that does not answer here is the planner's to report, in the next call: the look proposes nothing.
+      o.log(`the look for test accounts failed: ${firstLine((err as Error).message)}`);
+    }
   }
-  const wanted: FoundAccount[] = [];
-  for (const account of found ?? []) {
-    const answer = ((await o.reader.question(`${promptLine()}Found a test account in ${account.where}. Add it as ${JSON.stringify(account.name)}, role member? [Y/n] `)) ?? "n").trim();
-    if (!/^n/i.test(answer)) wanted.push(account);
+  const yes = async (question: string): Promise<boolean> => !/^n/i.test(((await o.reader.question(`${promptLine()}${question} [Y/n] `)) ?? "n").trim());
+  const wanted: AccountEntry[] = [];
+  for (const a of team) {
+    const said = [a.usedFor, a.changedBy].filter((s) => s !== "").join("; ");
+    const only = a.environments.length === 0 ? "" : `, on ${a.environments.join(", ")} only`;
+    if (await yes(`${a.name} (${a.repo} › ${a.file})${said === "" ? "" : `: ${said}`}. Add it${only}?`)) {
+      wanted.push({ name: a.name, values: a.values, fields: a.variables, ...(a.environments.length === 0 ? {} : { environments: a.environments }), note: ["role member", ...(said === "" ? [] : [said]), `values: ${a.repo} › ${a.file}`].join("; ") });
+    }
   }
-  if (wanted.length > 0) return void (await addAccounts(cwd, accountEntries(wanted)));
-  if (found?.length === 0) o.out("    No test account found in the repository or the documents.");
+  const docs = (found ?? []).filter((a) => !team.some((b) => b.name === a.name)).slice(0, MAX_OFFERED - team.length);
+  const fromDocs: FoundAccount[] = [];
+  for (const account of docs) if (await yes(`Found a test account in ${account.where}. Add it as ${JSON.stringify(account.name)}, role member?`)) fromDocs.push(account);
+  wanted.push(...accountEntries(fromDocs));
+  if (wanted.length > 0) return void (await addAccounts(cwd, wanted));
+  if (team.length === 0 && found?.length === 0) o.out(`    No test account found in the repository${(product.test_repos ?? []).length === 0 ? "" : ", the team's tests"} or the documents.`);
   if (o.terminal !== true) return;
   say(o, wrap(`Add accounts to ${ACCOUNTS_FILE} now and press Enter, or press Enter to go on as a guest only.`, width() - 4).map((line) => `    ${line}`));
   await o.reader.question(promptLine());
@@ -346,7 +365,7 @@ function groundworkLines(g: Groundwork): string[] {
   const rows = [
     crawl.length === 0 ? ["crawl", "none"] : ["crawl", plural(g.pages, "page"), crawl.join(", ")],
     g.repos.length === 0 ? ["repos", "none"] : ["repos", String(g.repos.length), g.repos.map((r) => `${r.name} (${r.status}, ${plural(r.files, "file")})`).join(", ")],
-    ...(g.tests.length === 0 ? [] : [["tests", plural(g.tests.reduce((sum, t) => sum + t.tests, 0), "test"), g.tests.map((t) => `${t.name} (${plural(t.files, "file")})`).join(", ")]]),
+    ...(g.tests.length === 0 ? [] : [["tests", plural(g.tests.reduce((sum, t) => sum + t.tests, 0), "test"), g.tests.map((t) => `${t.name} (${plural(t.files, "file")}${t.read === undefined ? "" : `; ${t.read}`})`).join(", ")]]),
     g.docs.length === 0 ? ["docs", "none"] : ["docs", plural(g.docs.reduce((sum, d) => sum + d.files, 0), "file"), g.docs.map((d) => (d.unread === undefined ? `${d.name} (${plural(d.files, "file")}, ${d.written} written, ${d.unchanged} unchanged)` : `${d.name} (not read: ${d.unread}${UNREADABLE.test(d.unread) ? `; ${SAVE_IT}` : ""})`)).join(", ")],
     ["index", plural(g.chunks, "chunk"), `from ${plural(g.files, "file")}`],
   ];
@@ -401,10 +420,6 @@ export function planLines(cwd: string, file: string, made: Plan, ps: PlanState |
 export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: OnboardingStage, o: StageOptions): Promise<Reviewed<Plan>> {
   let loadEnv = await tolerantEnv(cwd, env);
   if (from === "plan" || from === "review") say(o, stageHeader("plan"));
-  if (from === "plan") {
-    say(o, heading("Groundwork"));
-    say(o, groundworkLines(await groundwork(cwd, loadEnv, o.log)));
-  }
   const config = await loadConfig(cwd);
   let product = await loadProduct(cwd, loadEnv);
   const file = planPath(join(cwd, config.testDir));
@@ -416,15 +431,33 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
       return real.complete<T>(role, request);
     },
   };
-  const redact = redactor([...secretValues(config, env), ...productSecrets(product)]);
+  const secrets = [...secretValues(config, env), ...productSecrets(product)];
+  const redact = redactor(secrets);
   const transcript = await openTranscript(join(cwd, RUNS_DIR), transcriptName("plan"), { redact });
+  if (from === "plan") {
+    say(o, heading("Groundwork"));
+    // A suite of the team's own is read whole, once a commit: the accounts it signs in with, where each exists, what deletes one.
+    const readTests = async (tests: TestsResult): Promise<string> => {
+      try {
+        const r = await readSuite({ tests, product, models: real, transcript, secrets, log: o.progress ?? o.log });
+        const accounts = r.read?.accounts.length ?? 0;
+        if (r.why !== undefined) return `not read whole: ${r.why}`;
+        const at = r.status === "unchanged" ? ` at ${r.read?.commit}` : "";
+        return accounts === 0 ? `read whole${at}: no account found` : `read whole${at}: ${plural(accounts, "account")}`;
+      } catch (err) {
+        o.log(`reading the tests of ${tests.name} whole failed: ${firstLine((err as Error).message)}`);
+        return "not read whole: the model failed";
+      }
+    };
+    say(o, groundworkLines(await groundwork(cwd, loadEnv, o.log, readTests)));
+  }
   if (from === "plan") {
     // A fresh plan looks before it is made: --approve asks nothing, and a round with feedback revises the plan that is there.
     // The accounts' block starts with the look, whose question and wait stand under its heading.
     const looks = Object.keys(product.accounts).length === 0 && o.feedback === undefined && o.approve !== true;
     if (looks) {
       say(o, heading("Test accounts"));
-      await lookForAccounts(cwd, o, real, transcript);
+      await lookForAccounts(cwd, o, real, transcript, product);
     }
     await nameAccountVars(cwd);
     // The file as it is now: with an account that was found, or that its owner added while the stage waited.

@@ -104,6 +104,8 @@ export interface Product {
   environments: Record<string, Environment>;
   /** Account fields with $VAR values are resolved from the environment at load time. */
   accounts: Record<string, Record<string, string>>;
+  /** The environments an account exists on, for the accounts that name them (`environments: [prod]`): it is used there alone. */
+  accountEnvironments?: Record<string, string[]>;
   roles: string[];
   crawl: CrawlConfig;
   /** Repositories to map: local paths, or git urls cloned shallowly into .omniqa/repos/. */
@@ -254,16 +256,41 @@ export function productSecrets(product: Pick<Product, "accounts" | "environments
   return [...new Set([...Object.values(product.accounts).flatMap((fields) => Object.values(fields)), ...Object.values(product.environments).flatMap((e) => (e.httpAuth === undefined ? [] : [e.httpAuth.username, e.httpAuth.password]))])];
 }
 
-function parseAccounts(v: unknown, env: Env): Record<string, Record<string, string>> {
-  if (v === undefined) return {};
-  if (!isRecord(v)) fail("accounts must be an object");
+/** The accounts with their fields, and where those that say so exist: `environments` is no field, so no value a line hides. */
+function parseAccounts(v: unknown, env: Env, known: string[]): { accounts: Record<string, Record<string, string>>; on: Record<string, string[]> } {
   const accounts: Record<string, Record<string, string>> = {};
+  const on: Record<string, string[]> = {};
+  if (v === undefined) return { accounts, on };
+  if (!isRecord(v)) fail("accounts must be an object");
   for (const [name, fields] of Object.entries(v)) {
     if (!isRecord(fields)) fail(`accounts.${name} must be an object`);
     accounts[name] = {};
-    for (const [field, raw] of Object.entries(fields)) accounts[name][field] = resolveVar(`accounts.${name}.${field}`, raw, env);
+    for (const [field, raw] of Object.entries(fields)) {
+      if (field !== "environments") accounts[name][field] = resolveVar(`accounts.${name}.${field}`, raw, env);
+      else for (const where of (on[name] = stringList(`accounts.${name}.environments`, raw))) if (!known.includes(where)) fail(`accounts.${name}.environments names ${where}, which is not an environment (${known.join(", ")})`);
+    }
   }
-  return accounts;
+  return { accounts, on };
+}
+
+/** Whether an account is used on an environment: on every one, unless it names those it exists on. */
+export const accountOn = (product: Pick<Product, "accountEnvironments">, account: string, environment: string): boolean => product.accountEnvironments?.[account]?.includes(environment) ?? true;
+
+/** Where an account that names its environments exists, as the reason it is not used elsewhere: `on prod only`. */
+export const onlyOn = (product: Pick<Product, "accountEnvironments">, account: string): string => `on ${(product.accountEnvironments?.[account] ?? []).join(", ")} only`;
+
+/** An account as a model reads it: the names of its fields (never a value), where it exists when that is some environments, and its line's note. */
+export const describeAccount = (product: Pick<Product, "accounts" | "accountEnvironments">, name: string, note?: string): string =>
+  `${name} (${[Object.keys(product.accounts[name] ?? {}).join(", "), ...(product.accountEnvironments?.[name] === undefined ? [] : [onlyOn(product, name)]), ...(note === undefined ? [] : [note])].join("; ")})`;
+
+/** What the comment of each account's line says (its role, what it is for), from product.yaml's text as readProduct gives it. */
+export function accountNotes(text: string): Record<string, string> {
+  const accounts = parseDocument(text).get("accounts", true);
+  if (!isMap(accounts)) return {};
+  return Object.fromEntries(accounts.items.flatMap((pair) => {
+    const note = (pair.value as { comment?: string | null } | null)?.comment?.trim();
+    return note === undefined || note === "" ? [] : [[String((pair.key as { value?: unknown }).value), note]];
+  }));
 }
 
 function positiveInt(path: string, v: unknown, fallback: number): number {
@@ -301,11 +328,13 @@ export function parseProduct(text: string, env: Env): Product {
   if (!isRecord(environments) || Object.keys(environments).length === 0) fail('"environments" needs at least one entry');
   const parsedEnvironments: Record<string, Environment> = {};
   for (const [envName, raw] of Object.entries(environments)) parsedEnvironments[envName] = parseEnvironment(envName, raw, env);
+  const parsed = parseAccounts(accounts, env, Object.keys(parsedEnvironments));
   return {
     ...sections,
     name,
     environments: parsedEnvironments,
-    accounts: parseAccounts(accounts, env),
+    accounts: parsed.accounts,
+    ...(Object.keys(parsed.on).length === 0 ? {} : { accountEnvironments: parsed.on }),
     roles: stringList("roles", roles),
     crawl: parseCrawl(crawl, isRecord(accounts) ? accounts : {}),
     ...(repos === undefined ? {} : { repos: stringList("repos", repos) }),
@@ -322,10 +351,15 @@ export async function loadProduct(dir: string, env: Env = process.env): Promise<
 /** `.omniqa/test-accounts.yaml`: the accounts OmniQA signs in with, each field the name of a variable of .env. Committed; the values stay in .env. */
 export const ACCOUNTS_FILE = join(".omniqa", "test-accounts.yaml");
 
-const ACCOUNTS_HEAD = `# The accounts OmniQA signs in with. Each field names a variable of .env: no value is written here.
-# An account holds what its sign-in takes: an email, a username or a phone, with a password or a one-time code (code).
+const ACCOUNTS_HEAD = `# The accounts OmniQA signs in with: what each sign-in takes, an email, a username or a phone, with a password or a one-time code (code).
+# A password or a code names a variable of .env and is never written here; who signs in may be written as it is.
+# environments: [prod] names the environments an account exists on; an account without it is on every one.
 # On an environment that allows mutations, a test may change or delete what these accounts own.
 `;
+/** The fields that say who signs in, as the login step reads them: the one kind of value the file may hold as it is. */
+const WHO = ["email", "username", "login", "user", "phone"];
+/** A name as the keys step reads one off the text (capitals, digits and _): any other would be a variable no step asks for. */
+const VARIABLE = /^\$[A-Z_][A-Z0-9_]*$/;
 const ACCOUNTS_SHAPE = "each account is a name with its fields (whatever its sign-in takes), each field the name of a variable of .env: demo: { email: $OMNIQA_DEMO_EMAIL, password: $OMNIQA_DEMO_PASSWORD }";
 
 /** The file's accounts as its document; undefined for a file that names none. A file that is not the shape throws one line that names the entry, never a value. */
@@ -337,8 +371,13 @@ function accountsDocument(text: string): ReturnType<typeof parseDocument> | unde
   for (const [name, fields] of Object.entries(doc.toJS() as Record<string, unknown>)) {
     if (!isRecord(fields)) throw new Error(`test-accounts.yaml: ${name}: ${ACCOUNTS_SHAPE}`);
     for (const [field, value] of Object.entries(fields)) {
-      // A name as the keys step reads one off the text (capitals, digits and _): any other would be a variable no step asks for.
-      if (typeof value !== "string" || !/^\$[A-Z_][A-Z0-9_]*$/.test(value)) throw new Error(`test-accounts.yaml: ${name}.${field} must be $NAME, the name of a variable of .env in capitals: no value is written in this file`);
+      if (field === "environments") {
+        if (!Array.isArray(value) || !value.every((v) => typeof v === "string" && v !== "")) throw new Error(`test-accounts.yaml: ${name}.environments must be a list of environment names: environments: [prod]`);
+      } else if (WHO.includes(field) && !(typeof value === "string" && value.startsWith("$"))) {
+        if (typeof value !== "string" || value.trim() === "") throw new Error(`test-accounts.yaml: ${name}.${field} must be $NAME, the name of a variable of .env in capitals, or the value in quotes`);
+      } else if (typeof value !== "string" || !VARIABLE.test(value)) {
+        throw new Error(`test-accounts.yaml: ${name}.${field} must be $NAME, the name of a variable of .env in capitals: only who signs in (${WHO.join(", ")}) is written as it is`);
+      }
     }
   }
   return doc.contents.items.length === 0 ? undefined : doc;
@@ -389,20 +428,25 @@ export function readProduct(dir: string): string {
   return mergeAccounts(text, accounts);
 }
 
-/** The accounts of the file, each field as the name of its variable; none without the file. */
+/** The accounts of the file, each field that names a variable as that name; none without the file. A value written as it is is no variable. */
 export async function readAccounts(dir: string): Promise<Record<string, Record<string, string>>> {
   const text = await readFile(join(dir, ACCOUNTS_FILE), "utf8").catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return "";
     throw err;
   });
-  const accounts = (accountsDocument(text)?.toJS() ?? {}) as Record<string, Record<string, string>>;
-  return Object.fromEntries(Object.entries(accounts).map(([name, fields]) => [name, Object.fromEntries(Object.entries(fields).map(([field, value]) => [field, value.slice(1)]))]));
+  const accounts = (accountsDocument(text)?.toJS() ?? {}) as Record<string, Record<string, unknown>>;
+  return Object.fromEntries(Object.entries(accounts).map(([name, fields]) => [name, Object.fromEntries(Object.entries(fields).flatMap(([field, value]) => (typeof value === "string" && VARIABLE.test(value) ? [[field, value.slice(1)]] : [])))]));
 }
 
-/** An account for the file: its fields as names of variables, and what its line's comment says (its role, where its values are written). */
+/**
+ * An account for the file: its fields as names of variables, who signs in as it is where that is known (`values`), the
+ * environments it exists on, and what its line's comment says (its role, where its values are written).
+ */
 export interface AccountEntry {
   name: string;
   fields: Record<string, string>;
+  values?: Record<string, string>;
+  environments?: string[];
   note?: string;
 }
 
@@ -423,7 +467,12 @@ export async function addAccounts(dir: string, accounts: AccountEntry[]): Promis
   const added = accounts.filter((a) => !known.has(a.name) && known.add(a.name));
   if (added.length === 0) return [];
   await mkdir(dirname(file), { recursive: true });
-  const lines = added.map((a) => `${yamlKey(a.name)}: { ${Object.entries(a.fields).map(([field, name]) => `${yamlKey(field)}: $${name}`).join(", ")} }${a.note === undefined ? "" : `   # ${a.note.replace(/\s*\n\s*/g, " ")}`}\n`);
+  const entry = (a: AccountEntry): string[] => [
+    ...Object.entries(a.values ?? {}).map(([field, value]) => `${yamlKey(field)}: ${JSON.stringify(value)}`),
+    ...Object.entries(a.fields).map(([field, name]) => `${yamlKey(field)}: $${name}`),
+    ...(a.environments === undefined || a.environments.length === 0 ? [] : [`environments: [${a.environments.map(yamlKey).join(", ")}]`]),
+  ];
+  const lines = added.map((a) => `${yamlKey(a.name)}: { ${entry(a).join(", ")} }${a.note === undefined ? "" : `   # ${a.note.replace(/\s*\n\s*/g, " ")}`}\n`);
   await writeFile(file, `${before === undefined ? ACCOUNTS_HEAD : before.endsWith("\n") || before === "" ? before : `${before}\n`}${lines.join("")}`);
   return added.map((a) => a.name);
 }

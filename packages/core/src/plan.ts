@@ -79,6 +79,8 @@ export const MAX_LEFT_OUT = 8;
 export interface PlanContext {
   scope: { api: boolean };
   environments: Record<string, { tier: Tier; mutations: boolean }>;
+  /** The environments an account exists on, for the accounts that name them: a case signs in as one on a tier that has it. */
+  accounts?: Record<string, string[]>;
 }
 
 export interface PlanSummary {
@@ -459,11 +461,17 @@ export function checkPlan(plan: Plan, ctx: PlanContext): string[] {
       for (const t of c.tiers) if (!tiersPresent.has(t)) problems.push(`case ${c.id}: no environment has tier ${t}`);
       if (c.type === "api" && !ctx.scope.api) problems.push(`case ${c.id} is an api case but scope.api is off in omniqa.config.ts`);
       if (c.mutating && c.tiers.includes("prod") && !productionWritable) problems.push(`case ${c.id} mutates on the production tier, whose environments are read-only (mutations: false); mark it read-only or drop prod from its tiers`);
+      const account = caseAccount(c.preconditions);
+      const on = account === undefined ? undefined : ctx.accounts?.[account];
+      for (const t of c.tiers) if (on !== undefined && !Object.entries(ctx.environments).some(([name, e]) => e.tier === t && on.includes(name))) problems.push(`case ${c.id} signs in as ${account}, which is on ${on.join(", ")} only: no environment of the ${t} tier has it; plan it on a tier that has it, or with another account`);
       if (c.knowledge.length === 0 && c.routes.length === 0) problems.push(`case ${c.id} names no knowledge section or route`);
     }
   }
   return problems;
 }
+
+/** The account a case's preconditions sign in as (`account free (member)`). */
+export const caseAccount = (preconditions: string): string | undefined => /account (\w+)/.exec(preconditions)?.[1];
 
 const zero = <K extends string>(keys: K[]): Record<K, number> => Object.fromEntries(keys.map((k) => [k, 0])) as Record<K, number>;
 

@@ -3,7 +3,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { actionMutates, BudgetExceeded, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, BudgetExceeded, caseAccount, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -1065,7 +1065,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   }
 
   /** The account the case's preconditions name (`account free (member)`), else the first one. */
-  const accountOf = (c: PlanCase): string | undefined => /account (\w+)/.exec(c.preconditions)?.[1] ?? Object.keys(product.accounts)[0];
+  const accountOf = (c: PlanCase): string | undefined => caseAccount(c.preconditions) ?? Object.keys(product.accounts).find((n) => accountOn(product, n, o.envName));
 
   async function writeAuth(args: Record<string, unknown>): Promise<string> {
     const spec: LoginSpec = { method: String(args.method).toUpperCase(), path: String(args.path), body: args.body as LoginSpec["body"], fields: args.fields as Record<string, string>, sessionCookie: typeof args.sessionCookie === "string" ? args.sessionCookie : "" };
@@ -1158,6 +1158,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     onProduct(path);
     refuseSecrets("", path, body);
     if (actor !== "guest" && product.accounts[actor] === undefined) throw new Error(`refused: actor must be guest or an account of product.yaml (${Object.keys(product.accounts).join(", ") || "none"}), not ${JSON.stringify(actor)}`);
+    if (actor !== "guest" && !accountOn(product, actor, o.envName)) throw new Error(`refused: account ${actor} is ${onlyOn(product, actor)}, and the case runs on ${o.envName}`);
     const authText = await readFile(authPath, "utf8").catch(() => "");
     const signUpSpec = parseSignUp(authText);
     const viaSignUp = signUpSpec !== undefined && signUpSpec.method === method && signUpSpec.path === path;
@@ -1326,7 +1327,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       name: "read_product",
       description: "The environments with their tiers and read-only flags, and the accounts with their field names (never values).",
       schema: object({}),
-      run: async () => [productSummary(product), `Accounts: ${Object.entries(product.accounts).map(([n, f]) => `${n} (${Object.keys(f).join(", ")})`).join("; ") || "none"}`].join("\n"),
+      run: async () => [productSummary(product), `Accounts: ${Object.keys(product.accounts).map((n) => describeAccount(product, n)).join("; ") || "none"}`].join("\n"),
     },
     {
       name: "write_auth",

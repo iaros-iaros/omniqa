@@ -1,0 +1,144 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { ingestTests, parseProduct, SUITE_READ_HEADING, type Models, type ModelRequest } from "@omniqa/core";
+import { blankSecrets, parseSuiteRead, readSuite, suiteAccounts, suiteSecrets } from "../src/team-tests.ts";
+
+const CONFIG = `// The accounts the suite signs in with; don't share them.
+export const accounts = {
+  pro: { username: "pro-buyer", password: process.env.SHOP_PRO_PASSWORD || "pro-secret-1" },
+  staff: {
+    email: "staff@example.test",
+    password:
+      process.env.SHOP_STAFF_PASSWORD ??
+      'staff-secret-2',
+  },
+  admin: { login: 'admin', pwd: 'admin-secret-3', apiKey: \`key-secret-7\` },
+};
+export const baseUrl = process.env.SHOP_BASE_URL || "https://shop.example.test";
+export const headers = { Authorization: "Bearer bearer-secret-8" };
+export const fallback = process.env.SHOP_OTHER ?? "OTHER-SECRET-9";
+`;
+
+const SUITE: Record<string, string> = {
+  ".gitignore": ".env\n",
+  ".env": "SHOP_PRO_PASSWORD=pro-secret-1\nexport SHOP_API_TOKEN='env-secret-4'\nSHOP_BASE_URL=https://shop.example.test\n",
+  ".env.example": "SHOP_PRO_PASSWORD=example-secret-6\n",
+  "e2e/config.ts": CONFIG,
+  "e2e/data.yaml": "user: data-user\npassword: yaml-secret-5\n",
+  "e2e/prod/checkout.spec.ts": 'test("a buyer pays", async () => { await signIn(accounts.pro); });\n',
+  "e2e/dev/delete.spec.ts": 'test("a new member deletes the account", async () => { const user = await createUser(); await deleteAccount(user); });\n',
+};
+const SECRETS = ["pro-secret-1", "staff-secret-2", "admin-secret-3", "env-secret-4", "yaml-secret-5", "example-secret-6", "key-secret-7", "bearer-secret-8", "OTHER-SECRET-9"];
+
+const decide = (tool: string, args: Record<string, unknown>) => ({ tool, args: JSON.stringify(args), done: false, output: "" });
+
+/** A model that answers from a list, and keeps every prompt it was sent. */
+function scripted(answers: unknown[]): { models: Models; prompts: string[] } {
+  const prompts: string[] = [];
+  return { prompts, models: { complete: async <T>(_role: string, request: ModelRequest): Promise<T> => (prompts.push(`${request.system}\n${request.prompt}`), answers.shift() as T) } };
+}
+const transcript = { file: "", append: async () => undefined };
+
+async function suite(): Promise<string> {
+  const dir = join(await mkdtemp(join(tmpdir(), "omniqa-team-")), "shop-e2e");
+  for (const [file, text] of Object.entries(SUITE)) {
+    await mkdir(dirname(join(dir, file)), { recursive: true });
+    await writeFile(join(dir, file), text);
+  }
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-qm", "suite");
+  return dir;
+}
+
+test("blankSecrets: a password the suite writes, under its name, as the fallback of a variable or in a .env file, never shows; who signs in, a variable's name and an address do", () => {
+  const config = blankSecrets(CONFIG, "e2e/config.ts");
+  for (const secret of SECRETS) assert.ok(!config.includes(secret), `${secret} in ${config}`);
+  for (const kept of ['username: "pro-buyer"', 'email: "staff@example.test"', "login: 'admin'", "process.env.SHOP_PRO_PASSWORD", "process.env.SHOP_STAFF_PASSWORD", '"https://shop.example.test"', "don't share them"]) assert.ok(config.includes(kept), `${kept} not in ${config}`);
+  assert.match(config, /password: process\.env\.SHOP_PRO_PASSWORD \|\| "…" \}/);
+  assert.equal(blankSecrets(SUITE["e2e/data.yaml"] as string, "e2e/data.yaml"), "user: data-user\npassword: …\n");
+  assert.equal(blankSecrets(SUITE[".env.example"] as string, ".env.example"), "SHOP_PRO_PASSWORD=…\n");
+  assert.equal(blankSecrets("token env-secret-4 in a note", "notes.md", ["env-secret-4"]), "token … in a note", "a value of the suite's .env, wherever it is written");
+  assert.equal(blankSecrets('const a = process.env["SHOP_A"] || "a-secret";', "a.ts"), 'const a = process.env["SHOP_A"] || "…";', "the name a variable is read by stays");
+});
+
+test("readSuite reads the whole suite through its tools with every password blanked, writes how its tests use accounts above the titles, and reads it again only on a new commit", async () => {
+  const dir = await suite();
+  const cwd = await mkdtemp(join(tmpdir(), "omniqa-project-"));
+  const knowledgeDir = join(cwd, ".omniqa", "knowledge");
+  assert.deepEqual(await suiteSecrets(dir), ["pro-secret-1", "env-secret-4", "example-secret-6"], "the values of its .env files under a secret's name");
+  const tests = await ingestTests({ source: dir, knowledgeDir });
+  const product = { ...parseProduct(`name: Shop\nenvironments:\n  prod: { url: https://shop.example.test, tier: production }\n  dev: { url: https://dev.shop.example.test }\ntest_repos: [${dir}]\n`, {}) };
+  const { models, prompts } = scripted([
+    decide("list_files", {}),
+    decide("read_file", { path: "e2e/config.ts" }),
+    decide("search", { pattern: "secret|password" }),
+    decide("read_file", { path: ".env" }),
+    decide("read_file", { path: "e2e/data.yaml" }),
+    decide("report", {
+      accounts: [
+        { name: "Pro Buyer", file: "e2e/config.ts", signIn: [{ field: "username", value: "pro-buyer", variable: "" }, { field: "password", value: "pro-secret-1", variable: "SHOP_PRO_PASSWORD" }], environments: ["prod", "prod"], usedFor: "the prod tests sign in as it to pay", changedBy: "none deletes it" },
+        { name: "staff", file: "e2e/config.ts", signIn: [{ field: "email", value: "staff@example.test", variable: "" }, { field: "password", value: "", variable: "SHOP_STAFF_PASSWORD" }], environments: [], usedFor: "no test signs in as it", changedBy: "none changes it" },
+        { name: "admin", file: "e2e/config.ts", signIn: [{ field: "login", value: "root", variable: "" }, { field: "password", value: "", variable: "" }], environments: ["dev"], usedFor: "the dev tests\nsign in as it", changedBy: "none" },
+      ],
+      practices: ["a test that deletes an account makes it first (createUser) and deletes that one"],
+    }),
+  ]);
+  const recorded: string[] = [];
+  const r = await readSuite({ tests, product, models, transcript: { file: "", append: async (entry) => void recorded.push(JSON.stringify(entry)) } });
+  assert.equal(r.status, "read");
+  assert.ok(recorded.length > 0);
+  assert.doesNotMatch(recorded.join("\n"), /pro-secret-1|env-secret-4/, "a value of the suite's .env is in no line of the transcript, the model's answers included");
+  assert.equal(r.calls, 6);
+  const seen = prompts.join("\n");
+  for (const secret of SECRETS) assert.ok(!seen.includes(secret), `the model was shown ${secret}`);
+  assert.match(seen, /e2e\/prod\/checkout\.spec\.ts/, "list_files names the suite's files");
+  assert.match(seen, /\.env: not a file of the suite/, "a file git ignores is not read");
+  assert.match(seen, /username: "pro-buyer"/);
+  const text = await readFile(tests.file, "utf8");
+  assert.equal(text.slice(text.indexOf(SUITE_READ_HEADING), text.indexOf("\n\n## e2e/")), [
+    SUITE_READ_HEADING,
+    "",
+    `- read from commit ${tests.commit}`,
+    '- account pro_buyer, in e2e/config.ts: username "pro-buyer", password $SHOP_PRO_PASSWORD; on prod only; used for: the prod tests sign in as it to pay; changed by: none deletes it',
+    '- account staff, in e2e/config.ts: email "staff@example.test", password $SHOP_STAFF_PASSWORD; on every environment; used for: no test signs in as it; changed by: none changes it',
+    "- account admin, in e2e/config.ts: login $OMNIQA_ADMIN_LOGIN, password $OMNIQA_ADMIN_PASSWORD; on dev only; used for: the dev tests sign in as it; changed by: none",
+    "- practice: a test that deletes an account makes it first (createUser) and deletes that one",
+  ].join("\n"), "a value the file does not hold is no value: a variable takes its place, as one for a password the suite reads from none");
+  for (const secret of SECRETS) assert.ok(!text.includes(secret));
+  const read = parseSuiteRead(text);
+  assert.deepEqual(read, {
+    commit: tests.commit,
+    accounts: [
+      { name: "pro_buyer", file: "e2e/config.ts", values: { username: "pro-buyer" }, variables: { password: "SHOP_PRO_PASSWORD" }, environments: ["prod"], usedFor: "the prod tests sign in as it to pay", changedBy: "none deletes it" },
+      { name: "staff", file: "e2e/config.ts", values: { email: "staff@example.test" }, variables: { password: "SHOP_STAFF_PASSWORD" }, environments: [], usedFor: "no test signs in as it", changedBy: "none changes it" },
+      { name: "admin", file: "e2e/config.ts", values: {}, variables: { login: "OMNIQA_ADMIN_LOGIN", password: "OMNIQA_ADMIN_PASSWORD" }, environments: ["dev"], usedFor: "the dev tests sign in as it", changedBy: "none" },
+    ],
+    practices: ["a test that deletes an account makes it first (createUser) and deletes that one"],
+  });
+  assert.deepEqual((await suiteAccounts(cwd, product)).map((a) => [a.repo, a.name]), [["shop-e2e", "pro_buyer"], ["shop-e2e", "staff"], ["shop-e2e", "admin"]]);
+  // The same commit: what was read stands, and no model is asked; listed again, the titles keep it.
+  const again = scripted([]);
+  assert.deepEqual(await readSuite({ tests: await ingestTests({ source: dir, knowledgeDir }), product, models: again.models, transcript }), { status: "unchanged", calls: 0, read });
+  assert.equal(again.prompts.length, 0);
+});
+
+test("readSuite writes nothing when the model makes no report, and refuses a report of an account the suite does not have", async () => {
+  const dir = await suite();
+  const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-project-")), ".omniqa", "knowledge");
+  const tests = await ingestTests({ source: dir, knowledgeDir });
+  const product = parseProduct("name: Shop\nenvironments:\n  dev: { url: https://dev.shop.example.test }\n", {});
+  const before = await readFile(tests.file, "utf8");
+  const quiet = scripted([{ tool: "", args: "{}", done: true, output: "nothing found" }]);
+  assert.deepEqual(await readSuite({ tests, product, models: quiet.models, transcript }), { status: "no report", calls: 1 });
+  assert.equal(await readFile(tests.file, "utf8"), before);
+  // A file the suite does not have is refused, and the model is told so in the next step.
+  const wrong = scripted([decide("report", { accounts: [{ name: "x", file: "nowhere.ts", signIn: [], environments: [], usedFor: "", changedBy: "" }], practices: [] }), { tool: "", args: "{}", done: true, output: "" }]);
+  assert.equal((await readSuite({ tests, product, models: wrong.models, transcript })).status, "no report");
+  assert.match(wrong.prompts[1] ?? "", /account x: nowhere\.ts is not a file of the suite/);
+});
