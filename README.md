@@ -88,7 +88,7 @@ omniqa doctor                          # checks this machine; exit code 0 means 
 
 The first line puts the newest release in `~/.omniqa`, OmniQA with its Bun, and `~/.omniqa/bin` on your PATH: a line in
 your shell's startup file, which it names and prints, to run once in the terminal you are in. The browser goes to
-`~/.cache/omniqa/browsers`. Nothing else on the machine changes. Run the first line again to update. One version, another
+`~/.cache/omniqa/browsers`. Nothing else on the machine changes. `omniqa update` updates it. One version, another
 folder, uninstalling, and running from a clone of this repository are in the [install guide](docs/install.md#2-install).
 
 ## Quickstart: the sample shop
