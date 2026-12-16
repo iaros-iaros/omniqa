@@ -1613,7 +1613,9 @@ The clone of a private product repository takes that token (`PRODUCT_REPO_TOKEN`
 (`GIT_CONFIG_*`, an `http.<host url>/.extraheader`, git 2.31 or later), never on a command line or on disk; a global `extraheader`
 for the same host would send two Authorization headers. The host url is `gitHosts.<host>.url`, else the server of the `repos:` url
 the changelog follows (a GitLab or GitHub of the product's own, whatever its name, with its port), else gitlab.com or github.com.
-Public product repositories need no token.
+Public product repositories need no token. The clone and the pull ask nothing on the terminal (git's prompt off, ssh in batch mode
+unless an ssh command of your own is set up): a repository that asks for a sign-in stops them at once with `<url> asks for a
+sign-in: set PRODUCT_REPO_TOKEN to a token that can read it`.
 
 The pipeline, one line per pass on stdout and the same lines under `## Log` in the report, `.omniqa/runs/<ts>-sync.md`, whose
 head is the summary of pass 6:

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Models } from "../src/model.ts";
@@ -287,6 +289,33 @@ test("ingest hands gitEnv to the clone and the pull", async () => {
   const lines: string[] = [];
   await ingest({ source: bare, knowledgeDir, gitEnv: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url./nonexistent/.insteadOf", GIT_CONFIG_VALUE_0: "file://" }, log: (l) => lines.push(l) });
   assert.ok(lines.some((l) => l.startsWith("pull failed")), `the env reached the pull: ${lines.join(" | ")}`);
+});
+
+test("a repository that asks for a sign-in stops the clone at once, with no question on the terminal, and the pull too: both name the variable whose token signs in", async (t) => {
+  const server = createServer((_request, response) => response.writeHead(401, { "WWW-Authenticate": 'Basic realm="product"' }).end());
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const source = `http://127.0.0.1:${(server.address() as AddressInfo).port}/group/product.git`;
+  // No askpass program and none of this machine's credential helpers: what is left to git is the terminal, which it must not ask.
+  const gitEnv = { GIT_ASKPASS: "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-ingest-")), ".omniqa", "knowledge");
+  await assert.rejects(ingest({ source, knowledgeDir, gitEnv, tokenEnv: "PRODUCT_REPO_TOKEN" }), (err: Error) => {
+    assert.equal(err.message, `${source} asks for a sign-in: set PRODUCT_REPO_TOKEN to a token that can read it`);
+    assert.match(String((err.cause as Error | undefined)?.message), /terminal prompts disabled/, "git was told not to ask on the terminal");
+    return true;
+  });
+  await assert.rejects(ingest({ source, knowledgeDir, gitEnv }), /^Error: http:\/\/127\.0\.0\.1:\d+\/group\/product\.git asks for a sign-in, and omniqa has no token for it: clone it yourself and give its folder in repos:$/);
+  // A clone that is there pulls from the same server, and is mapped as it is.
+  const clone = join(dirname(knowledgeDir), "repos", "product");
+  await mkdir(clone, { recursive: true });
+  await writeFile(join(clone, "a.ts"), "export const a = 1;\n");
+  git(clone, "init", "-q");
+  git(clone, "add", "-A");
+  git(clone, "-c", "commit.gpgsign=false", "commit", "-qm", "one");
+  git(clone, "remote", "add", "origin", source);
+  const lines: string[] = [];
+  assert.equal((await ingest({ source, knowledgeDir, gitEnv, tokenEnv: "PRODUCT_REPO_TOKEN", log: (l) => lines.push(l) })).status, "written");
+  assert.ok(lines.includes(`pull failed, mapping the clone as is: ${source} asks for a sign-in: set PRODUCT_REPO_TOKEN to a token that can read it`), lines.join(" | "));
 });
 
 test("fetchRepos gives each repository's folder: a git url is cloned where it is not on disk, a clone that is there is left as it is, and what cannot be had is named", async () => {

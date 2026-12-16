@@ -226,7 +226,7 @@ export async function buildKnowledge(cwd: string, env: NodeJS.ProcessEnv, o: Bui
     const gitEnv = changelogGitEnv(config, env, product);
     for (const source of o.skipStatic ? [] : product.repos ?? []) {
       const before = budget.used;
-      const r = await ingest({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, deep: true, role: "analyst", models: budget.models, ...(gitEnv === undefined ? {} : { gitEnv }), log: (l) => progress(`ingest: ${l}`) });
+      const r = await ingest({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, deep: true, role: "analyst", models: budget.models, ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: config.changelog?.tokenEnv, log: (l) => progress(`ingest: ${l}`) });
       const parsed = r.static === undefined ? parseStaticSections(await readFile(r.file, "utf8")) : undefined;
       const s = r.static;
       const rowCounts: Record<string, number> = s === undefined ? { routes: parsed?.routes.length ?? 0, handlers: parsed?.handlers.length ?? 0, models: parsed?.models.length ?? 0 } : { routes: s.routes.length, handlers: s.handlers.length, models: s.models.length, auth: s.auth.length, flags: s.flags.length, integrations: s.integrations.length, env: s.env.length, pipeline: s.pipeline.length, tests: s.tests.length };

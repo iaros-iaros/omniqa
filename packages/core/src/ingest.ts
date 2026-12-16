@@ -4,6 +4,7 @@ import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/pr
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { unattendedEnv } from "./git.ts";
 import { dissectStatic, isAuthName, renderStaticSections, STATIC_FORMAT, type StaticCaps, type StaticFacts } from "./dissect/static.ts";
 import type { Models } from "./model.ts";
 import type { JsonSchema } from "./schema.ts";
@@ -379,6 +380,8 @@ export interface IngestOptions {
   reposDir?: string;
   /** Extra environment for the clone and the pull of a git url: the credentials of a private repository (core's gitAuthEnv). */
   gitEnv?: NodeJS.ProcessEnv;
+  /** The variable whose token reads the repository (`changelog.tokenEnv`): a clone or a pull it refuses for want of a sign-in names it. */
+  tokenEnv?: string;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -403,10 +406,29 @@ export function repoDirsOf(cwd: string, product: { repos?: string[] }): Record<s
   return dirs;
 }
 
+/** What git says when it wanted a sign-in and had none to give: no credentials, no askpass, and no terminal to ask. */
+const SIGN_IN = /could not read (Username|Password)|Authentication failed/;
+
+/**
+ * A git command that reads `source` over the network (the clone, the pull) from `dir`: nothing is asked on the terminal, where
+ * no one would see the question under omniqa's lines and wait, and a repository that asks for a sign-in is said with the
+ * variable whose token gives one (`tokenEnv`) instead of in git's words.
+ */
+async function reach(source: string, args: string[], dir: string, o: { gitEnv?: NodeJS.ProcessEnv; tokenEnv?: string }): Promise<void> {
+  try {
+    await run("git", args, await unattendedEnv(dir, { ...process.env, ...o.gitEnv }));
+  } catch (err) {
+    if (!SIGN_IN.test((err as Error).message)) throw err;
+    const url = source.replace(/:\/\/[^@/\s]+@/, "://");
+    throw new Error(`${url} asks for a sign-in${o.tokenEnv === undefined ? ", and omniqa has no token for it: clone it yourself and give its folder in repos:" : `: set ${o.tokenEnv} to a token that can read it`}`, { cause: err });
+  }
+}
+
 /** A git url's shallow clone in `dir`. Shallow: the map reads the tree, and a later pull still lists the diff from the commit the clone had. A local path goes through file:// because git ignores --depth on a plain local clone. */
-async function clone(source: string, dir: string, gitEnv?: NodeJS.ProcessEnv): Promise<void> {
+// ponytail: no time limit, since a big repository's first clone takes minutes; git's http.lowSpeedLimit and http.lowSpeedTime if a stalled connection ever holds one.
+async function clone(source: string, dir: string, o: { gitEnv?: NodeJS.ProcessEnv; tokenEnv?: string } = {}): Promise<void> {
   await mkdir(dirname(dir), { recursive: true });
-  await run("git", ["clone", "-q", "--depth", "1", existsSync(source) ? pathToFileURL(resolve(source)).href : source, dir], gitEnv);
+  await reach(source, ["clone", "-q", "--depth", "1", existsSync(source) ? pathToFileURL(resolve(source)).href : source, dir], dirname(dir), o);
 }
 
 /**
@@ -420,7 +442,7 @@ export async function fetchRepos(cwd: string, product: { repos?: string[] }, git
   for (const source of product.repos ?? []) {
     const name = repoName(source);
     const dir = repoDirsOf(cwd, { repos: [source] })[name] as string;
-    if (!existsSync(dir) && isGitUrl(source)) await clone(source, dir, gitEnv).catch(() => undefined);
+    if (!existsSync(dir) && isGitUrl(source)) await clone(source, dir, { gitEnv }).catch(() => undefined);
     if (existsSync(dir)) dirs[name] = dir;
     else missing.push(name);
   }
@@ -438,10 +460,10 @@ export async function ingest(o: IngestOptions): Promise<IngestResult> {
     dir = join(o.reposDir ?? join(dirname(o.knowledgeDir), "repos"), name);
     if (existsSync(dir)) {
       log(`pulling ${name}`);
-      await run("git", ["-C", dir, "pull", "-q", "--ff-only"], o.gitEnv).catch((err: Error) => log(`pull failed, mapping the clone as is: ${err.message.split("\n")[0]}`));
+      await reach(o.source, ["-C", dir, "pull", "-q", "--ff-only"], dir, o).catch((err: Error) => log(`pull failed, mapping the clone as is: ${err.message.split("\n")[0]}`));
     } else {
       log(`cloning ${o.source}`);
-      await clone(o.source, dir, o.gitEnv);
+      await clone(o.source, dir, o);
     }
   }
   const file = join(o.knowledgeDir, "repos", name, "map.md");

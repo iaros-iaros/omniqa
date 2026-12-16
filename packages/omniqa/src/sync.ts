@@ -309,7 +309,7 @@ export async function updateKnowledge(ctx: SyncContext, r: Resolved, impact: Imp
     ctx.out(`static: ${r.changeSet.repo} is not a repos: source of product.yaml; its map was not rewritten`);
   } else {
     const gitEnv = changelogGitEnv(ctx.config, ctx.env, ctx.product);
-    const result = await ingest({ source: isRemote(source) ? source : resolve(ctx.cwd, source), knowledgeDir, keepOverview: true, ...(gitEnv === undefined ? {} : { gitEnv }), log: (l) => ctx.log(`ingest: ${l}`) });
+    const result = await ingest({ source: isRemote(source) ? source : resolve(ctx.cwd, source), knowledgeDir, keepOverview: true, ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: ctx.config.changelog?.tokenEnv, log: (l) => ctx.log(`ingest: ${l}`) });
     const parsed = result.static === undefined ? parseStaticSections(await readFile(result.file, "utf8")) : undefined;
     ctx.out(staticLine(result.name, result.files, result.status, result.static, parsed, 0));
     if (result.commit !== undefined && !r.changeSet.after.startsWith(result.commit) && !result.commit.startsWith(r.changeSet.after)) ctx.out(`static: note: the repository on disk is at ${result.commit}, the change set ends at ${short(r.changeSet.after)}; the map describes what is on disk`);

@@ -61,6 +61,16 @@ export function changelogGitEnv(config: OmniqaConfig, env: NodeJS.ProcessEnv, pr
   return gitAuthEnv(c.host, url, token);
 }
 
+/**
+ * `env` with no question asked on the terminal: git's own (GIT_TERMINAL_PROMPT=0), and ssh's in batch mode where no ssh of the
+ * user's own is set up (`GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand` as `dir` reads it: a deploy key lives there), so a key
+ * that wants a passphrase or a host not known yet fails instead of waiting. A git that wants a sign-in then fails at once.
+ */
+export async function unattendedEnv(dir: string, env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+  const own = env.GIT_SSH_COMMAND !== undefined || env.GIT_SSH !== undefined || (await git(dir, ["config", "--get", "core.sshCommand"], env).catch(() => "")) !== "";
+  return { ...env, GIT_TERMINAL_PROMPT: "0", ...(own ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }) };
+}
+
 /** The branch under test as CI names it: GitHub Actions, then GitLab CI. */
 export function branchFromEnv(env: NodeJS.ProcessEnv): string | undefined {
   if (env.GITHUB_HEAD_REF) return env.GITHUB_HEAD_REF;
@@ -342,15 +352,12 @@ export function gitExit(repoDir: string, args: string[], env: NodeJS.ProcessEnv,
 
 /**
  * Where the marker lives and how it is asked for: the url the work tree pushes to (the url it fetches from may be another: a
- * mirror, one without the token), and an environment that never asks on the terminal. The checkout's own ssh is left as it
- * is set up (`GIT_SSH_COMMAND`, `core.sshCommand`, `GIT_SSH`: a deploy key lives there); only where none is does ssh run in
- * batch mode, so a key that wants a passphrase fails instead of waiting. Undefined without a remote.
+ * mirror, one without the token), and an environment that never asks on the terminal (`unattendedEnv`). Undefined without a remote.
  */
 async function markerRemote(repoDir: string, env: NodeJS.ProcessEnv): Promise<{ url: string; env: NodeJS.ProcessEnv } | undefined> {
   const url = await git(repoDir, ["remote", "get-url", "--push", "origin"], env).catch(() => undefined);
   if (url === undefined) return undefined;
-  const own = env.GIT_SSH_COMMAND !== undefined || env.GIT_SSH !== undefined || (await git(repoDir, ["config", "--get", "core.sshCommand"], env).catch(() => "")) !== "";
-  return { url, env: { ...env, GIT_TERMINAL_PROMPT: "0", ...(own ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }) } };
+  return { url, env: await unattendedEnv(repoDir, env) };
 }
 
 /** The remote's default branch: what its HEAD names. Undefined without a remote, and where the remote does not say. */
