@@ -1611,7 +1611,9 @@ not set; nothing sent`), nothing otherwise; `notify: { webhookEnv }` only rename
 
 The clone of a private product repository takes that token (`PRODUCT_REPO_TOKEN`, else the host's) through git's environment
 (`GIT_CONFIG_*`, an `http.<host url>/.extraheader`, git 2.31 or later), never on a command line or on disk; a global `extraheader`
-for the same host would send two Authorization headers. Public product repositories need no token.
+for the same host would send two Authorization headers. The host url is `gitHosts.<host>.url`, else the server of the `repos:` url
+the changelog follows (a GitLab or GitHub of the product's own, whatever its name, with its port), else gitlab.com or github.com.
+Public product repositories need no token.
 
 The pipeline, one line per pass on stdout and the same lines under `## Log` in the report, `.omniqa/runs/<ts>-sync.md`, whose
 head is the summary of pass 6:

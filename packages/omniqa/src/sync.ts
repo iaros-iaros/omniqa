@@ -308,7 +308,7 @@ export async function updateKnowledge(ctx: SyncContext, r: Resolved, impact: Imp
   if (source === undefined) {
     ctx.out(`static: ${r.changeSet.repo} is not a repos: source of product.yaml; its map was not rewritten`);
   } else {
-    const gitEnv = changelogGitEnv(ctx.config, ctx.env);
+    const gitEnv = changelogGitEnv(ctx.config, ctx.env, ctx.product);
     const result = await ingest({ source: isRemote(source) ? source : resolve(ctx.cwd, source), knowledgeDir, keepOverview: true, ...(gitEnv === undefined ? {} : { gitEnv }), log: (l) => ctx.log(`ingest: ${l}`) });
     const parsed = result.static === undefined ? parseStaticSections(await readFile(result.file, "utf8")) : undefined;
     ctx.out(staticLine(result.name, result.files, result.status, result.static, parsed, 0));

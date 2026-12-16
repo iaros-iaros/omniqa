@@ -223,7 +223,7 @@ export async function buildKnowledge(cwd: string, env: NodeJS.ProcessEnv, o: Bui
   try {
     // 1. the repository maps with their dissection and the analyst summary, then the stamp every later file carries
     if (o.skipStatic) o.out("static: skipped");
-    const gitEnv = changelogGitEnv(config, env);
+    const gitEnv = changelogGitEnv(config, env, product);
     for (const source of o.skipStatic ? [] : product.repos ?? []) {
       const before = budget.used;
       const r = await ingest({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, deep: true, role: "analyst", models: budget.models, ...(gitEnv === undefined ? {} : { gitEnv }), log: (l) => progress(`ingest: ${l}`) });

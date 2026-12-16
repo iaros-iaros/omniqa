@@ -37,12 +37,25 @@ export function gitAuthEnv(host: "github" | "gitlab", base: string, token: strin
   return { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${base.replace(/\/+$/, "")}/.extraheader`, GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`${user}:${token}`).toString("base64")}` };
 }
 
-/** The git environment that reads the product repository on the changelog host: the product token (`changelog.tokenEnv`, PRODUCT_REPO_TOKEN by default) when it is set, else the host's (`gitHosts.<host>.tokenEnv`, else `<HOST>_TOKEN`); undefined without a changelog or when neither is set. */
-export function changelogGitEnv(config: OmniqaConfig, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv | undefined {
+/** The server a git url is on, as the https url a token is scoped to: an http(s) url's own origin (its port kept), else an ssh url's host. */
+function serverOf(url: string): string | undefined {
+  if (/^https?:\/\//i.test(url)) return URL.parse(url)?.origin;
+  const host = parseRemote(url)?.host;
+  return host === undefined ? undefined : `https://${host}`;
+}
+
+/**
+ * The git environment that reads the product repository on the changelog host: the product token (`changelog.tokenEnv`,
+ * PRODUCT_REPO_TOKEN by default) when it is set, else the host's (`gitHosts.<host>.tokenEnv`, else `<HOST>_TOKEN`); undefined
+ * without a changelog or when neither is set. The token goes to `gitHosts.<host>.url`, else to the server of the repos: url the
+ * changelog follows (a GitLab or GitHub of the product's own, whatever its name), else to gitlab.com or github.com.
+ */
+export function changelogGitEnv(config: OmniqaConfig, env: NodeJS.ProcessEnv, product: { repos?: string[] }): NodeJS.ProcessEnv | undefined {
   const c = config.changelog;
   if (c === undefined) return undefined;
   const h = (config.gitHosts[c.host] ?? {}) as Record<string, unknown>;
-  const url = typeof h.url === "string" ? h.url : c.host === "github" ? "https://github.com" : "https://gitlab.com";
+  const followed = (product.repos ?? []).find((source) => parseRemote(source)?.path.toLowerCase() === c.repo.toLowerCase());
+  const url = typeof h.url === "string" ? h.url : ((followed === undefined ? undefined : serverOf(followed)) ?? (c.host === "github" ? "https://github.com" : "https://gitlab.com"));
   const token = env[c.tokenEnv] || env[typeof h.tokenEnv === "string" ? h.tokenEnv : `${c.host.toUpperCase()}_TOKEN`];
   if (!token) return undefined;
   return gitAuthEnv(c.host, url, token);

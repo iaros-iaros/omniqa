@@ -116,7 +116,7 @@ export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line
   } finally {
     await browser?.close();
   }
-  const gitEnv = changelogGitEnv(await loadConfig(cwd), env);
+  const gitEnv = changelogGitEnv(await loadConfig(cwd), env, product);
   for (const source of product.repos ?? []) {
     const r = await ingest({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, ...(gitEnv === undefined ? {} : { gitEnv }), log: (l) => log(`ingest: ${l}`) });
     log(`ingested ${r.name}: ${relative(cwd, r.file)} (${r.status}, ${r.files} files)`);
