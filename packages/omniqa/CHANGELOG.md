@@ -1,5 +1,20 @@
 # omniqa
 
+## 0.36.0
+
+### Minor Changes
+
+- 9674254: Tests read their letters. `mailbox:` in `.omniqa/product.yaml` names a Mailpit server: each test gets an address of its own, `signUp` signs up at it, and the `mail` fixture waits for a letter, checks what it says, opens its link or types its code. The writer walks these steps in its session, and the planner plans the flows a letter proves (confirming an address, a code sign-in, a reset link) instead of leaving them out. Where your team's tests read Mailpit, the plan stage offers the same mailbox and writes its variables' names into `product.yaml` and `.env.example`.
+
+### Patch Changes
+
+- @omniqa/browser@0.36.0
+  - @omniqa/core@0.36.0
+  - @omniqa/device@0.36.0
+  - @omniqa/github@0.36.0
+  - @omniqa/gitlab@0.36.0
+  - @omniqa/web@0.36.0
+
 ## 0.35.2
 
 ### Patch Changes
