@@ -224,6 +224,7 @@ test("secretValues redacts the product token and the webhook url too, under the 
   const renamed = normalizeConfig({ ...minimal, changelog: { host: "github", repo: "o/r", tokenEnv: "PRODUCT_GITHUB_TOKEN" }, notify: { webhookEnv: "TEAM_WEBHOOK" } });
   const values = secretValues(renamed, { ANTHROPIC_API_KEY: "key-1234", PRODUCT_GITHUB_TOKEN: "ghp_secret", TEAM_WEBHOOK: "https://hooks.example/T/B/x" });
   assert.deepEqual(values.toSorted(), ["ghp_secret", "https://hooks.example/T/B/x", "key-1234"]);
+  assert.deepEqual(secretValues(normalizeConfig(minimal), { TEST_REPO_TOKEN: "glpat-tests" }), ["glpat-tests"], "the token of the team's tests, with or without a changelog");
 });
 
 test("a web project's viewport overrides its descriptor's: whole positive numbers, never on a device or android project", () => {

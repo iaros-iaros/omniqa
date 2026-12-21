@@ -84,8 +84,8 @@ interface Origin {
 }
 
 /** gitlab.com's Free plan has no project access tokens: where a token with the same scopes is made there. */
-const GITLAB_FREE = "on gitlab.com's Free plan: avatar → Edit profile → Access → Personal access tokens → Generate token → Legacy token, same scopes";
-const FINE_GRAINED = "github.com → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token";
+export const GITLAB_FREE = "on gitlab.com's Free plan: avatar → Edit profile → Access → Personal access tokens → Generate token → Legacy token, same scopes";
+export const FINE_GRAINED = "github.com → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token";
 
 const CI: Record<DeploySetup["ci"], Host> = {
   github: {

@@ -3,7 +3,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, productSecrets } from "@omniqa/core";
+import { ACCOUNTS_FILE, addAccounts, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, reachRepos, testsGitEnv, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, launchBrowser, signsIn, type BrowserLike } from "@omniqa/web";
 import { accountEntries, accountsOwed, addedLine, findAccounts, productVars, type FoundAccount } from "../accounts.ts";
 import { readSuite, suiteAccounts } from "../team-tests.ts";
@@ -74,6 +74,10 @@ const pageCount = async (outDir: string): Promise<number> => (await readdir(outD
 export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line: string) => void, readTests?: (tests: TestsResult) => Promise<string>): Promise<Groundwork> {
   const product = await loadProduct(cwd, env);
   const knowledgeDir = join(cwd, KNOWLEDGE_DIR);
+  const config = await loadConfig(cwd);
+  const gitEnv = changelogGitEnv(config, env, product);
+  // A repository to clone that its server refuses stops the stage now, not after the crawls.
+  await reachRepos(cwd, product, env, { ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: config.changelog?.tokenEnv });
   const result: Groundwork = { pages: 0, crawled: [], kept: [], guestless: [], repos: [], tests: [], docs: [], files: 0, chunks: 0 };
   const all = Object.entries(product.environments);
   // The dev tier first: its first environment owns crawl/ where there is one.
@@ -122,15 +126,14 @@ export async function groundwork(cwd: string, env: NodeJS.ProcessEnv, log: (line
   } finally {
     await browser?.close();
   }
-  const config = await loadConfig(cwd);
-  const gitEnv = changelogGitEnv(config, env, product);
   for (const source of product.repos ?? []) {
     const r = await ingest({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: config.changelog?.tokenEnv, log: (l) => log(`ingest: ${l}`) });
     log(`ingested ${r.name}: ${relative(cwd, r.file)} (${r.status}, ${r.files} files)`);
     result.repos.push({ name: r.name, files: r.files, status: r.status });
   }
   for (const source of product.test_repos ?? []) {
-    const t = await ingestTests({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, ...(gitEnv === undefined ? {} : { gitEnv }), tokenEnv: config.changelog?.tokenEnv, log: (l) => log(`tests: ${l}`) });
+    const testsEnv = testsGitEnv(source, env, gitEnv);
+    const t = await ingestTests({ source: isRemote(source) ? source : resolve(cwd, source), knowledgeDir, ...(testsEnv === undefined ? {} : { gitEnv: testsEnv }), log: (l) => log(`tests: ${l}`) });
     log(`read the tests of ${t.name}: ${relative(cwd, t.file)} (${t.tests} tests in ${t.files} files)`);
     const read = await readTests?.(t);
     result.tests.push({ name: t.name, files: t.files, tests: t.tests, ...(read === undefined ? {} : { read }) });

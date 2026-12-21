@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
@@ -15,7 +17,7 @@ import { gitIn, linkOmniqa, runCli, runCliWith, shopSite } from "./helpers.ts";
 const flat = (text: string): string => text.replace(/\s+/g, " ");
 const TIER_Q = "Tier dev first runs, heals and generated tests land here prod the same powers behind its deny list; heals and new tests reach git through pull requests only";
 const DOCS_Q = "Documentation Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext).";
-const TESTS_Q = "Tests you already have (separate repo) A path or a git url on each line, Enter when done: a repository of the tests your team wrote, apart from the product's. Their titles are read, nothing is run, and the plan takes each flow they check that OmniQA can test.";
+const TESTS_Q = "Tests you already have (separate repo) A path or a git url on each line, Enter when done: a repository of the tests your team wrote, apart from the product's. An ssh url (git@host:group/tests.git) is read with this machine's ssh key, an https url with TEST_REPO_TOKEN from .env, else with the product's token. Their titles are read, nothing is run, and the plan takes each flow they check that OmniQA can test.";
 const DEPLOY_Q = "Where is the product deployed from? 1 GitHub Actions 2 GitLab CI 3 elsewhere: a script, a server, by hand";
 const KINDS_Q = "Testing kinds e2e is always included; several as 2 3. 1 e2e agentic end-to-end tests 2 API deterministic request tests from the endpoint map 3 visual screenshot tests: each page against its baseline, on the machine that runs them";
 const KINDS_HINT = "! please answer 1, 2 or 3, several as 2 3, or with the names e2e, api and visual";
@@ -1194,6 +1196,51 @@ test("the interview asks for the tests a team already has after the product's re
   const { testRepos: _, ...before } = answers;
   assert.deepEqual(storedAnswers(JSON.parse(JSON.stringify(before)))?.testRepos, undefined, "answers of before the question still load");
   assert.equal(storedAnswers({ ...before, testRepos: "e2e" }), undefined, "a list it is not, it is not taken");
+});
+
+test("an https url of the team's tests that asks for a sign-in is offered as its ssh url where this machine's key reads that, and is kept with TEST_REPO_TOKEN in the To do where it does not or where the https url is wanted", async (t) => {
+  const seen: (string | undefined)[] = [];
+  const server = createServer((request, response) => {
+    seen.push(request.headers.authorization);
+    response.writeHead(401, { "WWW-Authenticate": 'Basic realm="tests"' }).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const https = `http://127.0.0.1:${(server.address() as AddressInfo).port}/group/shop-e2e.git`;
+  const ssh = "git@127.0.0.1:group/shop-e2e.git";
+  // Stand-ins for ssh: one runs the command git asks of the server here, where group/shop-e2e.git is a repository; one is refused.
+  const root = await mkdtemp(join(tmpdir(), "omniqa-ssh-"));
+  execFileSync("git", ["init", "-q", "--bare", join(root, "group", "shop-e2e.git")]);
+  const reads = join(root, "ssh-reads.sh");
+  await writeFile(reads, `#!/bin/sh\nfor last; do :; done\ncd ${JSON.stringify(root)} && PATH="$(git --exec-path):$PATH" exec sh -c "$last"\n`, { mode: 0o755 });
+  const refused = join(root, "ssh-refused.sh");
+  await writeFile(refused, "#!/bin/sh\necho 'Permission denied (publickey).' >&2\nexit 255\n", { mode: 0o755 });
+  // No askpass program and none of this machine's credential helpers.
+  const quiet = { GIT_ASKPASS: "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const ask = async (tests: string[], env: NodeJS.ProcessEnv): Promise<{ testRepos: string[] | undefined; printed: string; toDos: string[] }> => {
+    const typed = [...Array.from({ length: 10 }, () => ""), "https://github.com/acme/shop", "", "", ...tests, "", ""];
+    let printed = "";
+    const toDos: string[] = [];
+    const write = t.mock.method(process.stdout, "write", (chunk: string) => ((printed += chunk), true));
+    const answers = await interview({ question: async (prompt) => ((printed += prompt), typed.shift()), close: () => undefined }, defaultsFrom(tmpdir(), { url: "https://staging.test", "prod-url": "https://shop.test" }), { env: () => env, toDos }).finally(() => write.mock.restore());
+    return { testRepos: answers.testRepos, printed: flat(printed), toDos };
+  };
+  const token = "add TEST_REPO_TOKEN=<token> to .env: a token that reads";
+  const offered = await ask([https, ""], { ...quiet, GIT_SSH_COMMAND: reads });
+  assert.deepEqual(offered.testRepos, [ssh], "Enter takes the ssh url in its place");
+  assert.ok(offered.printed.includes(`Reading shop-e2e ${https} asks for a sign-in. ${ssh} reads with this machine's ssh key.`), offered.printed);
+  assert.ok(offered.printed.includes("1 take the ssh url 2 keep the https url: TEST_REPO_TOKEN in .env, a token that reads it, goes in the To do › [1]"), offered.printed);
+  assert.deepEqual(offered.toDos, []);
+  const kept = await ask([https, "2"], { ...quiet, GIT_SSH_COMMAND: reads, TEST_REPO_TOKEN: "tests-token" });
+  assert.deepEqual(kept.testRepos, [https], "2 keeps the https url");
+  assert.ok(seen.includes(`basic ${Buffer.from("oauth2:tests-token").toString("base64")}`), "the https url was tried with the tests' token");
+  assert.equal(kept.toDos.length, 1);
+  assert.ok(kept.toDos[0]?.startsWith(`${token} ${https} (the tests' project → Settings → Access tokens → Add new token; role Reporter, scope read_repository)`), kept.toDos[0]);
+  const alone = await ask([https], { ...quiet, GIT_SSH_COMMAND: refused });
+  assert.deepEqual(alone.testRepos, [https], "no ssh key reads it either: the https url is kept, with no question");
+  assert.doesNotMatch(alone.printed, /Reading shop-e2e/);
+  assert.ok(alone.printed.includes(`this machine's ssh key does not read ${ssh} either`), alone.printed);
+  assert.equal(alone.toDos.length, 1);
 });
 
 test("a documentation url OmniQA cannot read is said at once and not taken: a page behind a sign-in, one that answers an error", async (t) => {
