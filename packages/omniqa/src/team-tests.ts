@@ -118,7 +118,7 @@ export interface SuiteAccount {
   changedBy: string;
 }
 
-/** The mailbox a suite reads letters from: each part a variable (`$MAILPIT_URL`) or, for the url and the domain, a value its file writes. */
+/** The mailbox a suite reads letters from: each part a variable (`$MAILPIT_URL`) or, for the url, the id and the domain, a value its file writes. */
 export interface SuiteMailbox {
   /** The service, as the suite names it: Mailpit, Mailosaur. */
   service: string;
@@ -126,14 +126,17 @@ export interface SuiteMailbox {
   file: string;
   url?: string;
   user?: string;
+  /** The password, the API key or the token the service is read with. */
   password?: string;
+  /** The service's own id of the box: Mailosaur's server, Mailtrap's inbox. */
+  id?: string;
   /** The domain of the addresses the tests are sent letters at. */
   domain?: string;
   /** What every address's own part starts with, where the mail host takes no other. */
   start?: string;
 }
 
-const MAILBOX_PARTS = ["url", "user", "password", "domain", "start"] as const;
+const MAILBOX_PARTS = ["url", "user", "password", "id", "domain", "start"] as const;
 
 export interface SuiteRead {
   commit?: string;
@@ -333,11 +336,12 @@ export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" |
         },
         practices: { type: "array", items: { type: "string" }, description: "How the suite tests a flow that deletes an account or changes how one signs in (an account a test makes first, or a listed one), a sentence each naming its files" },
         mailbox: object({
-          service: str("The mail service the tests read letters from (Mailpit, Mailosaur), as the suite names it; empty where no test reads mail"),
+          service: str("The mail service the tests read letters from (Mailpit, MailHog, Mailosaur, Mailtrap or another), as the suite names it; empty where no test reads mail"),
           file: str("The file of the suite that reads the letters, as list_files names it"),
           url: str("The environment variable the suite reads the service's address from (MAILPIT_BASE_URL), or the address the file writes"),
           user: str("The environment variable of the service's user; empty where none"),
-          password: str("The environment variable of the service's password or key; empty where none"),
+          password: str("The environment variable of the service's password, API key or API token; empty where none"),
+          id: str("The environment variable of the service's id of the box (MAILOSAUR_SERVER_ID, MAILTRAP_INBOX_ID), or the id the file writes; empty where the service has none"),
           domain: str("The environment variable the domain of the tests' addresses is read from (MAIL_DOMAIN), or the domain the file writes"),
           start: str("What every address's own part must start with, where the suite says the mail host takes no other (shop for shop_…@…); empty where any will do"),
         }),
@@ -424,6 +428,7 @@ async function checkMailbox(m: Report["mailbox"], files: string[], textOf: (path
     url: asVariable(m.url) ?? written(m.url, /^https?:\/\/[^\s"'`]+$/),
     user: asVariable(m.user),
     password: asVariable(m.password),
+    id: asVariable(m.id) ?? written(m.id, /^[A-Za-z0-9_-]{1,64}$/),
     domain: asVariable(m.domain) ?? written(m.domain, /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i),
     start: /^[A-Za-z0-9_.-]{1,40}$/.test(m.start) ? m.start : undefined,
   };

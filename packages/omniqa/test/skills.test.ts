@@ -38,7 +38,7 @@ test("the writer, the reviewer and the fixer know the mail steps: a letter is re
   assert.match(review, /\n- Mail: [^\n]*the test's own address[^\n]*`mail\.expect`/);
   assert.match(review, /a message in another system, an email where the product summary names no mailbox/);
   assert.match(await loadSkill("fix-test"), /or a mail step \(mailFill, mailOpen, mailExpect, mailCode, which keep their `subject`\)[^\n]*at least one assert, expectUrl, expectTitle or mailExpect remains/);
-  assert.match(await loadSkill("read-tests"), /\n- The mailbox the tests read letters from, [^\n]*the environment variables the suite reads its address, its user and its password from[^\n]*what every address's own part must start with[^\n]*Names only/, "the read of the team's tests finds the mailbox the offer comes from");
+  assert.match(await loadSkill("read-tests"), /\n- The mailbox the tests read letters from, [^\n]*\(Mailpit, MailHog, Mailosaur, Mailtrap or another\)[^\n]*the environment variables the suite reads its address, its user and its password, API key or token from, the variable of the service's id of the box[^\n]*what every address's own part must start with[^\n]*Names only/, "the read of the team's tests finds the mailbox the offer comes from");
 });
 
 test("the planner plans the flows a letter proves where the product has a mailbox, on an account signed up in the test, and leaves them out without one; the plan reviewer asks for them", async () => {
