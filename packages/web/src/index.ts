@@ -7,7 +7,7 @@ export { createWebEngine } from "./engine.ts";
 export type { WebEngineOptions } from "./engine.ts";
 export { drawFilm } from "./film.ts";
 export type { DrawnFilm, DrawOptions, FilmFrame } from "./film.ts";
-export { createFrontier, pageKey, slug, logIn, signsIn, loginError, expectLogin, renderPage, diffCrawl, crawlSite } from "./crawl.ts";
+export { createFrontier, pageKey, slug, logIn, signsIn, loginError, expectLogin, renderPage, diffCrawl, crawlSite, fillWho, fillCode } from "./crawl.ts";
 export type { FrontierOptions, Frontier, PageFacts, CrawlOptions, CrawlResult, LoginResult, LoginOptions } from "./crawl.ts";
 export { createBrowserSession } from "./session.ts";
 export type { SessionOptions, SessionPage, BrowserSession } from "./session.ts";

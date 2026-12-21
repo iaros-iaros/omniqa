@@ -267,7 +267,7 @@ export function productSecrets(product: Pick<Product, "accounts" | "environments
   return [...new Set([...Object.values(product.accounts).flatMap((fields) => Object.values(fields)), ...Object.values(product.environments).flatMap((e) => (e.httpAuth === undefined ? [] : [e.httpAuth.username, e.httpAuth.password])), ...mailbox])];
 }
 
-const MAILBOX_SHAPE = 'mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "qa_{random}@$MAIL_DOMAIN" }';
+export const MAILBOX_SHAPE = 'mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "qa_{random}@$MAIL_DOMAIN" }';
 
 /**
  * `mailbox:` as written, its variables set: the shape is checked on what is written, so the plan stage, which reads a variable

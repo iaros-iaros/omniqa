@@ -3,12 +3,13 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { requestApi, type ApiCall, type APIRequestContext, type APIResponse, type ContextOptions } from "@omniqa/browser";
-import { accountOn, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
+import { accountOn, MAILBOX_SHAPE, type Mailbox, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type DeviceEngine } from "@omniqa/device";
-import { contextOptionsFor, createWebEngine, expectLogin, hostPatterns, linkedPatterns, pageApi, seedContext, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
+import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hostPatterns, linkedPatterns, pageApi, seedContext, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
 import { authFile, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
 import { browserFor, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
 import { createFilm, type Film } from "./film.ts";
+import { codeOf, codesOf, hasLink, landing, linkOf, MAIL_WAIT, newAddress, shownText, waitForLetter, type Letter } from "./mail.ts";
 import { MESSAGE, type AttemptRecord, type Message, type RunOptions } from "./runner.ts";
 
 export interface AgentFixtures {
@@ -23,8 +24,27 @@ export interface AgentFixtures {
   logIn: (account: string, o?: LoginOptions) => Promise<string>;
   /** Sign a throwaway account up through the sign-up spec of tests/<tier>/api/_auth.ts (written by omniqa write's write_signup) on the page's context, reload the page and return the credentials; refused where mutations are off, on either tier. `overrides` replace generated fields. After the test, passed or failed, the account is deleted through the spec's teardown (a refused deletion is a warning in the report). */
   signUp: (overrides?: Record<string, string>) => Promise<{ email: string; password: string }>;
+  /** The letters of the test's address in product.yaml's mailbox (web projects): its address, a letter's link opened on the product, what a letter says, the address and a letter's code typed into the page. */
+  mail: Mail;
   /** The request client on the environment's url (Bun's fetch with a cookie jar), for deterministic API tests (tests/<tier>/api/*.api.ts); tests/<tier>/api/_auth.ts signs it in. On an environment with `api: { mode: page }` (the production tier's default) the requests are the page's own fetch after it opened the url once: the browser's cookies, user agent, Origin and network stack. */
   api: APIRequestContext;
+}
+
+/**
+ * A test's letters. Each step waits for its letter, up to two minutes that are not the test's time, and reads the newest
+ * that fits: a subject is matched as written, a caption, a text or a code as the letter shows it.
+ */
+export interface Mail {
+  /** The test's address: the one its signUp signed up with, else one made for it from mailbox.address. */
+  address(): string;
+  /** Types the test's address into the page's email field. */
+  fill(): Promise<void>;
+  /** Opens, in the page, the link captioned `link` of the letter whose subject matches `subject` (where its subject is not known: of the newest letter with such a link), followed to the product through its trackers. */
+  open(subject: RegExp | undefined, link: RegExp): Promise<void>;
+  /** Checks that a letter whose subject matches came, and that it says each text (case aside). */
+  expect(subject: RegExp, ...texts: string[]): Promise<void>;
+  /** Types the 6-digit code of the letter whose subject matches (where its subject is not known: of the newest letter with a code) into the page's field for it, then presses Enter. */
+  code(subject?: RegExp): Promise<void>;
 }
 
 /** Everything a test body may destructure. The browser objects are the driver's (@omniqa/browser), typed by the surface the engine uses. */
@@ -220,6 +240,15 @@ function appFor(device: DeviceUse, environment: NonNullable<OmniqaUse["environme
   return app;
 }
 
+/** A mail step's error, named by its step: `omniqa: mail.open: the letter "…" has no link captioned /…/`. */
+async function failing(step: string, work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+  } catch (err) {
+    throw new Error(`omniqa: mail.${step}: ${(err as Error).message.replace(/^omniqa: /, "")}`, { cause: err });
+  }
+}
+
 // ---- fixtures: built when a test destructures them, torn down in reverse after it ----
 
 interface Scope {
@@ -314,7 +343,8 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     let api: APIRequestContext | undefined;
     return async (overrides: Record<string, string> = {}): Promise<{ email: string; password: string }> => {
       if (omniqa.environment === undefined || omniqa.product === undefined) throw new Error("omniqa: signUp needs .omniqa/product.yaml in the project; run omniqa init");
-      const environment = parseProduct(omniqa.product, process.env).environments[omniqa.environment.name] ?? omniqa.environment;
+      const product = parseProduct(omniqa.product, process.env);
+      const environment = product.environments[omniqa.environment.name] ?? omniqa.environment;
       const where = { name: omniqa.environment.name, environment };
       const refusal = signUpRefusal(where);
       if (refusal !== undefined) throw new Error(`omniqa: ${refusal}`);
@@ -334,7 +364,9 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
         // The teardown's requests go through the page: registered after the page's own cleanup, it runs before the context closes.
         s.cleanup(async () => reportTeardowns(info, await tearDown(made)));
       }
-      const { response, email, password, username } = await signUpWith(api, spec, overrides, where);
+      // With a mailbox, the account is the test's address: its letters are the test's to read.
+      const address = product.mailbox === undefined ? undefined : (await s.get<Mail>("mail")).address();
+      const { response, email, password, username } = await signUpWith(api, spec, overrides, where, address);
       if (!response.ok()) {
         // The product's answer says why (a missing field, a rate limit, a captcha); the generated credentials never leave the test.
         const shown = await quoteAnswer(response, redactor([email, password, username]));
@@ -343,6 +375,57 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       if (page.url() !== "about:blank") await page.reload();
       return { email, password };
     };
+  },
+  mail: async (s) => {
+    const omniqa = options().omniqa;
+    let address: string | undefined;
+    // ponytail: web projects only; a device project would need its app to open a letter's link.
+    const box = (): { mailbox: Mailbox; url: string } => {
+      if (omniqa.device !== undefined) throw new Error(`omniqa: mail is not available on device project ${JSON.stringify(omniqa.device.platform)}: a letter's link opens in a page`);
+      if (omniqa.environment === undefined || omniqa.product === undefined) throw new Error("omniqa: mail needs .omniqa/product.yaml in the project; run omniqa init");
+      const mailbox = parseProduct(omniqa.product, process.env).mailbox;
+      if (mailbox === undefined) throw new Error(`omniqa: mail needs a mailbox in .omniqa/product.yaml: ${MAILBOX_SHAPE}`);
+      return { mailbox, url: urlFor(omniqa) as string };
+    };
+    /** The wait for a letter is not the test's time: its deadline is lifted past the wait, and the test has its whole time again after. */
+    const waiting = async <T>(work: () => Promise<T>): Promise<T> => {
+      const store = current.getStore();
+      const timeout = uses.timeout ?? options().timeout;
+      if (store === undefined || timeout === 0) return work();
+      store.deadline.arm(MAIL_WAIT + timeout);
+      try {
+        return await work();
+      } finally {
+        store.deadline.arm(timeout);
+      }
+    };
+    const letter = (subject: RegExp | undefined, fits: (l: Letter) => boolean, without: string): Promise<Letter> => {
+      const { mailbox } = box();
+      return waiting(() => waitForLetter(mailbox, mail.address(), subject === undefined ? { fits, what: without } : { subject, what: `whose subject matches ${subject}` }));
+    };
+    const mail: Mail = {
+      address: () => (address ??= newAddress(box().mailbox)),
+      fill: () => failing("fill", async () => fillWho(await s.get<PageLike>("page"), "email", mail.address())),
+      open: (subject, link) =>
+        failing("open", async () => {
+          const found = await letter(subject, (l) => hasLink(l, link), `with a link captioned ${link}`);
+          const to = await landing(linkOf(found, link), box().url);
+          await (await s.get<PageLike>("page")).goto(to);
+        }),
+      expect: (subject, ...texts) =>
+        failing("expect", async () => {
+          const found = await letter(subject, () => true, "");
+          const shown = shownText(found).toLowerCase();
+          const missing = texts.find((text) => !shown.includes(text.toLowerCase()));
+          if (missing !== undefined) throw new Error(`the letter "${found.subject}" to ${mail.address()} does not say "${missing}"`);
+        }),
+      code: (subject) =>
+        failing("code", async () => {
+          const found = await letter(subject, (l) => codesOf(l).length > 0, "with a 6-digit code");
+          await fillCode(await s.get<PageLike>("page"), codeOf(found));
+        }),
+    };
+    return mail;
   },
   api: async (s, info) => {
     const omniqa = options().omniqa;

@@ -1,6 +1,6 @@
 export { normalizeConfig, loadConfig, importFile, describeProject, runnerFor, CONFIG_FILES, DEVICE_PLATFORMS, DEVICE_RUNNERS, DEFAULT_RUNNER, DEFAULT_MAX_IMAGE_EDGE, DEFAULT_KEY_ENV } from "./config.ts";
 export type { OmniqaConfig, OmniqaConfigInput, ModelRef, Project, DevicePlatform, DeviceRunner, DeviceRunnerKind, Provider, Effort, Role, ChangelogConfig, NotifyConfig, ScopeConfig } from "./config.ts";
-export { parseProduct, loadProduct, readProduct, mergeAccounts, readAccounts, addAccounts, accountOn, accountNotes, onlyOn, describeAccount, ACCOUNTS_FILE, productSecrets, replays, replayWords, HOSTS_FILE, readHosts, parseHosts, switchedOn, addHosts, resolveEnvironmentUrl, selectEnvironment, tierEnvironment, tierOf, PRODUCT_FILE, DEFAULT_CRAWL_EXCLUDES } from "./product.ts";
+export { parseProduct, loadProduct, readProduct, MAILBOX_SHAPE, mergeAccounts, readAccounts, addAccounts, accountOn, accountNotes, onlyOn, describeAccount, ACCOUNTS_FILE, productSecrets, replays, replayWords, HOSTS_FILE, readHosts, parseHosts, switchedOn, addHosts, resolveEnvironmentUrl, selectEnvironment, tierEnvironment, tierOf, PRODUCT_FILE, DEFAULT_CRAWL_EXCLUDES } from "./product.ts";
 export type { Product, Environment, AccountEntry, LinkedHost, CrawlConfig, SeedCookie, SeedItem, ApiMode, Mailbox } from "./product.ts";
 export { parseVisualPages, readVisualPages, visualPagesText, VISUAL_DIR, VISUAL_HOOKS_FILE, VISUAL_PAGES_FILE } from "./visual.ts";
 export type { VisualPages } from "./visual.ts";

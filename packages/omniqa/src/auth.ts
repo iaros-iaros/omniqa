@@ -170,13 +170,14 @@ export function currentEnvironment(rootDir = process.cwd()): SignUpWhere {
  * Sign a throwaway account up through the product's endpoint on a request context (the api fixture's, a page's): the prelude
  * first, then the request with generated credentials; `overrides` win (an existing account's email for the taken case). The
  * response comes back unjudged with the credentials. Refused where mutations are off, on either tier. An account
- * created with generated credentials is owed a deletion on `api` (tearDown).
+ * created with generated credentials is owed a deletion on `api` (tearDown). `address`, a mailbox's, is the generated email
+ * where there is one, so the test reads the account's letters.
  */
-export async function signUpWith(api: APIRequestContext, spec: SignUpSpec, overrides: Record<string, string> = {}, where: SignUpWhere = currentEnvironment()): Promise<SignUpResult> {
+export async function signUpWith(api: APIRequestContext, spec: SignUpSpec, overrides: Record<string, string> = {}, where: SignUpWhere = currentEnvironment(), address?: string): Promise<SignUpResult> {
   const refusal = signUpRefusal(where);
   if (refusal !== undefined) throw new Error(refusal);
   const generated = throwawayCredentials(spec.emailDomain);
-  const email = overrides.email ?? generated.email;
+  const email = overrides.email ?? address ?? generated.email;
   const password = overrides.password ?? generated.password;
   const username = overrides.username ?? generated.username;
   const value = (v: string): string => (v === "email" ? email : v === "password" ? password : v === "username" ? username : v);
