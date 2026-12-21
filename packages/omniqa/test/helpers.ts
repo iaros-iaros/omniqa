@@ -481,6 +481,113 @@ export async function mailpit(t: { after(fn: () => void): void }, confirm: () =>
   return { url, asked };
 }
 
+/**
+ * What MailHog reads of a letter or of a part, as it reads it: the headers split at ": ", a folded line joined to the one
+ * before, and a multipart's parts split at each boundary and trimmed of line breaks, the pieces before the first and after
+ * the last kept too; nothing decoded.
+ */
+function mailhogContent(data: string): { Headers: Record<string, string[]>; Body: string; Size: number; MIME: { Parts: unknown[] } | null } {
+  const cut = data.indexOf("\r\n\r\n");
+  const head = cut === -1 ? [] : data.slice(0, cut).replace(/\r\n(?=[ \t])/g, "").split("\r\n").filter((h) => h.includes(": "));
+  const headers = Object.fromEntries(head.map((h) => [h.slice(0, h.indexOf(": ")), [h.slice(h.indexOf(": ") + 2)]]));
+  const body = cut === -1 ? data : data.slice(cut + 4);
+  const type = headers["Content-Type"]?.[0] ?? "";
+  const boundary = type.startsWith("multipart/") ? /boundary="?([^";]+)/.exec(type)?.[1] : undefined;
+  return { Headers: headers, Body: body, Size: data.length, MIME: boundary === undefined ? null : { Parts: body.split(`--${boundary}`).filter((s) => s !== "").map((s) => mailhogContent(s.replace(/^[\r\n]+|[\r\n]+$/g, ""))) } };
+}
+
+/**
+ * A stand-in for MailHog: every address it is asked about holds `mailpit()`'s two letters and an older receipt, each kept as
+ * MailHog keeps one, what it received over SMTP in `Raw.Data` with nothing decoded: the confirmation in two parts, its HTML
+ * quoted-printable, with a PDF attached; the code's HTML in base64 under an encoded subject; the receipt's text in base64,
+ * with a page attached. Its search finds the address inside longer ones and in any case, as MailHog's does, so a newer letter
+ * to `x` and the address, with a code of its own, is found too. Its API takes `reader` and `m4il-pass` alone.
+ */
+export async function mailhog(t: { after(fn: () => void): void }, confirm: () => string): Promise<{ url: string; asked: string[] }> {
+  const asked: string[] = [];
+  let url = "";
+  const sender = { Relays: null, Mailbox: "hello", Domain: "shop.test", Params: "" };
+  // A letter from the shop to `to` as MailHog's API answers it, its keys Go's field names, with the three headers MailHog adds.
+  const held = (name: string, to: string, lines: string[]): Record<string, unknown> => {
+    const data = ['From: "Shop" <hello@shop.test>', `To: ${to}`, ...lines].join("\r\n");
+    const { MIME, ...content } = mailhogContent(data);
+    const id = `${name}@mailhog.example`;
+    const added = { "Message-ID": [id], Received: [`from shop.test by mailhog.example (MailHog)\r\n          id ${id}; ${new Date().toUTCString()}`], "Return-Path": ["<hello@shop.test>"] };
+    const [mailbox, domain] = to.split("@");
+    return { ID: id, From: sender, To: [{ ...sender, Mailbox: mailbox, Domain: domain }], Content: { ...content, Headers: { ...content.Headers, ...added }, MIME: null }, Created: new Date().toISOString(), MIME, Raw: { From: "hello@shop.test", To: [to], Data: data, Helo: "shop.test" } };
+  };
+  // The code's subject in two encoded words on a folded line, and its HTML in lines of base64.
+  const subject = ["Your ", "code"].map((word) => `=?UTF-8?B?${Buffer.from(word).toString("base64")}?=`).join("\r\n ");
+  const code = Buffer.from("<p>Your code is <b>482913</b>. Order 12345678 ships soon. &copy; 2026 Shop</p>").toString("base64").match(/.{1,76}/g) ?? [];
+  const letters = (to: string): Record<string, unknown>[] => [
+    held(`other-${to}`, `x${to}`, ["Subject: Your code", "Content-Type: text/html; charset=utf-8", "", "<p>Your code is <b>111111</b>.</p>"]),
+    held(`code-${to}`, to, [`Subject: ${subject}`, "MIME-Version: 1.0", "Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: base64", "", ...code]),
+    held(`confirm-${to}`, to, [
+      "Subject: =?utf-8?Q?Confirm_your_email?=",
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/mixed; boundary="mixed-1"',
+      "",
+      "This is a multi-part message in MIME format.",
+      "--mixed-1",
+      "Content-Type: multipart/alternative;",
+      ' boundary="=_alt_7f3a"',
+      "",
+      "--=_alt_7f3a",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "an old text part",
+      "--=_alt_7f3a",
+      'Content-Type: text/html; charset="UTF-8"',
+      "Content-Transfer-Encoding: quoted-printable",
+      "",
+      // Soft line breaks, = as =3D, and é as its two bytes, one on each side of a break.
+      "<p>Confirm your email. Welcome&nbsp;aboard, Ren=C3=",
+      `=A9e!</p><a href=3D"${url}/click?u=3D${encodeURIComponent(confirm())}=`,
+      `&amp;c=3D1">Confirm email</a> <a href=3D"${url}/unsubscribe">Unsubscr=`,
+      "ibe</a>",
+      "--=_alt_7f3a--",
+      "",
+      "--mixed-1",
+      'Content-Type: application/pdf; name="terms.pdf"',
+      'Content-Disposition: attachment; filename="terms.pdf"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from("%PDF-1.4\n%%EOF\n").toString("base64"),
+      "--mixed-1--",
+    ]),
+    held(`receipt-${to}`, to, [
+      "Subject: Your receipt",
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/mixed; boundary="mixed-2"',
+      "",
+      "--mixed-2",
+      "Content-Type: text/plain; charset=utf-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from("Thanks for order 12345678.\r\nShop").toString("base64"),
+      "--mixed-2",
+      'Content-Type: text/html; charset=utf-8; name="receipt.html"',
+      'Content-Disposition: attachment; filename="receipt.html"',
+      "",
+      "<p>Order 12345678: paid</p>",
+      "--mixed-2--",
+    ]),
+  ];
+  url = await serve(t, (req, res) => {
+    const at = new URL(req.url ?? "/", "http://x");
+    asked.push(`${req.method} ${at.pathname}`);
+    if (at.pathname === "/click") return void res.writeHead(302, { location: at.searchParams.get("u") ?? "/" }).end();
+    if (req.headers.authorization !== `Basic ${Buffer.from("reader:m4il-pass").toString("base64")}`) return void res.writeHead(401, { "www-authenticate": "Basic" }).end();
+    if (at.pathname !== "/api/v2/search") return void res.writeHead(404).end();
+    const query = at.searchParams.get("query") ?? "";
+    if (at.searchParams.get("kind") !== "to" || query === "") return void res.writeHead(400).end();
+    // The product sends to the address in lower case, however it was typed.
+    const items = letters(query.toLowerCase());
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ total: items.length, count: items.length, start: 0, items }));
+  });
+  return { url, asked };
+}
+
 export interface LiveRun {
   /** Resolves when the process exits. */
   done: Promise<Run>;

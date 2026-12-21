@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codeOf, codesOf, landing, linkOf, newAddress, readerOf, waitForLetter, type Letter } from "../src/mail.ts";
 import { renderAuth } from "../src/writer.ts";
-import { flat, linkOmniqa, mailosaur, mailpit, mailtrap, runCli, serve } from "./helpers.ts";
+import { flat, linkOmniqa, mailhog, mailosaur, mailpit, mailtrap, runCli, serve } from "./helpers.ts";
 
 const letter = (html: string, subject = "A letter"): Letter => ({ subject, from: "hello@shop.test", to: ["a@mail.test"], text: "", html });
 
@@ -219,4 +219,26 @@ test("mail-1: letters", async ({ page, signUp, mail }) => {
   const none = await runCli(["test", "--reporter=list", "tests/dev/e2e/mail.e2e.ts"], dir, env);
   assert.equal(none.code, 1, none.stdout + none.stderr);
   assert.match(flat(none.stdout), /omniqa: mail needs a mailbox in \.omniqa\/product\.yaml: mailbox: \{ service: mailpit, url: \$MAILPIT_BASE_URL, user: \$MAILPIT_USER, password: \$MAILPIT_PASS, address: "qa_\{random\}@\$MAIL_DOMAIN" \} \(service: mailpit, mailhog, mailosaur, mailtrap, or custom for \.omniqa\/mailbox\.ts\)/);
+});
+
+test("MailHog's letters are found by its search and read from what it received, each part and subject decoded; a letter to a longer address that holds the test's is not the test's, one in another case is; a refused sign-in says so", async (t) => {
+  const box = await mailhog(t, () => "http://127.0.0.1:9/confirmed");
+  const options = { url: box.url, user: "reader", password: "m4il-pass" };
+  const mailbox = { service: "mailhog" as const, address: "shop_{random}@mail.test", options, secrets: [] };
+  const one = newAddress(mailbox);
+  const read = readerOf(mailbox, tmpdir());
+  const confirm = await waitForLetter(read, one, { subject: /confirm your/i, what: "whose subject matches /confirm your/i" });
+  assert.deepEqual([confirm.subject, confirm.from, confirm.to, confirm.text], ["Confirm your email", "hello@shop.test", [one], "an old text part"]);
+  assert.match(confirm.html, /^<p>Confirm your email\. Welcome&nbsp;aboard, Renée!<\/p><a href="[^"]+">Confirm email<\/a> <a href="[^"]+">Unsubscribe<\/a>$/, "quoted-printable undone: its soft line breaks, =3D, and é from two bytes on either side of a break");
+  assert.equal(linkOf(confirm, /confirm/i), `${box.url}/click?u=${encodeURIComponent("http://127.0.0.1:9/confirmed")}&c=1`);
+  // The newest letter with a code is to "x" and the address, which MailHog's search finds too: it is never the test's.
+  const code = await waitForLetter(read, one, { fits: (l) => codesOf(l).length > 0, what: "with a 6-digit code" });
+  assert.deepEqual([code.subject, codeOf(code)], ["Your code", "482913"], "its base64 HTML and the two encoded words of its subject decoded");
+  const receipt = await waitForLetter(read, one, { subject: /receipt/i, what: "whose subject matches /receipt/i" });
+  assert.deepEqual([receipt.text, receipt.html], ["Thanks for order 12345678.\nShop", ""], "a text letter with a page attached: its base64 text read, the page not its HTML");
+  assert.deepEqual((await read(one)).map((l) => l.to), [[one], [one], [one]]);
+  assert.equal((await read(one.toUpperCase())).length, 3, "an address in another case is the same address");
+  await assert.rejects(waitForLetter(readerOf({ ...mailbox, options: { ...options, password: "wrong" } }, tmpdir()), one, { subject: /confirm/i, what: "" }, 300), {
+    message: "the mailbox answered HTTP 401 to GET /api/v2/search: its sign-in (mailbox.user and mailbox.password in .omniqa/product.yaml) was refused",
+  });
 });

@@ -84,9 +84,125 @@ function mailpit(o: Record<string, string>): ReadLetters {
   };
 }
 
-/** MailHog's API. */
-function mailhog(_o: Record<string, string>): ReadLetters {
-  return () => Promise.reject(new Error("MailHog is not read yet"));
+// ponytail: a small MIME reader, for the letters a product sends: a message/rfc822 inside a letter is not opened, of several
+// inline parts of a kind only the first is read, a multipart whose boundary is missing or broken gives no parts, RFC 2231
+// parameters (charset*=utf-8''…) are not read, and 8bit text in a charset other than UTF-8 reaches it broken by MailHog's
+// JSON (its /api/v1/messages/{id}/download keeps the bytes). A vendored MIME parser is the upgrade.
+
+/** A message or one of its parts: its headers, each name in lower case, and its body. */
+interface Entity {
+  headers: Map<string, string>;
+  body: string;
+}
+
+/** An entity as it is written: its headers unfolded, the first of a name kept, then its body with its lines joined by \n. */
+function entity(raw: string): Entity {
+  const lines = raw.split(/\r?\n/);
+  const blank = lines.indexOf("");
+  const end = blank === -1 ? lines.length : blank;
+  const headers = new Map<string, string>();
+  for (const line of lines.slice(0, end).join("\n").replace(/\n[ \t]+/g, " ").split("\n")) {
+    const colon = line.indexOf(":");
+    const name = line.slice(0, colon).trim().toLowerCase();
+    if (colon > 0 && !headers.has(name)) headers.set(name, line.slice(colon + 1).trim());
+  }
+  return { headers, body: lines.slice(end + 1).join("\n") };
+}
+
+/** A parameter of a header's value, a Content-Type's boundary or charset, without its quotes. */
+function parameter(value: string, name: string): string | undefined {
+  const [, quoted, bare] = new RegExp(`;\\s*${name}\\s*=\\s*(?:"([^"]*)"|([^\\s;]+))`, "i").exec(value) ?? [];
+  return quoted ?? bare;
+}
+
+/** Bytes read as text in their charset, as UTF-8 where TextDecoder does not know it. */
+function inCharset(bytes: Uint8Array, charset = "utf-8"): string {
+  try {
+    return new TextDecoder(charset).decode(bytes);
+  } catch {
+    return new TextDecoder().decode(bytes);
+  }
+}
+
+/** Quoted-printable's bytes: its soft line breaks dropped and each =XX the byte it names, so a character of several bytes comes out whole; the rest as it is. */
+const printable = (text: string): Buffer => Buffer.concat(text.replace(/=[ \t]*\r?\n/g, "").split(/=([0-9A-Fa-f]{2})/).map((piece, i) => (i % 2 === 1 ? Buffer.from([parseInt(piece, 16)]) : Buffer.from(piece))));
+
+/** A header's text: each encoded word (=?UTF-8?B?…?=, =?UTF-8?Q?…?=) decoded, and the space between two of them dropped, as RFC 2047 says. */
+const words = (value: string): string =>
+  value.replace(/(\?=)\s+(?==\?)/g, "$1").replace(/=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=/g, (_, charset: string, how: string, text: string) => inCharset(how.toUpperCase() === "B" ? Buffer.from(text, "base64") : printable(text.replaceAll("_", " ")), charset.replace(/\*.*/, "")));
+
+/** A part's text: its transfer encoding undone (7bit and 8bit are text already), its bytes read in its charset, its line breaks \n. */
+function decoded({ headers, body }: Entity): string {
+  const encoding = headers.get("content-transfer-encoding")?.toLowerCase();
+  const charset = parameter(headers.get("content-type") ?? "", "charset");
+  const text = encoding === "base64" ? inCharset(Buffer.from(body, "base64"), charset) : encoding === "quoted-printable" ? inCharset(printable(body), charset) : body;
+  return text.replace(/\r\n?/g, "\n");
+}
+
+/** A multipart body's parts: the lines between its boundary lines, without what comes before the first or after the last. */
+function parts(body: string, boundary: string): string[] {
+  const found: string[][] = [];
+  for (const line of body.split("\n")) {
+    const mark = line.trimEnd();
+    if (mark === `--${boundary}--`) break;
+    if (mark === `--${boundary}`) found.push([]);
+    else found.at(-1)?.push(line);
+  }
+  return found.map((lines) => lines.join("\n"));
+}
+
+/** An entity's first text/plain and first text/html that are not attachments, the parts of a multipart read in their order. */
+function bodies(part: Entity, found: { text?: string; html?: string } = {}): { text?: string; html?: string } {
+  const type = part.headers.get("content-type") ?? "text/plain";
+  const kind = type.replace(/;[\s\S]*/, "").trim().toLowerCase();
+  if (kind.startsWith("multipart/")) {
+    const boundary = parameter(type, "boundary");
+    for (const inner of boundary === undefined ? [] : parts(part.body, boundary)) bodies(entity(inner), found);
+  } else if (!/^\s*attachment/i.test(part.headers.get("content-disposition") ?? "")) {
+    if (kind === "text/plain") found.text ??= decoded(part);
+    if (kind === "text/html") found.html ??= decoded(part);
+  }
+  return found;
+}
+
+/** A path of MailHog's SMTP envelope, an address in its two halves. */
+interface MailhogPath {
+  Mailbox?: string;
+  Domain?: string;
+}
+/** A message as MailHog's search answers it: its envelope's paths, and in `Raw.Data` what it received, headers and body. */
+interface MailhogMessage {
+  From?: MailhogPath | null;
+  To?: MailhogPath[] | null;
+  Raw?: { Data?: string } | null;
+}
+
+/** A path's address: its mailbox at its domain. */
+const pathAddress = (path: MailhogPath | null | undefined): string => [path?.Mailbox, path?.Domain].filter(Boolean).join("@");
+
+/**
+ * MailHog's API: its search for the letters to the address, newest first. The search also finds the address inside longer
+ * ones, so a letter is the test's only where one of its recipients is the address itself, case aside. MailHog decodes
+ * nothing of a letter, so each is read from what it received.
+ * ponytail: the letters keep MailHog's order, newest first in its memory and MongoDB storage; its maildir storage answers in
+ * the order of its files, no order of time, so a team that keeps its letters on disk would need them sorted by their Date.
+ */
+function mailhog(o: Record<string, string>): ReadLetters {
+  return async (address) => {
+    const search = under(o.url as string, `api/v2/search?kind=to&query=${encodeURIComponent(address)}&start=0&limit=50`);
+    const { items } = (await (await ask(search, { headers: basic(o) }, SIGN_IN)).json()) as { items?: MailhogMessage[] | null };
+    const letters: Letter[] = [];
+    for (const m of items ?? []) {
+      const message = entity(m.Raw?.Data ?? "");
+      const paths = (m.To ?? []).map(pathAddress);
+      const to = paths.length > 0 ? paths : (message.headers.get("to")?.match(/[^\s<>,;:"]+@[^\s<>,;:"]+/g) ?? []);
+      if (!to.some((a) => a.toLowerCase() === address.toLowerCase())) continue;
+      const from = message.headers.get("from") ?? "";
+      const { text = "", html = "" } = bodies(message);
+      letters.push({ subject: words(message.headers.get("subject") ?? ""), from: /<([^<>]+)>/.exec(from)?.[1] ?? (from || pathAddress(m.From)), to, text, html });
+    }
+    return letters;
+  };
 }
 
 interface MailosaurAddress {
