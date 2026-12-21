@@ -77,7 +77,17 @@ test("blankSecrets: of a template string under a secret's name only the text is 
   assert.equal(blankSecrets("const credentials = `${user}:${12345678}`;", "a.ts", ["12345678"]), "const credentials = `${user}…${…}`;", "a value of the suite's .env is blanked first, also where the code in ${} keeps it");
   assert.equal(blankSecrets("const apiKey = `key-secret-7`;", "a.ts"), "const apiKey = `…`;", "with no ${} it is blanked whole");
   assert.equal(blankSecrets("const password = `pw\\${secret}`;", "a.ts"), "const password = `…`;", "an escaped \\${ is text");
-  assert.equal(blankSecrets('const password = `${a ?? "x\\"}y"}`;', "a.ts"), "const password = `…`;", "a ${} part the scan of brackets ends inside a literal is no code to keep");
+  assert.equal(blankSecrets('const password = `${a ?? "x\\"}y"}`;', "a.ts"), 'const password = `${a ?? "…"}`;', "a string in ${} is read whole, an escaped quote and a brace in it too");
+});
+
+test("blankSecrets: the ${} parts of every template are read as code, a template inside one too, so a secret in a nested template or a fallback in any template's ${} never shows", () => {
+  assert.equal(blankSecrets("const token = `Basic ${btoa(`admin:hunter2`)}`;", "a.ts"), "const token = `…${btoa(`…`)}`;", "a template inside a secret's template follows the same rule");
+  assert.equal(blankSecrets('const header = `Bearer ${process.env.TOKEN ?? "dev-token-1"}`;', "a.ts"), 'const header = `Bearer ${process.env.TOKEN ?? "…"}`;', "under no secret's name the text stays, a fallback in ${} does not");
+  assert.equal(blankSecrets('const note = `a ${`b ${process.env.X ?? "s3cret"}`}`;', "a.ts"), 'const note = `a ${`b ${process.env.X ?? "…"}`}`;', "nor in a template inside one");
+  // A template the scan cannot close on its line is blanked to the line's end where it starts in a window, and read as code where not.
+  assert.equal(blankSecrets('const password = `${a ?? "x}`;\nconst user = "bob";', "a.ts"), 'const password = `…\nconst user = "bob";');
+  assert.equal(blankSecrets('const query = `${process.env.X ?? "s3cret"}\n`;', "a.ts"), 'const query = `${process.env.X ?? "…"}\n`;');
+  assert.equal(blankSecrets(`const password = ${"`${".repeat(20_000)}`, "a.ts"), "const password = `…", "so is one nested deeper than eight");
 });
 
 test("readSuite reads the whole suite through its tools with every password blanked, writes how its tests use accounts above the titles, and reads it again only on a new commit", async () => {
