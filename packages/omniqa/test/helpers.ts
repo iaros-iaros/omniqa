@@ -100,6 +100,8 @@ export interface FakeModelServer {
   script(role: string, answers: unknown[]): void;
   /** The last prompt a role received. */
   lastPrompt(role: string): string;
+  /** The system text of the last request a role received. */
+  lastSystem(role: string): string;
   /** Answer every request with this HTTP status (402: the provider's credits ran out), or with none at all ("drop": the connection is cut once the request is read, as a provider that cannot be reached), until cleared with undefined; the role is still counted. */
   fail(status: number | "drop" | undefined): void;
   close(): Promise<void>;
@@ -189,7 +191,7 @@ const textOf = (content: string | Part[] | undefined): string => (typeof content
 
 /** An OpenAI-compatible chat endpoint on localhost that plays every model role from the prompts alone, so a project configured against it runs without keys or network. */
 export async function fakeModelServer(): Promise<FakeModelServer> {
-  const state = { calls: [] as string[], images: [] as number[], lastImages: {} as Record<string, Buffer>, writerAnswer: { tests: [] } as unknown, scripts: {} as Record<string, unknown[]>, prompts: {} as Record<string, string>, failStatus: undefined as number | "drop" | undefined };
+  const state = { calls: [] as string[], images: [] as number[], lastImages: {} as Record<string, Buffer>, writerAnswer: { tests: [] } as unknown, scripts: {} as Record<string, unknown[]>, prompts: {} as Record<string, string>, systems: {} as Record<string, string>, failStatus: undefined as number | "drop" | undefined };
   const server: Server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk: Buffer) => (body += chunk.toString()));
@@ -207,6 +209,7 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
       state.calls.push(role);
       state.images.push(images.length);
       state.prompts[role] = prompt;
+      state.systems[role] = system;
       if (images[0] !== undefined) state.lastImages[role] = images[0];
       if (state.failStatus === "drop") return void req.socket.destroy();
       res.setHeader("content-type", "application/json");
@@ -240,6 +243,7 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
       state.scripts[role] = [...answers];
     },
     lastPrompt: (role) => state.prompts[role] ?? "",
+    lastSystem: (role) => state.systems[role] ?? "",
     fail: (status) => {
       state.failStatus = status;
     },
@@ -345,6 +349,44 @@ export async function shopSite(): Promise<{ url: string; close(): void; accounts
   }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close(), accounts: shop.accounts, messages: shop.messages, deleted: shop.deleted, requests };
+}
+
+/** A server on a port of its own, closed after the test. */
+export async function serve(t: { after(fn: () => void): void }, handle: (req: IncomingMessage, res: ServerResponse) => void): Promise<string> {
+  const server = createServer(handle);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+
+/**
+ * A stand-in for Mailpit: every address it is asked about holds a confirmation letter, whose link goes through a tracker of
+ * its own to `confirm`, and a newer letter with a code. Its API takes `reader` and `pass` alone.
+ */
+export async function mailpit(t: { after(fn: () => void): void }, confirm: () => string, pass = "m4il-pass"): Promise<{ url: string; asked: string[] }> {
+  const asked: string[] = [];
+  let url = "";
+  const from = { Name: "Shop", Address: "hello@shop.test" };
+  const letters = (to: string): Record<string, unknown>[] => [
+    { ID: `code-${to}`, Subject: "Your code", From: from, To: [{ Address: to }], HTML: "<p>Your code is <b>482913</b>. Order 12345678 ships soon. &copy; 2026 Shop</p>" },
+    { ID: `confirm-${to}`, Subject: "Confirm your email", From: from, To: [{ Address: to }], Text: "an old text part", HTML: `<p>Confirm your email. Welcome&nbsp;aboard!</p><a href="${url}/click?u=${encodeURIComponent(confirm())}&amp;c=1">Confirm email</a> <a href="${url}/unsubscribe">Unsubscribe</a>` },
+  ];
+  url = await serve(t, (req, res) => {
+    const at = new URL(req.url ?? "/", "http://x");
+    asked.push(`${req.method} ${at.pathname}`);
+    if (at.pathname === "/click") return void res.writeHead(302, { location: at.searchParams.get("u") ?? "/" }).end();
+    if (req.headers.authorization !== `Basic ${Buffer.from(`reader:${pass}`).toString("base64")}`) return void res.writeHead(401).end("unauthorized");
+    const json = (body: unknown): void => void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (at.pathname === "/api/v1/search") {
+      const to = /^to:"(.+)"$/.exec(at.searchParams.get("query") ?? "")?.[1] ?? "";
+      return json({ messages: to.startsWith("empty") ? [] : letters(to).map(({ HTML: _h, Text: _t, ...summary }) => summary) });
+    }
+    const id = decodeURIComponent(at.pathname.replace("/api/v1/message/", ""));
+    const letter = letters(id.replace(/^(code|confirm)-/, "")).find((l) => l.ID === id);
+    if (letter === undefined) return void res.writeHead(404).end();
+    json(letter);
+  });
+  return { url, asked };
 }
 
 export interface LiveRun {

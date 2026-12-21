@@ -1,7 +1,7 @@
 import type { APIRequestContext } from "@omniqa/browser";
 import type { BrowserLike, ContextOptions } from "./driver.ts";
 import type { Engine } from "@omniqa/core";
-import { expectLogin, type LoginOptions } from "./crawl.ts";
+import { expectLogin, fillCode, fillWho, type LoginOptions } from "./crawl.ts";
 import { createWebEngine } from "./engine.ts";
 import { pageApi } from "./page-api.ts";
 import { contextOptionsFor, seedContext, type ContextSeed } from "./seed.ts";
@@ -34,6 +34,10 @@ export interface SessionPage {
   goto(path: string): Promise<void>;
   /** Log in as a product.yaml account through the crawl's login heuristic; with `expect: "failure"` (a wrong password) the error the page shows is returned. */
   logIn(account: string, o?: LoginOptions): Promise<string>;
+  /** Types an address into the page's email field: a mail step. */
+  fillEmail(address: string): Promise<void>;
+  /** Types a one-time code into the page's field or boxes for it, then presses Enter: a mail step. */
+  fillCode(code: string): Promise<void>;
   /** Close the context; resolves to the console and network lines captured. */
   close(): Promise<{ console: string[]; network: string[] }>;
 }
@@ -75,6 +79,8 @@ export function createBrowserSession(browser: BrowserLike, o: SessionOptions): B
           if (fields === undefined) throw new Error(`account ${JSON.stringify(account)} is not in product.yaml`);
           return expectLogin(page, baseUrl, o.loginPath, fields, account, { ...options, ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }) });
         },
+        fillEmail: (address) => fillWho(page, "email", address),
+        fillCode: (code) => fillCode(page, code),
         async close() {
           await context.close();
           return { console: consoleLines, network };

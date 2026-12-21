@@ -111,6 +111,7 @@ test("readSuite reads the whole suite through its tools with every password blan
     '- account staff, in e2e/config.ts: email "staff@example.test", password $SHOP_STAFF_PASSWORD; on every environment; used for: the tests of every environment sign in as it to stock the shop; changed by: none changes it',
     "- account admin, in e2e/config.ts: login $OMNIQA_ADMIN_LOGIN, password $OMNIQA_ADMIN_PASSWORD; on dev only; used for: the dev tests sign in as it; changed by: none",
     "- practice: a test that deletes an account makes it first (createUser) and deletes that one",
+    "- mailbox: none",
   ].join("\n"), "a value the file does not hold is no value: a variable takes its place, as one for a password the suite reads from none");
   for (const secret of SECRETS) assert.ok(!text.includes(secret));
   const read = parseSuiteRead(text);
@@ -122,12 +123,60 @@ test("readSuite reads the whole suite through its tools with every password blan
       { name: "admin", file: "e2e/config.ts", values: {}, variables: { login: "OMNIQA_ADMIN_LOGIN", password: "OMNIQA_ADMIN_PASSWORD" }, environments: ["dev"], usedFor: "the dev tests sign in as it", changedBy: "none" },
     ],
     practices: ["a test that deletes an account makes it first (createUser) and deletes that one"],
+    mailbox: null,
   });
   assert.deepEqual((await suiteAccounts(cwd, product)).map((a) => [a.repo, a.name]), [["shop-e2e", "pro_buyer"], ["shop-e2e", "staff"], ["shop-e2e", "admin"]]);
   // The same commit: what was read stands, and no model is asked; listed again, the titles keep it.
   const again = scripted([]);
   assert.deepEqual(await readSuite({ tests: await ingestTests({ source: dir, knowledgeDir }), product, models: again.models, transcript }), { status: "unchanged", calls: 0, read });
   assert.equal(again.prompts.length, 0);
+});
+
+const MAILBOX_HELPER = `// Letters arrive in the team's Mailpit; its host refuses any local part not starting with "shop".
+export const mailbox = { url: process.env.MAILPIT_BASE_URL, user: process.env.MAILPIT_USER, pass: process.env.MAILPIT_PASS || "mail-secret-1" };
+export const hub = "https://mail.shop.test";
+export const newAddress = (tag: string) => \`shop_\${tag}_\${Date.now()}@\${process.env.MAIL_DOMAIN}\`;
+`;
+
+test("the read reports the mailbox the tests read letters from by the names of its variables, never a value; a read written before mailboxes were reported is made again at its commit", async () => {
+  const dir = await suite();
+  await mkdir(join(dir, "helpers"), { recursive: true });
+  await writeFile(join(dir, "helpers", "mailbox.ts"), MAILBOX_HELPER);
+  execFileSync("git", ["-C", dir, "add", "-A"]);
+  execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mail"]);
+  const product = parseProduct(`name: Shop\nenvironments:\n  dev: { url: https://dev.shop.example.test }\ntest_repos: [${dir}]\n`, {});
+  const report = (mailbox?: Record<string, string>) => decide("report", { accounts: [], practices: [], ...(mailbox === undefined ? {} : { mailbox }) });
+  /** One read into a project of its own. */
+  const read = async (answers: unknown[]) => {
+    const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-project-")), ".omniqa", "knowledge");
+    const tests = await ingestTests({ source: dir, knowledgeDir });
+    const { models, prompts } = scripted(answers);
+    return { r: await readSuite({ tests, product, models, transcript }), file: tests.file, prompts, tests, knowledgeDir };
+  };
+  const mailpit = { service: "Mailpit", file: "helpers/mailbox.ts", url: "MAILPIT_BASE_URL", user: "MAILPIT_USER", password: "MAILPIT_PASS", domain: "MAIL_DOMAIN", start: "shop" };
+  const named = await read([decide("read_file", { path: "helpers/mailbox.ts" }), report(mailpit)]);
+  assert.deepEqual(named.r.read?.mailbox, { service: "Mailpit", file: "helpers/mailbox.ts", url: "$MAILPIT_BASE_URL", user: "$MAILPIT_USER", password: "$MAILPIT_PASS", domain: "$MAIL_DOMAIN", start: "shop" });
+  const text = await readFile(named.file, "utf8");
+  assert.match(text, /\n- mailbox: Mailpit, in helpers\/mailbox\.ts; url \$MAILPIT_BASE_URL; user \$MAILPIT_USER; password \$MAILPIT_PASS; domain \$MAIL_DOMAIN; start "shop"\n/);
+  assert.deepEqual(parseSuiteRead(text)?.mailbox, named.r.read?.mailbox);
+  assert.ok(!named.prompts.join("\n").includes("mail-secret-1") && !text.includes("mail-secret-1"), "the mailbox's password is blanked like an account's");
+  // A url or a domain the file writes is kept as written; a value where a variable goes, or an address start that is no word, is not.
+  const written = await read([report({ ...mailpit, url: "https://mail.shop.test", user: "mail-secret-1", password: "", domain: "mail.shop.test", start: "shop *" })]);
+  assert.deepEqual(written.r.read?.mailbox, { service: "Mailpit", file: "helpers/mailbox.ts", url: "https://mail.shop.test", domain: "mail.shop.test" });
+  assert.match(await readFile(written.file, "utf8"), /\n- mailbox: Mailpit, in helpers\/mailbox\.ts; url "https:\/\/mail\.shop\.test"; domain "mail\.shop\.test"\n/);
+  // A file the suite does not have is refused; a report with no mailbox, or an empty one, says none.
+  const refused = await read([report({ ...mailpit, file: "helpers/nope.ts" }), report({ service: "", file: "", url: "", user: "", password: "", domain: "", start: "" })]);
+  assert.match(refused.prompts.at(-1) ?? "", /mailbox: helpers\/nope\.ts is not a file of the suite/);
+  assert.equal(refused.r.read?.mailbox, null);
+  assert.match(await readFile(refused.file, "utf8"), /\n- mailbox: none\n|\n- mailbox: none$/);
+  // A read written before mailboxes were reported has no mailbox line: at its commit it is made again, once.
+  await writeFile(named.file, text.replace(/\n- mailbox: [^\n]*/, ""));
+  const again = scripted([report(mailpit)]);
+  const redone = await readSuite({ tests: await ingestTests({ source: dir, knowledgeDir: named.knowledgeDir }), product, models: again.models, transcript });
+  assert.equal(redone.status, "read");
+  assert.equal(again.prompts.length, 1);
+  const kept = scripted([]);
+  assert.equal((await readSuite({ tests: await ingestTests({ source: dir, knowledgeDir: named.knowledgeDir }), product, models: kept.models, transcript })).status, "unchanged");
 });
 
 test("readSuite writes nothing when the model makes no report, and refuses a report of an account the suite does not have", async () => {

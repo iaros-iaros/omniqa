@@ -15,7 +15,7 @@ import { createPlanner, OutOfSteps, PLAN_BUDGET, PLAN_PART_CALLS, signInFacts } 
 const BUDGET = PLAN_BUDGET + PLAN_PART_CALLS;
 import { pageRenderer } from "../src/knowledge.ts";
 import type { LineReader } from "../src/prompt.ts";
-import { cleanEnv, cliPath, fakeModelServer, fakeProject, gitIn, linkOmniqa, runCliLive, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
+import { cleanEnv, cliPath, fakeModelServer, fakeProject, flat, gitIn, linkOmniqa, runCliLive, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
 
 const decide = (tool: string, args: Record<string, unknown>) => ({ tool, args: JSON.stringify(args), done: false, output: "" });
 const done = (output: string) => ({ tool: "", args: "{}", done: true, output });
@@ -507,6 +507,53 @@ test("the plan stage reads the team's tests whole and offers the accounts they s
 
 /** A text a line may wrap: its words with any space or line break between them. */
 const words = (text: string) => rx(text).replace(/ +/g, "\\s+");
+
+test("the plan stage offers the mailbox the team's tests read: yes writes it into product.yaml as names of variables, the names into .env.example, and the steps that give them values; the planner then sees it, and no value is read", async () => {
+  const own = await fakeProject(site.url, models);
+  const team = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
+  await mkdir(join(team, "helpers"), { recursive: true });
+  await writeFile(join(team, ".gitignore"), ".env\n");
+  await writeFile(join(team, ".env"), "MAILPIT_PASS=mail-secret-1\n");
+  await writeFile(join(team, "helpers", "mailbox.ts"), 'export const mailbox = { url: process.env.MAILPIT_BASE_URL, user: process.env.MAILPIT_USER, pass: process.env.MAILPIT_PASS };\nexport const address = (tag: string) => `shop_${tag}@${process.env.MAIL_DOMAIN}`;\n');
+  await writeFile(join(team, "confirm.spec.ts"), 'test("A new member confirms the email", async () => { await readLetter(address("c")); });\n');
+  await gitIn(team, "init", "-q");
+  await gitIn(team, "add", "-A");
+  await gitIn(team, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "suite");
+  const yaml = join(own, ".omniqa", "product.yaml");
+  const original = `${await readFile(yaml, "utf8")}test_repos: [${team}]\n`;
+  await writeFile(yaml, original);
+  const stateFile = join(own, ".omniqa", "state.json");
+  const stored = JSON.parse(await readFile(stateFile, "utf8"));
+  stored.onboarding.answers.ci = "gitlab";
+  await writeFile(stateFile, JSON.stringify(stored));
+  const mailbox = { service: "Mailpit", file: "helpers/mailbox.ts", url: "MAILPIT_BASE_URL", user: "MAILPIT_USER", password: "MAILPIT_PASS", domain: "MAIL_DOMAIN", start: "shop" };
+  models.script("read-tests", [decide("report", { accounts: [], practices: [], mailbox })]);
+  models.script("planner", [decide("write_plan", devSuite), done("w")]);
+  models.script("review-plan", [approve]);
+  const r = await runCliWith(["plan"], own, ["y"], env);
+  const question = "Your team's tests read mail through Mailpit (MAILPIT_BASE_URL, MAILPIT_USER, MAILPIT_PASS, MAIL_DOMAIN): use the same mailbox? [Y/n] ";
+  const line = 'mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "shop_omniqa_{random}@$MAIL_DOMAIN" }';
+  assert.ok(r.stdout.includes(`\n  Mailbox\n  › ${question}`), r.stdout);
+  assert.match(flat(r.stdout), new RegExp(rx(`.omniqa/product.yaml ${line}`)));
+  assert.match(flat(r.stdout), / 1 copy the values of MAILPIT_BASE_URL, MAILPIT_USER, MAILPIT_PASS and MAIL_DOMAIN from the \.env of shop-e2e into \.env 2 add them under Settings → CI\/CD → Variables, MAILPIT_PASS masked /);
+  assert.equal(await readFile(yaml, "utf8"), `${original}${line}\n`);
+  assert.match(await readFile(join(own, ".env.example"), "utf8"), /\nMAILPIT_BASE_URL=\nMAILPIT_USER=\nMAILPIT_PASS=\nMAIL_DOMAIN=\n$/);
+  assert.match(models.lastPrompt("review-plan") + models.lastSystem("planner"), /\nMailbox: each test has an address of its own and reads its letters \(the mail steps\); signUp signs up at it(\n|$)/, "the plan is made with the mailbox");
+  // The mailbox is there: the next plan asks nothing of it, and the suite read at its commit stands.
+  models.script("planner", [decide("write_plan", devSuite), done("w")]);
+  models.script("review-plan", [approve]);
+  const next = await runCliWith(["plan"], own, [], env);
+  assert.doesNotMatch(next.stdout, /Mailbox\n/);
+  assert.match(next.stdout, /shop-e2e \(\d+ files?; read whole at [0-9a-f]+: no account found\)/);
+  assert.doesNotMatch(r.stdout + r.stderr + next.stdout + models.lastPrompt("read-tests"), /mail-secret-1/);
+  // No: product.yaml is left as it was.
+  await writeFile(yaml, original);
+  models.script("planner", [decide("write_plan", devSuite), done("w")]);
+  models.script("review-plan", [approve]);
+  const no = await runCliWith(["plan"], own, ["n"], env);
+  assert.ok(no.stdout.includes(`› ${question}`), no.stdout);
+  assert.equal(await readFile(yaml, "utf8"), original);
+});
 
 test("where no test account is found, a suite of the team's that was not read whole is named as such, not among what was looked in", async () => {
   const own = await fakeProject(site.url, models);

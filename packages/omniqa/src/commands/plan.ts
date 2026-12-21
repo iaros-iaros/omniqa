@@ -3,10 +3,11 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, reachRepos, testsGitEnv, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, productSecrets } from "@omniqa/core";
+import { ACCOUNTS_FILE, addAccounts, MAILBOX_SHAPE, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, reachRepos, testsGitEnv, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, launchBrowser, signsIn, type BrowserLike } from "@omniqa/web";
 import { accountEntries, accountsOwed, addedLine, findAccounts, productVars, type FoundAccount } from "../accounts.ts";
-import { readSuite, suiteAccounts } from "../team-tests.ts";
+import { readSuite, suiteAccounts, suiteMailbox } from "../team-tests.ts";
+import { SECRETS_PAGE } from "../jobs.ts";
 import { createPlanner, OutOfSteps } from "../planner.ts";
 import { pageRenderer, SAVE_IT } from "../knowledge.ts";
 import { selectCases, writingEnvironment } from "../writer.ts";
@@ -323,13 +324,62 @@ async function lookForAccounts(cwd: string, o: StageOptions, models: Models, tra
   await o.reader.question(promptLine());
 }
 
-/** .env.example names the variables of the file's accounts: a line at its end for each it lacks. */
-async function nameAccountVars(cwd: string): Promise<void> {
+/** .env.example names `names`: a line at its end for each it lacks. */
+async function nameVars(cwd: string, names: string[]): Promise<void> {
   const file = join(cwd, ".env.example");
   const text = await readFile(file, "utf8").catch(() => undefined);
   if (text === undefined) return;
-  const missing = [...new Set(Object.values(await readAccounts(cwd)).flatMap((fields) => Object.values(fields)))].filter((name) => !new RegExp(`^${name}=`, "m").test(text));
+  const missing = [...new Set(names)].filter((name) => !new RegExp(`^${name}=`, "m").test(text));
   if (missing.length > 0) await writeFile(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${missing.map((name) => `${name}=\n`).join("")}`);
+}
+
+/** .env.example names the variables of the file's accounts. */
+const nameAccountVars = async (cwd: string): Promise<void> => nameVars(cwd, Object.values(await readAccounts(cwd)).flatMap((fields) => Object.values(fields)));
+
+/** A text wrapped under a block's heading. */
+const indented = (text: string): string[] => wrap(text, width() - 4).map((line) => `    ${line}`);
+/** A value in product.yaml: a variable as it is, anything else quoted. */
+const yamlValue = (v: string): string => (v.startsWith("$") ? v : JSON.stringify(v));
+
+/** `A, B and C`. */
+const listed = (names: string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+/**
+ * Where product.yaml has no mailbox and a read of the team's tests found them reading Mailpit: one question, and yes writes
+ * the mailbox into product.yaml as names of variables, the names into .env.example, and the steps that give them values (none
+ * passes through here). Another service is said, and so is a Mailpit the read found no address or domain of. The end of piped
+ * input is a no. Returns whether product.yaml changed.
+ */
+async function offerMailbox(cwd: string, o: StageOptions, product: Product): Promise<boolean> {
+  if (product.mailbox !== undefined || o.approve === true) return false;
+  const found = await suiteMailbox(cwd, product);
+  if (found === undefined) return false;
+  say(o, heading("Mailbox"));
+  if (!/mailpit/i.test(found.service)) {
+    say(o, indented(`Your team's tests read mail through ${found.service}, which OmniQA cannot read (Mailpit only): the flows a letter proves stay out of the plan.`));
+    return false;
+  }
+  if (found.url === undefined || found.domain === undefined) {
+    say(o, indented(`Your team's tests read mail through Mailpit (${found.repo} › ${found.file}), and the read found no ${found.url === undefined ? "address of its API" : "domain of their addresses"}: to plan the flows a letter proves, add the mailbox to ${PRODUCT_FILE} (${MAILBOX_SHAPE}).`));
+    return false;
+  }
+  const names = [found.url, found.user, found.password, found.domain].filter((v): v is string => v?.startsWith("$") === true).map((v) => v.slice(1));
+  const answer = await o.reader.question(`${promptLine()}Your team's tests read mail through Mailpit (${names.length > 0 ? names.join(", ") : found.url}): use the same mailbox? [Y/n] `);
+  if (/^n/i.test((answer ?? "n").trim())) return false;
+  const auth = found.user !== undefined && found.password !== undefined ? `, user: ${found.user}, password: ${found.password}` : "";
+  const line = `mailbox: { url: ${yamlValue(found.url)}${auth}, address: ${JSON.stringify(`${found.start === undefined ? "" : `${found.start}_`}omniqa_{random}@${found.domain}`)} }`;
+  const file = join(cwd, PRODUCT_FILE);
+  const text = await readFile(file, "utf8");
+  await writeFile(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`);
+  await nameVars(cwd, names);
+  const ci = (await readState(cwd)).onboarding?.answers?.ci;
+  const masked = auth === "" ? "" : `, ${(found.password as string).slice(1)} masked`;
+  const steps = [
+    ...(names.length === 0 ? [] : [`copy the values of ${listed(names)} from the .env of ${found.repo} into .env`]),
+    ...(names.length === 0 ? [] : ci === "gitlab" ? [`add them under ${SECRETS_PAGE.gitlab}${masked}`] : ci === "github" ? [`add them under ${SECRETS_PAGE.github}, and to the env of the test jobs in .github/workflows (${names[0]}: \${{ secrets.${names[0]} }})`] : []),
+  ];
+  say(o, [...table([[PRODUCT_FILE, line]], { paint: [key] }), ...table(steps.map((step, i) => [String(i + 1), step]), { paint: [dim, todo] })]);
+  return true;
 }
 
 const firstLine = (text: string) => text.split("\n")[0] || "failed";
@@ -484,6 +534,11 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
       ...(idle.length === 0 ? [] : [[idle.join(", "), `no password and no one-time code, so no test signs in as ${idle.length === 1 ? "it" : "them"}; where the product takes a fixed code for testing, add code: $NAME to the account's line in ${ACCOUNTS_FILE}`]]),
     ];
     if (said.length > 0) say(o, [...(looks ? [] : heading("Test accounts")), ...table(said, { paint: [todo] })]);
+    // The mailbox the team's tests read, offered where product.yaml has none: the plan is made with it.
+    if (await offerMailbox(cwd, o, product)) {
+      loadEnv = await tolerantEnv(cwd, env);
+      product = await loadProduct(cwd, loadEnv);
+    }
   }
   const planner = await createPlanner({ cwd, env: loadEnv, config, product, models, transcript, log: o.progress ?? o.log });
   try {

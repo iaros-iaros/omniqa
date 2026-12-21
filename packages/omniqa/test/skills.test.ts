@@ -30,6 +30,27 @@ test("the writer, reviewer and fixer skills carry the user-flow rule: one goto, 
   assert.match(await loadSkill("fix-test"), /a control the change set removed was removed, never renamed or moved/);
 });
 
+test("the writer, the reviewer and the fixer know the mail steps: a letter is read at the test's own address where the product has a mailbox, and an email is a promise a test keeps there", async () => {
+  const write = await loadSkill("write-tests");
+  assert.match(write, /\nWhere the product summary names a mailbox, [^\n]*`open_session` with `signUp` signs the account up at it[^\n]*`mailExpect`[^\n]*empty value first[^\n]*never a code, a link or an address[^\n]*after a `signUp` or a `mailFill`/);
+  assert.match(write, /`mail\(kind, subject\?, value\?\)` \(where there is a mailbox\)/);
+  const review = await loadSkill("review-tests");
+  assert.match(review, /\n- Mail: [^\n]*the test's own address[^\n]*`mail\.expect`/);
+  assert.match(review, /a message in another system, an email where the product summary names no mailbox/);
+  assert.match(await loadSkill("fix-test"), /or a mail step \(mailFill, mailOpen, mailExpect, mailCode, which keep their `subject`\)[^\n]*at least one assert, expectUrl, expectTitle or mailExpect remains/);
+  assert.match(await loadSkill("read-tests"), /\n- The mailbox the tests read letters from, [^\n]*the environment variables the suite reads its address, its user and its password from[^\n]*what every address's own part must start with[^\n]*Names only/, "the read of the team's tests finds the mailbox the offer comes from");
+});
+
+test("the planner plans the flows a letter proves where the product has a mailbox, on an account signed up in the test, and leaves them out without one; the plan reviewer asks for them", async () => {
+  const plan = await loadSkill("test-plan");
+  assert.match(plan, /\n- Mail: where the product summary names a mailbox, [^\n]*an address of its own[^\n]*`a new account, signed up in the test`[^\n]*types that address into[^\n]*never about the letters sent to an account of product\.yaml[^\n]*Without a mailbox[^\n]*`leftOut`/);
+  assert.match(plan, /read a mailbox, and the product summary names none`\)/);
+  assert.match(plan, /a code that arrives by message is not known in advance, so no such case on that tier, unless it comes by email to the test's own address \(see Mail\)\./);
+  const review = await loadSkill("review-plan");
+  assert.match(review, /\n- Testable sign-in: [^\n]*or, where the product summary names a mailbox, signs in at the test's own address by a code or a link a letter brings/);
+  assert.match(review, /\n- Mail: where the product summary names a mailbox, [^\n]*a new account the test signs up[^\n]*leaving them out is missing coverage[^\n]*an account of product\.yaml cannot be written/);
+});
+
 test("the test reviewer takes a value the facts show the product fixes as stable, a count included (the shop's stock cost a round)", async () => {
   const assertions = /\n- Assertions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
   assert.match(assertions, /changes per load[^\n]*\. A value the facts show the product fixes is stable, a count included: /);

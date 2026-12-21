@@ -3,7 +3,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, BudgetExceeded, caseAccount, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, BudgetExceeded, caseAccount, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -13,17 +13,21 @@ import { endpointGroups } from "./knowledge.ts";
 import { openSession, type Session } from "./mcp/session.ts";
 import { loadSkill } from "./skills.ts";
 
-export type StepKind = "goto" | "login" | "wrongPassword" | "loginError" | "signUp" | "do" | "assert" | "expectUrl" | "expectTitle";
-export const STEP_KINDS: StepKind[] = ["goto", "login", "wrongPassword", "loginError", "signUp", "do", "assert", "expectUrl", "expectTitle"];
+export type StepKind = "goto" | "login" | "wrongPassword" | "loginError" | "signUp" | "do" | "assert" | "expectUrl" | "expectTitle" | "mailFill" | "mailOpen" | "mailExpect" | "mailCode";
+/** The steps on the test's letters (the mail fixture), where product.yaml has a mailbox. */
+export const MAIL_KINDS: StepKind[] = ["mailFill", "mailOpen", "mailExpect", "mailCode"];
+export const STEP_KINDS: StepKind[] = ["goto", "login", "wrongPassword", "loginError", "signUp", "do", "assert", "expectUrl", "expectTitle", ...MAIL_KINDS];
 /** What a wrongPassword step types: a password no account has, so the product shows its error. */
 export const WRONG_PASSWORD = "wrong-password";
 export { authFile, parseSignUp, signUpWith } from "./auth.ts";
 export type { SignUpSpec } from "./auth.ts";
 
-/** One line of an e2e test: goto a path, login as an account (wrongPassword: with a wrong one, expecting the failure), signUp a throwaway account, agent.do an intent, agent.assert a claim, expect the url or the title to contain a text. */
+/** One line of an e2e test: goto a path, login as an account (wrongPassword: with a wrong one, expecting the failure), signUp a throwaway account, agent.do an intent, agent.assert a claim, expect the url or the title to contain a text, or a step on the test's letters. */
 export interface TestStep {
   kind: StepKind;
   value: string;
+  /** mailOpen, mailExpect, mailCode: a part of the letter's subject. */
+  subject?: string;
 }
 
 export interface CaseFilter {
@@ -77,6 +81,8 @@ export { suiteFile } from "@omniqa/core";
 const q = (s: string): string => JSON.stringify(s);
 /** A substring as a regex literal: `/\/cart\?x=1/`. */
 const regexOf = (s: string): string => `/${s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/`;
+/** A letter's subject or a link's caption as a regex literal, case aside: the mail fixture's `pattern`. */
+const letterRegex = (s: string): string => `${regexOf(s)}i`;
 /** The reason above a test.fixme, a comment line each. It is a model's text and quotes a page or a commit: every character that ends a line of JavaScript ends one here, or what follows it would be code. */
 const fixmeLines = (fixme: string | undefined): string[] => (fixme === undefined ? [] : fixme.split(/[\n\r\u2028\u2029]/).map((l) => l.trim()).filter((l) => l !== "").map((l) => `// needs a human: ${l}`));
 const head = (c: PlanCase, fixme: string | undefined, fixtures: string[]): string => `test${fixme === undefined ? "" : ".fixme"}(${q(testTitle(c))}, ${tagOption(c)}async ({ ${fixtures.join(", ")} }) => {`;
@@ -101,6 +107,14 @@ function stepLine(s: TestStep, captures = false): string {
     case "expectUrl":
       // a bare / is the site's root, not "any url": its path, read as such
       return `await expect(page).toHaveURL(${s.value === "/" ? '(url) => url.pathname === "/"' : regexOf(s.value)});`;
+    case "mailFill":
+      return "await mail.fill();";
+    case "mailOpen":
+      return `await mail.open(${s.subject === undefined ? "undefined" : letterRegex(s.subject)}, ${letterRegex(s.value)});`;
+    case "mailExpect":
+      return `await mail.expect(${letterRegex(s.subject ?? "")}${s.value === "" ? "" : `, ${q(s.value)}`});`;
+    case "mailCode":
+      return `await mail.code(${s.subject === undefined ? "" : letterRegex(s.subject)});`;
     default:
       return `await expect(page).toHaveTitle(${regexOf(s.value)});`;
   }
@@ -108,7 +122,7 @@ function stepLine(s: TestStep, captures = false): string {
 
 /** One `test()` block: the title `<id>: <title>`, the tags of its row, the fixtures the steps need; `fixme` (the reviewer's last feedback) makes it a test.fixme with the feedback as a comment. */
 export function renderE2eTest(c: PlanCase, steps: TestStep[], fixme?: string): string {
-  const fixtures = ["page", ...(steps.some((s) => s.kind === "do" || s.kind === "assert") ? ["agent"] : []), ...(steps.some((s) => s.kind === "login" || s.kind === "wrongPassword") ? ["logIn"] : []), ...(steps.some((s) => s.kind === "signUp") ? ["signUp"] : [])];
+  const fixtures = ["page", ...(steps.some((s) => s.kind === "do" || s.kind === "assert") ? ["agent"] : []), ...(steps.some((s) => s.kind === "login" || s.kind === "wrongPassword") ? ["logIn"] : []), ...(steps.some((s) => s.kind === "signUp") ? ["signUp"] : []), ...(steps.some((s) => MAIL_KINDS.includes(s.kind)) ? ["mail"] : [])];
   const captures = steps.some((s) => s.kind === "loginError");
   return [...fixmeLines(fixme), head(c, fixme, fixtures), ...steps.map((s) => `  ${stepLine(s, captures)}`), "});"].join("\n");
 }
@@ -307,15 +321,39 @@ export async function checkSyntax(file: string): Promise<string | undefined> {
   }
 }
 
+/** A step in a few words, for a refusal that names it. */
+function stepWords(s: TestStep): string {
+  switch (s.kind) {
+    case "login":
+      return `login ${s.value}`;
+    case "wrongPassword":
+      return `wrong password as ${s.value}`;
+    case "signUp":
+      return "sign up";
+    case "mailFill":
+      return "type the test's address";
+    case "mailCode":
+      return "type the letter's code";
+    case "mailOpen":
+      return `open the letter's link ${s.value}`;
+    case "mailExpect":
+      return `read the letter ${s.subject ?? ""}`;
+    default:
+      return s.value;
+  }
+}
+
 /** Why a case on the read-only production tier cannot have these steps: the first login, un-recorded do, or recorded mutating action; undefined when every step only navigates, follows links and reads. */
 export function readOnlyViolation(steps: TestStep[], recorded: Map<number, Entry>): string | undefined {
   const rule = "a case on the read-only production tier may only follow links and read";
   let index = 0;
   for (const [i, s] of steps.entries()) {
-    const at = `step ${i + 1} (${q(s.kind === "login" ? `login ${s.value}` : s.kind === "wrongPassword" ? `wrong password as ${s.value}` : s.kind === "signUp" ? "sign up" : s.value)})`;
+    const at = `step ${i + 1} (${q(stepWords(s))})`;
     if (s.kind === "login") return `${at} signs in, which types into a form: ${rule}`;
     if (s.kind === "wrongPassword") return `${at} signs in with a wrong password, which types into a form: ${rule}`;
     if (s.kind === "signUp") return `${at} creates an account: ${rule}`;
+    if (s.kind === "mailFill" || s.kind === "mailCode") return `${at} types into a form: ${rule}`;
+    if (s.kind === "mailOpen" || s.kind === "mailExpect") return `${at} reads a letter, which only a change on the product sends: ${rule}`;
     if (s.kind !== "do" && s.kind !== "assert") continue;
     const entry = recorded.get(index++);
     if (s.kind !== "do") continue;
@@ -726,8 +764,9 @@ export const STEPS_SCHEMA: JsonSchema = {
       items: {
         type: "object",
         properties: {
-          kind: { type: "string", enum: STEP_KINDS, description: "goto: open the starting page (the first step only; every later page is reached with a do that clicks its link or button, the way a user gets there); login: sign in as a product.yaml account; wrongPassword: sign in as that account with a wrong password, expecting the failure; loginError: a substring of the error that wrongPassword returned (what the session banner reported; an error toast may be gone before an assert reads the page); signUp: create a throwaway account through the sign-up spec of tests/api/_auth.ts (value empty; not where mutations are off); do: one intent for agent.do; assert: one claim for agent.assert; expectUrl: the path or path prefix the url shows, e.g. /categories/widgets (/ for the site's root), never a pattern; expectTitle: the title contains this text" },
+          kind: { type: "string", enum: STEP_KINDS, description: "goto: open the starting page (the first step only; every later page is reached with a do that clicks its link or button, the way a user gets there); login: sign in as a product.yaml account; wrongPassword: sign in as that account with a wrong password, expecting the failure; loginError: a substring of the error that wrongPassword returned (what the session banner reported; an error toast may be gone before an assert reads the page); signUp: create a throwaway account through the sign-up spec of tests/api/_auth.ts (value empty; not where mutations are off); do: one intent for agent.do; assert: one claim for agent.assert; expectUrl: the path or path prefix the url shows, e.g. /categories/widgets (/ for the site's root), never a pattern; expectTitle: the title contains this text; the mail steps, where the product summary names a mailbox, on the test's own address (a signUp or a mailFill gives the product it): mailFill: type that address into the page's email field (value empty); mailOpen: open the link captioned value of the letter whose subject has subject (no subject: the newest letter with such a link); mailExpect: the letter whose subject has subject came and says value (value empty: that it came); mailCode: type the 6-digit code of the letter whose subject has subject (no subject: the newest letter with a code) into the page's field for it (value empty)" },
           value: { type: "string" },
+          subject: { type: "string", description: "mailOpen, mailExpect, mailCode: words of the letter's subject as it shows them; leave it out for every other kind" },
         },
         required: ["kind", "value"],
         additionalProperties: false,
@@ -761,24 +800,41 @@ function onProduct(path: string, what = "path"): void {
   if (!sitePath(path)) throw new Error(`refused: ${what} must stay on the environment's own host, and ${JSON.stringify(path)} names another`);
 }
 
-export function checkSteps(raw: unknown, accounts: string[], secrets: string[] = []): TestStep[] {
+/** A step's subject, where it names one: the empty one a model sends for another kind is none. */
+const subjectOf = (s: TestStep): string | undefined => (typeof s.subject === "string" && s.subject.trim() !== "" ? s.subject.trim() : undefined);
+/** The steps whose value may be empty: what they type or check needs no words. */
+const BARE: StepKind[] = ["signUp", "mailFill", "mailCode", "mailExpect"];
+
+/** `mailbox`: product.yaml has one, so the mail steps can read the test's letters. */
+export function checkSteps(raw: unknown, accounts: string[], secrets: string[] = [], mailbox = false): TestStep[] {
   const steps = raw as TestStep[];
   if (!Array.isArray(steps) || steps.length === 0) throw new Error("refused: a test needs at least one step");
   for (const [i, s] of steps.entries()) {
     const at = `step ${i + 1}`;
-    if (typeof s.value !== "string" || (s.value.trim() === "" && s.kind !== "signUp")) throw new Error(`refused: ${at} has an empty value`);
+    const subject = subjectOf(s);
+    if (typeof s.value !== "string" || (s.value.trim() === "" && !BARE.includes(s.kind))) throw new Error(`refused: ${at} has an empty value`);
     // ponytail: a substring like the transcript's redactor; a word-boundary match if an account value that is a common word gets in the way.
-    if (s.kind !== "login" && s.kind !== "wrongPassword" && carries(s.value, secrets)) throw new Error(`refused: ${at}: it carries an account value or a secret (an account field of product.yaml or an env value the config names): describe it instead ("the header shows the signed-in member's email"), never quote it`);
+    if ((s.kind !== "login" && s.kind !== "wrongPassword" && carries(s.value, secrets)) || carries(subject ?? "", secrets)) throw new Error(`refused: ${at}: it carries an account value or a secret (an account field of product.yaml or an env value the config names): describe it instead ("the header shows the signed-in member's email"), never quote it`);
     if (s.kind === "goto" && !sitePath(s.value)) throw new Error(`refused: ${at}: goto takes a path of the product starting with /, not ${JSON.stringify(s.value)}`);
     if (s.kind === "goto" && i > 0) throw new Error(`refused: ${at}: goto opens the starting page only (the first step); reach ${JSON.stringify(s.value.trim())} the way a user does: a do step that clicks the link or button that leads there`);
     if (s.kind === "expectUrl" && !URL_PATH.test(s.value.trim())) throw new Error(`refused: ${at}: expectUrl takes a path or a path prefix such as /categories/widgets (/ for the site's root), not ${JSON.stringify(s.value)}`);
     if ((s.kind === "login" || s.kind === "wrongPassword") && !accounts.includes(s.value)) throw new Error(`refused: ${at}: ${s.kind} names an account of product.yaml (${accounts.join(", ") || "none"}), not ${JSON.stringify(s.value)}`);
     if (s.kind === "wrongPassword" && steps.slice(0, i).some((x) => x.kind === "wrongPassword")) throw new Error(`refused: ${at}: one wrongPassword step per test`);
     if (s.kind === "loginError" && !steps.slice(0, i).some((x) => x.kind === "wrongPassword")) throw new Error(`refused: ${at}: loginError checks the error a wrongPassword step returned; put the wrongPassword step before it`);
+    if (subject !== undefined && s.kind !== "mailOpen" && s.kind !== "mailExpect" && s.kind !== "mailCode") throw new Error(`refused: ${at}: only mailOpen, mailExpect and mailCode name a letter by its subject`);
+    if (!MAIL_KINDS.includes(s.kind)) continue;
+    if (!mailbox) throw new Error(`refused: ${at}: a mail step reads the test's own letters, and ${PRODUCT_FILE} has no mailbox: ${MAILBOX_SHAPE}`);
+    if (s.kind === "mailFill" && s.value.trim() !== "") throw new Error(`refused: ${at}: mailFill takes no value: it types the test's own address`);
+    if (s.kind === "mailCode" && s.value.trim() !== "") throw new Error(`refused: ${at}: mailCode takes no value: it types the code the letter shows`);
+    if (s.kind === "mailExpect" && subject === undefined) throw new Error(`refused: ${at}: mailExpect names its letter by a part of its subject`);
+    if (s.kind !== "mailFill" && !steps.slice(0, i).some((x) => x.kind === "signUp" || x.kind === "mailFill")) throw new Error(`refused: ${at}: ${s.kind} reads the letters of the test's own address, which the product has only from a signUp or a mailFill before it`);
   }
   if (steps[0]!.kind !== "goto") throw new Error("refused: the first step must be a goto");
-  if (!steps.some((s) => s.kind === "assert" || s.kind === "loginError" || s.kind === "expectUrl" || s.kind === "expectTitle")) throw new Error("refused: a test needs at least one assert, loginError, expectUrl or expectTitle");
-  return steps.map((s) => ({ kind: s.kind, value: s.value.trim() }));
+  if (!steps.some((s) => s.kind === "assert" || s.kind === "loginError" || s.kind === "expectUrl" || s.kind === "expectTitle" || s.kind === "mailExpect")) throw new Error("refused: a test needs at least one assert, loginError, expectUrl, expectTitle or mailExpect");
+  return steps.map((s) => {
+    const subject = subjectOf(s);
+    return { kind: s.kind, value: s.value.trim(), ...(subject === undefined ? {} : { subject }) };
+  });
 }
 
 /** Put a file back as it was: its earlier content, or gone when there was none. */
@@ -1005,7 +1061,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     for (const [part, text] of [["path", p], ["body", b ?? ""]]) if (carries(text as string, secrets)) throw new Error(`refused: the ${what}${part} carries an account value or a secret (an account field of product.yaml or an env value the config names): send an account's values with account and fields, read at run time and never written`);
   };
   const hide = redactor(secrets);
-  const validateSteps = (raw: unknown): TestStep[] => checkSteps(raw, Object.keys(product.accounts), secrets);
+  const validateSteps = (raw: unknown): TestStep[] => checkSteps(raw, Object.keys(product.accounts), secrets, product.mailbox !== undefined);
 
   /** The session's recording entries matched to the test's do and assert steps by index and text. */
   function carried(steps: TestStep[]): Map<number, Entry> {
@@ -1302,6 +1358,16 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: (a) => openOrFail().do(String(a.intent)) },
     { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence quoted; a claim the page does not prove is an error.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"') }, ["claim"]), run: (a) => openOrFail().assert(String(a.claim)) },
     { name: "snapshot", description: "The open session's page as the executor sees it: url, title, numbered elements, visible text.", schema: object({}), run: () => openOrFail().snapshot() },
+    ...(product.mailbox === undefined
+      ? []
+      : [
+          {
+            name: "mail",
+            description: "A mail step on the open session, as write_test will have it, on the session's own address (the banner names it; open_session's signUp signs up at it): mailFill types the address into the page's email field; mailOpen opens the link captioned value of the letter whose subject has subject; mailExpect checks that the letter whose subject has subject came and says value (value empty: answers with what it says); mailCode types the letter's 6-digit code into the page's field for it and presses Enter. Each waits up to two minutes for its letter.",
+            schema: object({ kind: { type: "string", enum: MAIL_KINDS }, subject: str("Words of the letter's subject as it shows them (mailOpen, mailCode: leave it out for the newest letter with such a link or a code)"), value: str("mailOpen: words of the link's caption; mailExpect: words the letter says") }, ["kind"]),
+            run: (a: Record<string, unknown>) => openOrFail().mail({ kind: String(a.kind), ...(a.subject === undefined ? {} : { subject: String(a.subject) }), value: a.value === undefined ? "" : String(a.value) }),
+          },
+        ]),
     {
       name: "close",
       description: "Close the session; the successful do and assert steps stay recorded for write_test.",

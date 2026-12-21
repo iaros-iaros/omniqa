@@ -212,6 +212,28 @@ function markLoginFields(o: { kind: "email" | "phone" | "user"; marked: boolean 
   return { who: who !== null, codes: codes.length, boxes, signature: first !== undefined && (first.name !== "" || first.id !== "" || first.autocomplete !== "") ? called(first) : "" };
 }
 
+/** Types who signs in into the open page's field of its kind, as a sign-in without a password does: a test's mail step types its address so. */
+export async function fillWho(page: PageLike, kind: "email" | "phone" | "user", value: string): Promise<void> {
+  await page.locator("input:visible").first().waitFor({ timeout: 10_000 });
+  const found = await page.evaluate(markLoginFields, { kind, marked: false });
+  if (!found.who) throw new Error(`no field on ${page.url()} to type the ${kind === "user" ? "user name" : kind} into`);
+  await page.locator('[data-omniqa-login="who"]').fill(value);
+}
+
+/**
+ * Types a one-time code into the field, or the boxes, of the open page that ask for it, then presses Enter for a page that
+ * waits for it, as a sign-in without a password does: a test's mail step types a letter's code so.
+ */
+export async function fillCode(page: PageLike, code: string): Promise<void> {
+  await page.locator("input:visible").first().waitFor({ timeout: 10_000 });
+  const found = await page.evaluate(markLoginFields, { kind: "email", marked: true });
+  if (found.codes === 0) throw new Error(`no field on ${page.url()} asks for the code`);
+  const fields = page.locator('[data-omniqa-login="code"]');
+  if (found.boxes) for (const [i, character] of [...code].slice(0, found.codes).entries()) await fields.nth(i).fill(character);
+  else await fields.first().fill(code);
+  await fields.nth(found.boxes ? Math.min(code.length, found.codes) - 1 : 0).press("Enter", { timeout: 2_000 }).catch(() => undefined);
+}
+
 /** Whether the open page still asks for the sign-in: a field that was marked is shown, or one called as the code's field was (the page a wrong code leads back to is a new one). Runs in the page. */
 function asksToSignIn(signature: string): boolean {
   // oxlint-disable-next-line unicorn/consistent-function-scoping -- the function is sent to the page as it is written: it carries what it calls

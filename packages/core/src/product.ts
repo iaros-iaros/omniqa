@@ -114,8 +114,18 @@ export interface Product {
   test_repos?: string[];
   /** Documentation sources: local files or directories (markdown, HTML, text; PDF through pdftotext) or urls. */
   docs?: string[];
+  /** The mailbox whose letters a test reads: a letter's link, its code, what it says. */
+  mailbox?: Mailbox;
   /** Free-form sections filled by ingest and crawl, e.g. routes, entities, features. */
   [section: string]: unknown;
+}
+
+/** A mailbox on Mailpit's API: where it answers, its sign-in (both or neither), and the address of a test's letters, `{random}` the part each test makes its own. */
+export interface Mailbox {
+  url: string;
+  user?: string;
+  password?: string;
+  address: string;
 }
 
 export const PRODUCT_FILE = join(".omniqa", "product.yaml");
@@ -251,9 +261,31 @@ function parseEnvironment(name: string, v: unknown, env: Env): Environment {
   };
 }
 
-/** What of a product no line, transcript or report may show: every value of its accounts, and the sign-in of each environment that sits behind HTTP authentication. */
-export function productSecrets(product: Pick<Product, "accounts" | "environments">): string[] {
-  return [...new Set([...Object.values(product.accounts).flatMap((fields) => Object.values(fields)), ...Object.values(product.environments).flatMap((e) => (e.httpAuth === undefined ? [] : [e.httpAuth.username, e.httpAuth.password]))])];
+/** What of a product no line, transcript or report may show: every value of its accounts, the sign-in of each environment that sits behind HTTP authentication, and the mailbox's. */
+export function productSecrets(product: Pick<Product, "accounts" | "environments" | "mailbox">): string[] {
+  const mailbox = product.mailbox?.password === undefined ? [] : [product.mailbox.user ?? "", product.mailbox.password];
+  return [...new Set([...Object.values(product.accounts).flatMap((fields) => Object.values(fields)), ...Object.values(product.environments).flatMap((e) => (e.httpAuth === undefined ? [] : [e.httpAuth.username, e.httpAuth.password])), ...mailbox])];
+}
+
+export const MAILBOX_SHAPE = 'mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "qa_{random}@$MAIL_DOMAIN" }';
+
+/**
+ * `mailbox:` as written, its variables set: the shape is checked on what is written, so the plan stage, which reads a variable
+ * not set yet as empty, still loads it.
+ * ponytail: Mailpit's API only; a `kind:` beside url once another service is wanted.
+ */
+function parseMailbox(v: unknown, env: Env): Mailbox | undefined {
+  if (v === undefined) return undefined;
+  if (!isRecord(v)) fail(`mailbox must be a mapping: ${MAILBOX_SHAPE}`);
+  if (v.url === undefined || v.address === undefined) fail(`mailbox needs url and address: ${MAILBOX_SHAPE}`);
+  if ((v.user === undefined) !== (v.password === undefined)) fail("mailbox.user and mailbox.password go together: the sign-in of the mailbox's API, or neither");
+  if (v.password !== undefined && (typeof v.password !== "string" || !v.password.startsWith("$"))) fail("mailbox.password must be a $VAR reference (the name of an environment variable): product.yaml is tracked in git and shown to the models");
+  const url = String(v.url);
+  if (!url.startsWith("$") && !/^https?:$/.test(URL.parse(url)?.protocol ?? "")) fail(`mailbox.url must be the http(s) address of the mailbox's API, or a $VAR reference: ${JSON.stringify(url)}`);
+  const written = String(v.address);
+  if (!/^[^@\s]*\{random\}[^@\s]*@[^@\s]+$/.test(written)) fail(`mailbox.address must be an address with {random} where each test's own part goes (demo_{random}@$MAIL_DOMAIN): ${JSON.stringify(written)}`);
+  const address = written.replace(/\$([A-Z_][A-Z0-9_]*)/g, (_, name: string) => resolveVar("mailbox.address", `$${name}`, env));
+  return { url: resolveVar("mailbox.url", url, env), ...(v.user === undefined ? {} : { user: resolveVar("mailbox.user", v.user, env), password: resolveVar("mailbox.password", v.password, env) }), address };
 }
 
 /** The accounts with their fields, and where those that say so exist: `environments` is no field, so no value a line hides. */
@@ -323,12 +355,13 @@ function parseCrawl(v: unknown, accounts: Record<string, unknown>): CrawlConfig 
 export function parseProduct(text: string, env: Env): Product {
   const doc: unknown = parse(text);
   if (!isRecord(doc)) fail("top level must be a mapping");
-  const { name, environments, accounts, roles, crawl, repos, test_repos, docs, ...sections } = doc;
+  const { name, environments, accounts, roles, crawl, repos, test_repos, docs, mailbox, ...sections } = doc;
   if (typeof name !== "string" || name === "") fail('"name" is required');
   if (!isRecord(environments) || Object.keys(environments).length === 0) fail('"environments" needs at least one entry');
   const parsedEnvironments: Record<string, Environment> = {};
   for (const [envName, raw] of Object.entries(environments)) parsedEnvironments[envName] = parseEnvironment(envName, raw, env);
   const parsed = parseAccounts(accounts, env, Object.keys(parsedEnvironments));
+  const box = parseMailbox(mailbox, env);
   return {
     ...sections,
     name,
@@ -340,6 +373,7 @@ export function parseProduct(text: string, env: Env): Product {
     ...(repos === undefined ? {} : { repos: stringList("repos", repos) }),
     ...(test_repos === undefined ? {} : { test_repos: stringList("test_repos", test_repos) }),
     ...(docs === undefined ? {} : { docs: stringList("docs", docs) }),
+    ...(box === undefined ? {} : { mailbox: box }),
   };
 }
 

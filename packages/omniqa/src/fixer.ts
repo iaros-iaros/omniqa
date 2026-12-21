@@ -48,6 +48,9 @@ export function parseSteps(block: string): TestStep[] | undefined {
     const claim = quoted(/^await agent\.assert\((".*")\);$/);
     const url = /^await expect\(page\)\.toHaveURL\(\/(.*)\/\);$/.exec(line)?.[1];
     const title = /^await expect\(page\)\.toHaveTitle\(\/(.*)\/\);$/.exec(line)?.[1];
+    const opened = /^await mail\.open\((?:undefined|\/((?:[^/\\]|\\.)*)\/i), \/((?:[^/\\]|\\.)*)\/i\);$/.exec(line);
+    const expected = /^await mail\.expect\(\/((?:[^/\\]|\\.)*)\/i(?:, (".*"))?\);$/.exec(line);
+    const code = /^await mail\.code\((?:\/((?:[^/\\]|\\.)*)\/i)?\);$/.exec(line);
     if (goto !== undefined) steps.push({ kind: "goto", value: goto });
     else if (wrong !== undefined) steps.push({ kind: "wrongPassword", value: wrong });
     else if (loginError !== undefined) steps.push({ kind: "loginError", value: unregex(loginError) });
@@ -58,6 +61,10 @@ export function parseSteps(block: string): TestStep[] | undefined {
     else if (line === ROOT_URL || line === OLD_ROOT_URL) steps.push({ kind: "expectUrl", value: "/" });
     else if (url !== undefined) steps.push({ kind: "expectUrl", value: unregex(url) });
     else if (title !== undefined) steps.push({ kind: "expectTitle", value: unregex(title) });
+    else if (line === "await mail.fill();") steps.push({ kind: "mailFill", value: "" });
+    else if (opened !== null) steps.push({ kind: "mailOpen", ...(opened[1] === undefined ? {} : { subject: unregex(opened[1]) }), value: unregex(opened[2] as string) });
+    else if (expected !== null) steps.push({ kind: "mailExpect", subject: unregex(expected[1] as string), value: expected[2] === undefined ? "" : (JSON.parse(expected[2]) as string) });
+    else if (code !== null) steps.push({ kind: "mailCode", ...(code[1] === undefined ? {} : { subject: unregex(code[1]) }), value: "" });
     else return undefined;
   }
   return steps;
@@ -217,7 +224,7 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
             if (fix.decision !== "intended") throw new Decided(fix);
             let steps: TestStep[];
             try {
-              steps = checkSteps(fix.steps, accounts, secrets);
+              steps = checkSteps(fix.steps, accounts, secrets, product.mailbox !== undefined);
               await writeBlock(c, file, renderE2eTest(c, steps), "e2e");
             } catch (err) {
               out(`  ${c.id} round ${round}: intended — ${firstLine(fix.reasoning)}; rewrite ${firstLine((err as Error).message)}`);

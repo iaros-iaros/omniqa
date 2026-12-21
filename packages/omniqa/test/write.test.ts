@@ -8,16 +8,16 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { ACCOUNTS_FILE, addCases, buildPlan, ModelUnreachable, parsePlan, parseProduct, readState, recordOnboarding, recordPlan, writePlan, type Plan, type PlanCase } from "@omniqa/core";
+import { ACCOUNTS_FILE, addCases, buildPlan, MAILBOX_SHAPE, ModelUnreachable, parsePlan, parseProduct, readState, recordOnboarding, recordPlan, writePlan, type Plan, type PlanCase } from "@omniqa/core";
 import { requestApi } from "@omniqa/browser";
 import { parseSignUp, signUpWith, tearDown, type SignUpSpec } from "../src/auth.ts";
 import { accountsOwed } from "../src/accounts.ts";
 import { loadSkill } from "../src/skills.ts";
-import { accountsLine, captureApi, caseGrep, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, writingEnvironment } from "../src/writer.ts";
+import { accountsLine, captureApi, caseGrep, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, type TestStep, writingEnvironment } from "../src/writer.ts";
 import { runEnv } from "../src/commands/test.ts";
 import { grepPattern } from "../src/devices.ts";
 import { unreachableStop, writeCases } from "../src/commands/write.ts";
-import { fakeModelServer, fakeProject, flat, gitIn, gitProject, runCli, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
+import { fakeModelServer, fakeProject, filesHolding, flat, gitIn, gitProject, mailpit, runCli, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
 
 const c = (title: string, priority: "P0" | "P1" | "P2", tiers: ("dev" | "prod")[], extra: Partial<{ type: "e2e" | "api"; mutating: boolean; preconditions: string }> = {}) => ({ title, type: extra.type ?? "e2e", priority, tiers, mutating: extra.mutating ?? false, preconditions: extra.preconditions ?? "", knowledge: ["crawl/home.md › Page"], routes: ["/"] }) as const;
 /** A case of the helpers here as write_plan takes it: its one tier (the last of the list it was given), and the tags a planner's answer carries. */
@@ -105,6 +105,58 @@ test("renderE2eTest renders the password flows (a wrong-password login expecting
   const rule = "a case on the read-only production tier may only follow links and read";
   assert.equal(readOnlyViolation([{ kind: "goto", value: "/" }, { kind: "wrongPassword", value: "free" }], new Map()), `step 2 ("wrong password as free") signs in with a wrong password, which types into a form: ${rule}`);
   assert.equal(readOnlyViolation([{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }], new Map()), `step 2 ("sign up") creates an account: ${rule}`);
+});
+
+/** checkSteps where product.yaml has a mailbox, one account and one secret. */
+const boxed = (raw: unknown[]) => checkSteps(raw, ["free"], ["s3cret-value"], true);
+
+test("renderE2eTest renders the mail steps on the mail fixture; checkSteps takes them where there is a mailbox, once a signUp or a typed address gave the product the test's address; readOnlyViolation names them", () => {
+  const member = makePlan().suites[0]!.cases[1]!;
+  const steps = [
+    { kind: "goto", value: "/" },
+    { kind: "signUp", value: "" },
+    { kind: "mailExpect", subject: "Confirm your email", value: "welcome aboard" },
+    { kind: "mailOpen", subject: "Confirm your email", value: "Confirm email" },
+    { kind: "mailFill", value: "" },
+    { kind: "mailCode", subject: "Your code (1/2)", value: "" },
+    { kind: "mailOpen", value: "Sign in" },
+    { kind: "mailCode", value: "" },
+    { kind: "mailExpect", subject: "Welcome", value: "" },
+  ] as TestStep[];
+  const [head, ...body] = renderE2eTest(member, steps).split("\n");
+  assert.match(head!, /async \(\{ page, signUp, mail \}\) => \{$/);
+  assert.deepEqual(body, [
+    '  await page.goto("/");',
+    "  await signUp();",
+    '  await mail.expect(/Confirm your email/i, "welcome aboard");',
+    "  await mail.open(/Confirm your email/i, /Confirm email/i);",
+    "  await mail.fill();",
+    "  await mail.code(/Your code \\(1\\/2\\)/i);",
+    "  await mail.open(undefined, /Sign in/i);",
+    "  await mail.code();",
+    "  await mail.expect(/Welcome/i);",
+    "});",
+  ]);
+  assert.deepEqual(boxed(steps), steps, "the mail steps keep their subject");
+  assert.throws(() => checkSteps(steps, ["free"]), { message: `refused: step 3: a mail step reads the test's own letters, and .omniqa/product.yaml has no mailbox: ${MAILBOX_SHAPE}` });
+  const goto = { kind: "goto", value: "/" };
+  const signUp = { kind: "signUp", value: "" };
+  const welcome = { kind: "mailExpect", subject: "Welcome", value: "" };
+  assert.throws(() => boxed([goto, { kind: "mailOpen", value: "Confirm email" }, welcome]), { message: "refused: step 2: mailOpen reads the letters of the test's own address, which the product has only from a signUp or a mailFill before it" });
+  assert.throws(() => boxed([goto, { kind: "login", value: "free" }, welcome]), { message: "refused: step 3: mailExpect reads the letters of the test's own address, which the product has only from a signUp or a mailFill before it" }, "an account of product.yaml gets its letters elsewhere");
+  assert.throws(() => boxed([goto, signUp, { kind: "mailExpect", value: "welcome" }]), { message: "refused: step 3: mailExpect names its letter by a part of its subject" });
+  assert.throws(() => boxed([goto, { kind: "login", subject: "Welcome", value: "free" }, welcome]), { message: "refused: step 2: only mailOpen, mailExpect and mailCode name a letter by its subject" });
+  assert.throws(() => boxed([goto, { kind: "mailFill", value: "someone@mail.test" }, welcome]), { message: "refused: step 2: mailFill takes no value: it types the test's own address" });
+  assert.throws(() => boxed([goto, signUp, { kind: "mailCode", value: "482913" }, welcome]), { message: "refused: step 3: mailCode takes no value: it types the code the letter shows" });
+  assert.throws(() => boxed([goto, signUp, { kind: "mailOpen", subject: "Welcome", value: "" }, welcome]), { message: "refused: step 3 has an empty value" }, "mailOpen names the link's caption");
+  assert.throws(() => boxed([goto, signUp, { kind: "mailExpect", subject: "For s3cret-value", value: "" }]), /^Error: refused: step 3: it carries an account value or a secret/, "a subject is checked like a value");
+  assert.equal(boxed([goto, signUp, welcome]).length, 3, "a letter that came is the assertion a test needs");
+  assert.throws(() => boxed([goto, signUp, { kind: "mailOpen", subject: "Welcome", value: "Start" }]), { message: "refused: a test needs at least one assert, loginError, expectUrl, expectTitle or mailExpect" });
+  const rule = "a case on the read-only production tier may only follow links and read";
+  assert.equal(readOnlyViolation([goto, { kind: "mailFill", value: "" }] as TestStep[], new Map()), `step 2 ("type the test's address") types into a form: ${rule}`);
+  assert.equal(readOnlyViolation([goto, { kind: "mailCode", value: "" }] as TestStep[], new Map()), `step 2 ("type the letter's code") types into a form: ${rule}`);
+  assert.equal(readOnlyViolation([goto, { kind: "mailOpen", value: "Confirm email" }] as TestStep[], new Map()), `step 2 ("open the letter's link Confirm email") reads a letter, which only a change on the product sends: ${rule}`);
+  assert.equal(readOnlyViolation([goto, welcome] as TestStep[], new Map()), `step 2 ("read the letter Welcome") reads a letter, which only a change on the product sends: ${rule}`);
 });
 
 test("a written test's tag is renamed in its file: its other tags, its body and the file's other tests are left alone, and two tags given one name are said once", () => {
@@ -1383,6 +1435,36 @@ test("write_signup writes the sign-up spec into _auth.ts after a trial sign-up; 
   assert.match(String((await transcriptLines()).find((l) => l.tool === "write_test")!.error), /^write_test failed: refused: step 2 \("sign up"\) creates an account: a case on the read-only production tier may only follow links and read/);
   assert.doesNotMatch(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), new RegExp(prodCase));
   assert.equal(existsSync(join(project, "tests", "prod", "e2e", "shop.e2e.ts")), false, "and nothing is written for it in the prod folder");
+});
+
+test("the writer walks a mail flow: its session signs up at an address of the mailbox and reads that address's letters, write_test writes the mail steps, and the first run reads the test's own letters", async (t) => {
+  const box = await mailpit(t, () => `${site.url}/login`);
+  const productFile = join(project, ".omniqa", "product.yaml");
+  const productYaml = await readFile(productFile, "utf8");
+  await writeFile(productFile, `${productYaml}mailbox: { url: $MAILPIT_BASE_URL, user: reader, password: $MAILPIT_PASS, address: "shop_{random}@mail.test" }\n`);
+  t.after(() => writeFile(productFile, productYaml));
+  const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A new member confirms their email from the letter", tiers: ["dev"], priority: "P1", note: "the confirmation letter" }]);
+  await writePlan(join(project, "tests", "plan.md"), next);
+  const id = added[0]!.id;
+  const steps = [{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }, { kind: "mailExpect", subject: "Confirm your email", value: "welcome aboard" }, { kind: "mailOpen", subject: "Confirm your email", value: "Confirm email" }, { kind: "expectTitle", value: "Login" }];
+  models.script("write-tests", [decide("open_session", { signUp: true }), decide("mail", { kind: "mailExpect", subject: "Confirm your email", value: "" }), decide("mail", { kind: "mailOpen", subject: "Confirm your email", value: "Confirm email" }), decide("close", {}), decide("write_test", { steps }), done("written")]);
+  models.script("review-tests", [approve]);
+  const earlier = [...site.accounts.values()];
+  const r = await runCli(["write", "--case", id], project, { MAILPIT_BASE_URL: box.url, MAILPIT_PASS: "m4il-pass" });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`\\n  ${id} round 1: writer 6 calls, session 0 calls → tests/dev/e2e/shop\\.e2e\\.ts \\(5 steps, 0 recorded\\); first run passed`));
+  const lines = await transcriptLines();
+  assert.match(String(lines.find((l) => l.tool === "open_session")!.result), /; mail to shop_[a-z0-9]+@mail\.test/, "the banner names the session's address");
+  const [read, opened] = lines.filter((l) => l.tool === "mail").map((l) => String(l.result));
+  assert.match(read!, /^the letter "Confirm your email" to shop_[a-z0-9]+@mail\.test came: Confirm your email\. Welcome aboard!/, "an empty value reads the letter out, for the writer to quote it");
+  assert.equal(opened, `opened the link captioned /Confirm email/i of the letter "Confirm your email"\nPage: ${site.url}/login — Login`);
+  const file = await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8");
+  assert.ok(file.includes(`async ({ page, signUp, mail }) => {\n  await page.goto("/");\n  await signUp();\n  await mail.expect(/Confirm your email/i, "welcome aboard");\n  await mail.open(/Confirm your email/i, /Confirm email/i);\n  await expect(page).toHaveTitle(/Login/);\n});`), file);
+  assert.equal(box.asked.filter((a) => a === "GET /click").length, 2, "the session and the first run each opened their own letter's link");
+  const made = [...site.accounts.values()].filter((e) => !earlier.includes(e));
+  assert.equal(made.length, 2);
+  for (const email of made) assert.match(email, /^shop_[a-z0-9]+@mail\.test$/, "the session and the first run signed up at addresses of the mailbox");
+  assert.deepEqual(await filesHolding(project, "m4il-pass"), [], "the mailbox's password is nowhere in the project");
 });
 
 test("write_api_test writes the sign-up endpoint through apiSignUp: a fresh account, and an account's email for the taken case; both replay keyless", async () => {

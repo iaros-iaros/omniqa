@@ -5,6 +5,7 @@ import { accountOn, createAgent, createMemory, createModels, describeAction, onl
 import { createBrowserSession, hostPatterns, linkedPatterns } from "@omniqa/web";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient } from "@omniqa/device";
 import { authFile, parseSignUp, signUpWith, sitePath, tearDown } from "../auth.ts";
+import { createMail, newAddress, pattern, type MailPage } from "../mail.ts";
 import { hasKnowledge, indexProject } from "../commands/reindex.ts";
 import { dotenv } from "../commands/test.ts";
 import { browserFor, resolveDevice, webContextOptions, type DeviceDescriptor } from "../devices.ts";
@@ -39,6 +40,8 @@ export interface Session {
   do(intent: string): Promise<string>;
   assert(claim: string): Promise<string>;
   snapshot(): Promise<string>;
+  /** A mail step on the session's address, as write_test writes it: what it did, and the page after it. */
+  mail(step: { kind: string; subject?: string; value: string }): Promise<string>;
   /** The recording entries of the successful do and assert calls so far, renumbered from 0 as a test would key them. */
   recording(): Record<string, Entry>;
   /** Closes the browser or the app; resolves to the spec, the recording entries and the teardown lines. */
@@ -60,9 +63,12 @@ interface Target {
   browser?: string;
   /** Close; resolves to the extra result lines (the throwaway account's teardown). */
   close(): Promise<string[]>;
+  /** The page a mail step types into and opens a letter's link in: a browser's. */
+  mailPage?: MailPage;
 }
 
-async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Product, envName: string, environment: Environment, project: string, baseUrl: string): Promise<Target> {
+/** `address`: the session's address of the mailbox, which its sign-up signs up at. */
+async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Product, envName: string, environment: Environment, project: string, baseUrl: string, address?: string): Promise<Target> {
   const devices = Object.fromEntries(config.projects.map((p) => [p.name, p.android !== undefined ? webContextOptions({ android: p.android }) : p.platform !== undefined || (p.device === undefined && p.viewport === undefined) ? undefined : webContextOptions({ ...(p.device === undefined ? {} : { descriptor: resolveDevice(p.device, p.name) }), viewport: p.viewport })]));
   const android = config.projects.find((p) => p.name === project)?.android;
   const descriptor = android === undefined ? (devices[project] as DeviceDescriptor | undefined) : undefined;
@@ -82,7 +88,7 @@ async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Pro
       const helpers = authFile(join(o.cwd, config.testDir), environment.tier);
       const spec = parseSignUp(await readFile(helpers, "utf8").catch(() => ""));
       if (spec === undefined) throw new Error(`no sign-up spec in ${relative(o.cwd, helpers)}: call write_signup first`);
-      const { response } = await signUpWith(page.api, spec, {}, { name: envName, environment });
+      const { response } = await signUpWith(page.api, spec, {}, { name: envName, environment }, address);
       if (!response.ok()) throw new Error(`the sign-up ${spec.method} ${spec.path} answered HTTP ${response.status()}`);
       await page.goto(o.path ?? "/");
       where = `on ${project} as a throwaway account signed up through ${spec.method} ${spec.path}`;
@@ -91,6 +97,7 @@ async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Pro
       engine: page.engine,
       opened: android === undefined ? baseUrl : `${baseUrl}, chrome on android`,
       where,
+      mailPage: page,
       async close() {
         // The throwaway account the session signed up goes before the browser does.
         const teardowns = (await tearDown(page.api)).map((t) => t.message);
@@ -156,7 +163,9 @@ export async function openSession(o: SessionOptions): Promise<Session> {
   await mkdir(outDir, { recursive: true });
   const recordingFile = join(outDir, "recording.json");
 
-  const target = projectConfig.platform === undefined ? await openBrowser(o, config, product, name, environment, project, baseUrl) : await openDevice(o, config, { ...projectConfig, platform: projectConfig.platform }, environment, project, baseUrl);
+  const mailbox = product.mailbox;
+  const address = mailbox === undefined ? undefined : newAddress(mailbox);
+  const target = projectConfig.platform === undefined ? await openBrowser(o, config, product, name, environment, project, baseUrl, address) : await openDevice(o, config, { ...projectConfig, platform: projectConfig.platform }, environment, project, baseUrl);
   let index: ReturnType<typeof openIndex> | undefined;
   try {
     if (hasKnowledge(o.cwd)) {
@@ -192,6 +201,8 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       redact: redactor([...secretValues(config, env), ...productSecrets(product)]),
       maxImageEdge: modelFor(config.models, "executor").maxImageEdge,
     });
+    const mailPage = target.mailPage;
+    const mail = mailbox === undefined || mailPage === undefined ? undefined : createMail({ mailbox: () => mailbox, url: () => baseUrl, page: async () => mailPage, ...(address === undefined ? {} : { address }) });
     const steps: GeneratedStep[] = [{ kind: "goto", value: "/" }, ...(o.account === undefined ? [] : [{ kind: "login" as const, value: o.account }])];
     const keys: string[] = [];
     // The agent numbers every do and assert, failed ones included; the spec keeps only the successful ones, so close() renumbers their keys.
@@ -202,7 +213,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
     };
 
     return {
-      banner: `opened ${name} (${target.opened}) ${target.where}; title ${JSON.stringify(title)}; explore ${explore ? "on" : "off"}${environment.mutations ? "" : "; read-only (mutations: false)"}${environment.deny.length === 0 ? "" : `; deny: ${environment.deny.join(", ")}`}\n${await where()}`,
+      banner: `opened ${name} (${target.opened}) ${target.where}; title ${JSON.stringify(title)}; explore ${explore ? "on" : "off"}${environment.mutations ? "" : "; read-only (mutations: false)"}${environment.deny.length === 0 ? "" : `; deny: ${environment.deny.join(", ")}`}${mail === undefined ? "" : `; mail to ${mail.address()}`}\n${await where()}`,
       async do(intent) {
         const key = stepKey(calls++, intent);
         lines.length = 0;
@@ -221,6 +232,16 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         keys.push(key);
         const entry = store.get(title, key);
         return [...lines, `holds: ${entry !== undefined && "evidence" in entry ? JSON.stringify(entry.evidence) : "yes"}`].join("\n");
+      },
+      async mail(step) {
+        if (mail === undefined) throw new Error(mailbox === undefined ? `no mailbox in ${PRODUCT_FILE}` : `mail is not available on device project ${JSON.stringify(project)}: a letter's link opens in a page`);
+        const subject = step.subject === undefined || step.subject === "" ? undefined : pattern(step.subject);
+        if (step.kind === "mailExpect") {
+          if (subject === undefined) throw new Error("mailExpect names its letter by a part of its subject");
+          return step.value === "" ? mail.expect(subject) : mail.expect(subject, step.value);
+        }
+        const did = step.kind === "mailFill" ? await mail.fill() : step.kind === "mailCode" ? await mail.code(subject) : await mail.open(subject, pattern(step.value));
+        return `${did}\n${await where()}`;
       },
       async snapshot() {
         const s = await target.engine.snapshot();

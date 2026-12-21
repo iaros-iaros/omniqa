@@ -185,6 +185,11 @@ test("secretValues names the config's env vars; instructions strip HTML comments
   assert.equal(productSummary(parseProduct("name: S\nenvironments:\n  dev: { url: https://d }\n", {})), "Product: S\nEnvironments: dev https://d (dev, mutations on, explore on)");
 });
 
+test("productSummary says where a product has a mailbox: each test reads the letters of an address of its own", () => {
+  const product = parseProduct('name: S\nenvironments:\n  dev: { url: https://d }\nmailbox: { url: https://mail.test, address: "qa_{random}@mail.test" }\n', {});
+  assert.equal(productSummary(product).split("\n")[2], "Mailbox: each test has an address of its own and reads its letters (the mail steps); signUp signs up at it");
+});
+
 test("productSummary names device projects with their platform and app", () => {
   assert.match(productSummary(parseProduct("name: S\nenvironments:\n  dev: { url: https://d }\n", {}), [{ name: "desktop" }, { name: "ios", platform: "ios", app: "com.apple.MobileAddressBook" }]), /\nProjects: desktop, ios \(ios com\.apple\.MobileAddressBook\)$/);
 });
