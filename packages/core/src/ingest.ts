@@ -4,7 +4,8 @@ import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/pr
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { unattendedEnv } from "./git.ts";
+import { parseRemote, unattendedEnv } from "./git.ts";
+import { PRODUCT_FILE } from "./product.ts";
 import { dissectStatic, isAuthName, renderStaticSections, STATIC_FORMAT, type StaticCaps, type StaticFacts } from "./dissect/static.ts";
 import type { Models } from "./model.ts";
 import type { JsonSchema } from "./schema.ts";
@@ -409,24 +410,41 @@ export function repoDirsOf(cwd: string, product: { repos?: string[] }): Record<s
 /** What git says when it wanted a sign-in and had none to give: no credentials, no askpass, and no terminal to ask. */
 const SIGN_IN = /could not read (Username|Password)|Authentication failed/;
 
+/** How a source of git commands is reached: its clone's environment, the variable whose token signs in, and whether it is a repository of tests. */
+interface Reach {
+  gitEnv?: NodeJS.ProcessEnv;
+  tokenEnv?: string;
+  tests?: boolean;
+}
+
+/**
+ * What a repository of tests that asks for a sign-in is told: its ssh url, which git reads with this machine's key (only commands
+ * run on a machine read the team's tests, never CI), or the product's token, which must then read the product's repository too.
+ */
+function testsSignIn(url: string, tokenEnv: string | undefined): string {
+  const remote = parseRemote(url);
+  const ssh = remote === undefined ? "its ssh url" : `its ssh url, git@${remote.host}:${remote.path}.git,`;
+  return `: give ${ssh} under test_repos: in ${PRODUCT_FILE} (git reads it with this machine's ssh key)${tokenEnv === undefined ? "" : `, or set ${tokenEnv} to a token that reads it and the product's repository`}`;
+}
+
 /**
  * A git command that reads `source` over the network (the clone, the pull) from `dir`: nothing is asked on the terminal, where
  * no one would see the question under omniqa's lines and wait, and a repository that asks for a sign-in is said with the
- * variable whose token gives one (`tokenEnv`) instead of in git's words.
+ * variable whose token gives one (`tokenEnv`), and for a repository of tests its ssh url, instead of in git's words.
  */
-async function reach(source: string, args: string[], dir: string, o: { gitEnv?: NodeJS.ProcessEnv; tokenEnv?: string }): Promise<void> {
+async function reach(source: string, args: string[], dir: string, o: Reach): Promise<void> {
   try {
     await run("git", args, await unattendedEnv(dir, { ...process.env, ...o.gitEnv }));
   } catch (err) {
     if (!SIGN_IN.test((err as Error).message)) throw err;
     const url = source.replace(/:\/\/[^@/\s]+@/, "://");
-    throw new Error(`${url} asks for a sign-in${o.tokenEnv === undefined ? ", and omniqa has no token for it: clone it yourself and give its folder in repos:" : `: set ${o.tokenEnv} to a token that can read it`}`, { cause: err });
+    throw new Error(`${url} asks for a sign-in${o.tests === true ? testsSignIn(url, o.tokenEnv) : o.tokenEnv === undefined ? ", and omniqa has no token for it: clone it yourself and give its folder in repos:" : `: set ${o.tokenEnv} to a token that can read it`}`, { cause: err });
   }
 }
 
 /** A git url's shallow clone in `dir`. Shallow: the map reads the tree, and a later pull still lists the diff from the commit the clone had. A local path goes through file:// because git ignores --depth on a plain local clone. */
 // ponytail: no time limit, since a big repository's first clone takes minutes; git's http.lowSpeedLimit and http.lowSpeedTime if a stalled connection ever holds one.
-async function clone(source: string, dir: string, o: { gitEnv?: NodeJS.ProcessEnv; tokenEnv?: string } = {}): Promise<void> {
+async function clone(source: string, dir: string, o: Reach = {}): Promise<void> {
   await mkdir(dirname(dir), { recursive: true });
   await reach(source, ["clone", "-q", "--depth", "1", existsSync(source) ? pathToFileURL(resolve(source)).href : source, dir], dirname(dir), o);
 }
@@ -454,7 +472,7 @@ export async function fetchRepos(cwd: string, product: { repos?: string[] }, git
  * `<knowledgeDir>/../repos`), made where it is not there yet and pulled where it is. A pull that fails leaves the clone as it was,
  * read as it is (`reading`: what the line says is done with it).
  */
-async function checkout(o: Pick<IngestOptions, "source" | "knowledgeDir" | "reposDir" | "gitEnv" | "tokenEnv">, log: (line: string) => void, reading: string): Promise<{ dir: string; name: string }> {
+async function checkout(o: Pick<IngestOptions, "source" | "knowledgeDir" | "reposDir" | "gitEnv" | "tokenEnv"> & Pick<Reach, "tests">, log: (line: string) => void, reading: string): Promise<{ dir: string; name: string }> {
   if (!isGitUrl(o.source)) return { dir: resolve(o.source), name: basename(resolve(o.source)) };
   const name = repoName(o.source);
   const dir = join(o.reposDir ?? join(dirname(o.knowledgeDir), "repos"), name);
@@ -565,7 +583,7 @@ export interface TestsResult {
  * does it.
  */
 export async function ingestTests(o: Pick<IngestOptions, "source" | "knowledgeDir" | "reposDir" | "gitEnv" | "tokenEnv" | "log">): Promise<TestsResult> {
-  const { dir, name } = await checkout(o, o.log ?? (() => undefined), "reading");
+  const { dir, name } = await checkout({ ...o, tests: true }, o.log ?? (() => undefined), "reading");
   const listed = await listFiles(dir);
   const sections: string[] = [];
   let files = 0;
