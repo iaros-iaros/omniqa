@@ -537,6 +537,8 @@ git repository), then the interview (section 4.2) and `cd` into the folder.
 - **Native apps**: per platform the app and where it runs: [devices.md](devices.md).
 - **Accounts**: not asked. The plan stage looks for them in the repositories and the documentation and asks before it
   adds one ([test accounts](reference.md#test-accounts)).
+- **A mailbox**: not asked either. Where your team's tests read their letters in Mailpit, the plan stage offers the same
+  mailbox; else add `mailbox:` to `.omniqa/product.yaml` for the flows a letter proves ([a mailbox](reference.md#a-mailbox)).
 - **Models**: section 6.
 - **Anything else the agents should know**: what the questions above could not take (production signs in through Google
   only; test accounts have no payment method), one note a line; it lands outside the comment of `.omniqa/instructions.md`,

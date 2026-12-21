@@ -1217,6 +1217,43 @@ flow that deletes an account or changes how it signs in runs on a new account th
 one, unless the team's tests do it on a listed one; where no test can make an account there, the flow is left out with
 that reason.
 
+### A mailbox
+
+Where the product sends letters (a link that confirms an address, a one-time code, a reset link), `mailbox:` in
+`.omniqa/product.yaml` names the [Mailpit](https://mailpit.axllent.org) server the tests read them in:
+
+```yaml
+mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "qa_{random}@$MAIL_DOMAIN" }
+```
+
+`url` is the server's address; `user` and `password` its basic authentication, both or neither, by variable; `address`
+the shape of a test's own address, `{random}` the part each test makes new (the mail host delivers every address of the
+domain to that server). Each test then has an address of its own, the `signUp` fixture signs up at it, and the `mail`
+fixture reads its letters:
+
+| Call | Does |
+|---|---|
+| `mail.address()` | the test's address |
+| `await mail.fill()` | types it into the page's email field |
+| `await mail.expect(/Welcome/i, "Confirm your email")` | waits for the letter whose subject matches, up to two minutes that do not count against the test's time, and fails where it does not say each text |
+| `await mail.open(/Welcome/i, /Confirm/i)` | opens the one link of the letter captioned that way; a tracked link is followed to the product's host first |
+| `await mail.code(/Your code/i)` | types the letter's six-digit code into the page's code field |
+
+The writer walks them in its session as steps (`mailFill`, `mailExpect`, `mailOpen`, `mailCode`), and the fixer reads them
+back. The planner plans the flows a letter proves, on environments whose mutations are on: a new account signs up and
+confirms its address, a code signs it in, a reset link opens the form for a new password (a step types no password, so
+the test ends there). A letter to an account of `.omniqa/test-accounts.yaml` is never read: its mailbox is not the
+test's. Without a mailbox those flows are left out with that reason. A device project has no `mail` fixture.
+
+Where the team's tests read Mailpit, [their read](#the-teams-tests-read-whole) reports the names of its variables
+(`- mailbox: Mailpit, in e2e/mailbox.ts; url $MAILPIT_BASE_URL; user $MAILPIT_USER; password $MAILPIT_PASS; domain $MAIL_DOMAIN; start "shop"`,
+`start` where their mail host takes only addresses that start so), and the `plan` stage asks once, under `Mailbox`, while
+`product.yaml` has none: `Your team's tests read mail through Mailpit (MAILPIT_BASE_URL, MAILPIT_USER, MAILPIT_PASS,
+MAIL_DOMAIN): use the same mailbox? [Y/n]`. Yes appends the line above (with `shop_omniqa_{random}` as the address's own
+part), adds the names to `.env.example` and prints the steps that give them values: copy them from the team's tests'
+`.env`, and add them where the CI host keeps its variables (on GitHub, also to the env of the test jobs). Another
+service gets a line saying OmniQA reads Mailpit only.
+
 ### Hosts the product links to
 
 A product reaches past its own hosts: a sign-in at an identity provider, a mail catcher a flow reads its code in, an API
