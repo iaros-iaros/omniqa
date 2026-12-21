@@ -3,10 +3,10 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, MAILBOX_SHAPE, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, reachRepos, testsGitEnv, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, productSecrets } from "@omniqa/core";
+import { ACCOUNTS_FILE, addAccounts, MAILBOX_FILE, mailboxShape, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, reachRepos, testsGitEnv, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, type MailService, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, launchBrowser, signsIn, type BrowserLike } from "@omniqa/web";
 import { accountEntries, accountsOwed, addedLine, findAccounts, productVars, type FoundAccount } from "../accounts.ts";
-import { readSuite, suiteAccounts, suiteMailbox } from "../team-tests.ts";
+import { readSuite, suiteAccounts, suiteMailbox, type SuiteMailbox } from "../team-tests.ts";
 import { SECRETS_PAGE } from "../jobs.ts";
 import { createPlanner, OutOfSteps } from "../planner.ts";
 import { pageRenderer, SAVE_IT } from "../knowledge.ts";
@@ -345,35 +345,57 @@ const yamlValue = (v: string): string => (v.startsWith("$") ? v : JSON.stringify
 const listed = (names: string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /**
- * Where product.yaml has no mailbox and a read of the team's tests found them reading Mailpit: one question, and yes writes
- * the mailbox into product.yaml as names of variables, the names into .env.example, and the steps that give them values (none
- * passes through here). Another service is said, and so is a Mailpit the read found no address or domain of. The end of piped
- * input is a no. Returns whether product.yaml changed.
+ * The services OmniQA reads letters on, by the name their own pages give them: the keys of a line in product.yaml with the
+ * part of the read each one is written from, and the parts there is no line without, as a sentence names each.
+ */
+const OFFERED: Record<Exclude<MailService, "custom">, { name: string; keys: [string, keyof SuiteMailbox][]; needs: [keyof SuiteMailbox, string][] }> = {
+  mailpit: { name: "Mailpit", keys: [["url", "url"], ["user", "user"], ["password", "password"]], needs: [["url", "address of its API"], ["domain", "domain of their addresses"]] },
+  mailhog: { name: "MailHog", keys: [["url", "url"], ["user", "user"], ["password", "password"]], needs: [["url", "address of its API"], ["domain", "domain of their addresses"]] },
+  mailosaur: { name: "Mailosaur", keys: [["server", "id"], ["key", "password"]], needs: [["id", "server id"], ["password", "API key"]] },
+  mailtrap: { name: "Mailtrap", keys: [["inbox", "id"], ["token", "password"]], needs: [["id", "inbox id"], ["password", "API token"], ["domain", "domain of their addresses"]] },
+};
+
+/**
+ * Where product.yaml has no mailbox and a read of the team's tests found the service they read letters on: for one OmniQA
+ * reads, one question, and yes writes the mailbox into product.yaml as names of variables, the names into .env.example, and
+ * the steps that give them values (none passes through here). A box the read found too little of is said, and so is a
+ * service OmniQA has no reader of, with the steps that read it through .omniqa/mailbox.ts. The end of piped input is a no.
+ * Returns whether product.yaml changed.
  */
 async function offerMailbox(cwd: string, o: StageOptions, product: Product): Promise<boolean> {
   if (product.mailbox !== undefined || o.approve === true) return false;
-  const found = await suiteMailbox(cwd, product);
-  if (found === undefined) return false;
+  const read = await suiteMailbox(cwd, product);
+  if (read === undefined) return false;
   say(o, heading("Mailbox"));
-  if (!/mailpit/i.test(found.service)) {
-    say(o, indented(`Your team's tests read mail through ${found.service}, which OmniQA cannot read (Mailpit only): the flows a letter proves stay out of the plan.`));
+  const address = (domain: string): string => `${read.start === undefined ? "" : `${read.start}_`}omniqa_{random}@${domain}`;
+  const service = (Object.keys(OFFERED) as (keyof typeof OFFERED)[]).find((s) => read.service.toLowerCase().includes(s));
+  if (service === undefined) {
+    const steps = [`write ${MAILBOX_FILE}, which reads a test's letters (docs/reference.md#a-mailbox)`, `add mailbox: { service: custom, address: ${JSON.stringify(address(read.domain ?? "<domain>"))} } to ${PRODUCT_FILE}`];
+    say(o, [...indented(`Your team's tests read mail through ${read.service} (${read.repo} › ${read.file}), which OmniQA has no reader of. To plan the flows a letter proves:`), ...table(steps.map((step, i) => [String(i + 1), step]), { paint: [dim, todo] })]);
     return false;
   }
-  if (found.url === undefined || found.domain === undefined) {
-    say(o, indented(`Your team's tests read mail through Mailpit (${found.repo} › ${found.file}), and the read found no ${found.url === undefined ? "address of its API" : "domain of their addresses"}: to plan the flows a letter proves, add the mailbox to ${PRODUCT_FILE} (${MAILBOX_SHAPE}).`));
+  const { name, keys, needs } = OFFERED[service];
+  // Mailosaur's addresses are at its server's own domain.
+  const found: SuiteMailbox & { repo: string } = service === "mailosaur" && read.domain === undefined && read.id !== undefined ? { ...read, domain: `${read.id}.mailosaur.net` } : read;
+  const missing = needs.filter(([part]) => found[part] === undefined).map(([, what]) => what);
+  if (missing.length > 0) {
+    say(o, indented(`Your team's tests read mail through ${name} (${found.repo} › ${found.file}), and the read found no ${listed(missing)}: to plan the flows a letter proves, add the mailbox to ${PRODUCT_FILE} (${mailboxShape(service)}).`));
     return false;
   }
-  const names = [found.url, found.user, found.password, found.domain].filter((v): v is string => v?.startsWith("$") === true).map((v) => v.slice(1));
-  const answer = await o.reader.question(`${promptLine()}Your team's tests read mail through Mailpit (${names.length > 0 ? names.join(", ") : found.url}): use the same mailbox? [Y/n] `);
+  // A user goes with a password: one without the other is left out.
+  const auth = found.user !== undefined && found.password !== undefined;
+  const written = keys.filter(([k, part]) => found[part] !== undefined && (auth || (k !== "user" && k !== "password")));
+  const line = `mailbox: { service: ${service}, ${written.map(([k, part]) => `${k}: ${yamlValue(found[part] as string)}`).join(", ")}, address: ${JSON.stringify(address(found.domain as string))} }`;
+  const names = [...new Set([...written.map(([, part]) => found[part] as string), found.domain as string].flatMap((v) => [...v.matchAll(/\$([A-Z_][A-Z0-9_]*)/g)].map((m) => m[1] as string)))];
+  const answer = await o.reader.question(`${promptLine()}Your team's tests read mail through ${name} (${names.length > 0 ? names.join(", ") : (found.url ?? `${found.repo} › ${found.file}`)}): use the same mailbox? [Y/n] `);
   if (/^n/i.test((answer ?? "n").trim())) return false;
-  const auth = found.user !== undefined && found.password !== undefined ? `, user: ${found.user}, password: ${found.password}` : "";
-  const line = `mailbox: { url: ${yamlValue(found.url)}${auth}, address: ${JSON.stringify(`${found.start === undefined ? "" : `${found.start}_`}omniqa_{random}@${found.domain}`)} }`;
   const file = join(cwd, PRODUCT_FILE);
   const text = await readFile(file, "utf8");
   await writeFile(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`);
   await nameVars(cwd, names);
   const ci = (await readState(cwd)).onboarding?.answers?.ci;
-  const masked = auth === "" ? "" : `, ${(found.password as string).slice(1)} masked`;
+  // The password, the key or the token: masked where the CI host can.
+  const masked = written.some(([, part]) => part === "password") ? `, ${(found.password as string).slice(1)} masked` : "";
   const steps = [
     ...(names.length === 0 ? [] : [`copy the values of ${listed(names)} from the .env of ${found.repo} into .env`]),
     ...(names.length === 0 ? [] : ci === "gitlab" ? [`add them under ${SECRETS_PAGE.gitlab}${masked}`] : ci === "github" ? [`add them under ${SECRETS_PAGE.github}, and to the env of the test jobs in .github/workflows (${names[0]}: \${{ secrets.${names[0]} }})`] : []),

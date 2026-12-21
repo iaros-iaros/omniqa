@@ -68,13 +68,14 @@ test("what an older product.yaml says of the security tests still loads and is n
 
 test("a mailbox names where a test's letters are read, its sign-in by variables' names, and the address a test's letters go to; its sign-in is hidden like an account's, and a product without one is as it was", () => {
   const env = { MAILPIT_BASE_URL: "https://mail.demo.test", MAILPIT_USER: "reader", MAILPIT_PASS: "m4il-pass", MAIL_DOMAIN: "inbox.demo.test" };
+  // The line 0.36.0 wrote, without service: Mailpit's.
   const written = 'mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "demo_{random}@$MAIL_DOMAIN" }';
   const p = parseProduct(`${minimal}${written}\n`, env);
-  assert.deepEqual(p.mailbox, { url: "https://mail.demo.test", user: "reader", password: "m4il-pass", address: "demo_{random}@inbox.demo.test" });
+  assert.deepEqual(p.mailbox, { service: "mailpit", address: "demo_{random}@inbox.demo.test", options: { url: "https://mail.demo.test", user: "reader", password: "m4il-pass" }, secrets: ["reader", "m4il-pass"] });
   // What a redactor takes out of every line: the mailbox's sign-in. Where it answers and its domain show in every address a report quotes.
   assert.deepEqual(productSecrets(p).toSorted(), ["m4il-pass", "reader"]);
   // A Mailpit with no sign-in of its own, written as it is.
-  assert.deepEqual(parseProduct(`${minimal}mailbox: { url: "http://localhost:8025", address: "t_{random}@mail.test" }\n`, {}).mailbox, { url: "http://localhost:8025", address: "t_{random}@mail.test" });
+  assert.deepEqual(parseProduct(`${minimal}mailbox: { service: mailpit, url: "http://localhost:8025", address: "t_{random}@mail.test" }\n`, {}).mailbox, { service: "mailpit", address: "t_{random}@mail.test", options: { url: "http://localhost:8025" }, secrets: [] });
   assert.equal("mailbox" in parseProduct(minimal, {}), false, "a product without a mailbox compares as it always did");
   // Before the keys gate the plan stage reads every variable as empty: the file still loads.
   assert.deepEqual(parseProduct(`${minimal}${written}\n`, { MAILPIT_BASE_URL: "", MAILPIT_USER: "", MAILPIT_PASS: "", MAIL_DOMAIN: "" }).mailbox?.address, "demo_{random}@");
@@ -83,10 +84,29 @@ test("a mailbox names where a test's letters are read, its sign-in by variables'
   refused('{ url: $MAILPIT_BASE_URL, password: $MAILPIT_PASS, address: "d_{random}@x.test" }', /mailbox\.user and mailbox\.password go together/);
   refused('{ url: $MAILPIT_BASE_URL, address: "demo@x.test" }', /mailbox\.address must be an address with \{random\} where each test's own part goes \(demo_\{random\}@\$MAIL_DOMAIN\)/);
   refused('{ url: $MAILPIT_BASE_URL, address: "{random}" }', /mailbox\.address must be an address with \{random\}/);
-  refused('{ address: "d_{random}@x.test" }', /mailbox needs url and address: mailbox: \{ url: \$MAILPIT_BASE_URL, user: \$MAILPIT_USER, password: \$MAILPIT_PASS, address: "qa_\{random\}@\$MAIL_DOMAIN" \}/);
-  refused("mail.demo.test", /mailbox must be a mapping: mailbox: \{ url:/);
+  refused('{ address: "d_{random}@x.test" }', /mailbox needs url and address for mailpit: mailbox: \{ service: mailpit, url: \$MAILPIT_BASE_URL, user: \$MAILPIT_USER, password: \$MAILPIT_PASS, address: "qa_\{random\}@\$MAIL_DOMAIN" \}/);
+  refused("mail.demo.test", /mailbox must be a mapping: mailbox: \{ service: mailpit, url:/);
   refused('{ url: "mail.demo.test", address: "d_{random}@x.test" }', /mailbox\.url must be the http\(s\) address of the mailbox's API/);
   refused('{ url: $MAILPIT_BASE_URL, address: "d_{random}@$MAIL_DOMAIN" }', /mailbox\.address references MAIL_DOMAIN, which is not set in the environment/, { MAILPIT_BASE_URL: "https://mail.demo.test" });
+});
+
+test("a mailbox's service says where its letters are read: MailHog, Mailosaur and Mailtrap by what their own pages call each value, any other through .omniqa/mailbox.ts with the keys it takes; each one's secrets are hidden", () => {
+  const env = { MAILHOG_URL: "http://mailhog.test:8025", MAILOSAUR_SERVER_ID: "abcd1234", MAILOSAUR_API_KEY: "mailosaur-key-1", MAILTRAP_INBOX_ID: "2564102", MAILTRAP_API_TOKEN: "mailtrap-token-1", MAIL_API_KEY: "own-key-1", MAIL_DOMAIN: "shop.test" };
+  const box = (line: string) => parseProduct(`${minimal}mailbox: ${line}\n`, env).mailbox;
+  assert.deepEqual(box('{ service: mailhog, url: $MAILHOG_URL, address: "qa_{random}@$MAIL_DOMAIN" }'), { service: "mailhog", address: "qa_{random}@shop.test", options: { url: "http://mailhog.test:8025" }, secrets: [] });
+  assert.deepEqual(box('{ service: mailosaur, server: $MAILOSAUR_SERVER_ID, key: $MAILOSAUR_API_KEY, address: "qa_{random}@$MAILOSAUR_SERVER_ID.mailosaur.net" }'), { service: "mailosaur", address: "qa_{random}@abcd1234.mailosaur.net", options: { server: "abcd1234", key: "mailosaur-key-1" }, secrets: ["mailosaur-key-1"] });
+  // url, beside the API's own address: another host of it, or a stand-in.
+  assert.deepEqual(box('{ service: mailtrap, inbox: $MAILTRAP_INBOX_ID, token: $MAILTRAP_API_TOKEN, url: "http://127.0.0.1:9", address: "qa_{random}@$MAIL_DOMAIN" }'), { service: "mailtrap", address: "qa_{random}@shop.test", options: { inbox: "2564102", token: "mailtrap-token-1", url: "http://127.0.0.1:9" }, secrets: ["mailtrap-token-1"] });
+  // A custom line's keys go to .omniqa/mailbox.ts as they are written, a variable's value hidden like a password.
+  const own = parseProduct(`${minimal}mailbox: { service: custom, key: $MAIL_API_KEY, namespace: shop, address: "shop.{random}@inbox.testmail.app" }\n`, env);
+  assert.deepEqual(own.mailbox, { service: "custom", address: "shop.{random}@inbox.testmail.app", options: { key: "own-key-1", namespace: "shop" }, secrets: ["own-key-1"] });
+  assert.deepEqual(productSecrets(own), ["own-key-1"]);
+  const refused = (line: string, message: RegExp): void => assert.throws(() => box(line), message, line);
+  refused('{ service: gmail, address: "qa_{random}@shop.test" }', /mailbox\.service must be mailpit, mailhog, mailosaur, mailtrap or custom \(\.omniqa\/mailbox\.ts reads the letters\): "gmail"/);
+  refused('{ service: mailosaur, key: $MAILOSAUR_API_KEY, address: "qa_{random}@shop.test" }', /mailbox needs server, key and address for mailosaur: mailbox: \{ service: mailosaur, server: \$MAILOSAUR_SERVER_ID, key: \$MAILOSAUR_API_KEY, address: "qa_\{random\}@\$MAILOSAUR_SERVER_ID\.mailosaur\.net" \}/);
+  refused('{ service: mailtrap, inbox: 2564102, token: abc-written-here, address: "qa_{random}@shop.test" }', /mailbox\.token must be a \$VAR reference/);
+  refused('{ service: mailosaur, server: abcd1234, key: $MAILOSAUR_API_KEY, token: $MAILTRAP_API_TOKEN, address: "qa_{random}@shop.test" }', /mailbox\.token is not a key of mailosaur's line: mailbox: \{ service: mailosaur,/);
+  refused('{ service: custom }', /mailbox needs address for custom: mailbox: \{ service: custom, address: "qa_\{random\}@\$MAIL_DOMAIN" \}, its letters read by \.omniqa\/mailbox\.ts/);
 });
 
 test("an environment may say that it sits behind HTTP authentication, its password by a variable's name, and that its certificate is its own; an environment that says neither is as it was", () => {

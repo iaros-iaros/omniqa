@@ -544,13 +544,13 @@ test("the plan stage offers the mailbox the team's tests read: yes writes it int
   const stored = JSON.parse(await readFile(stateFile, "utf8"));
   stored.onboarding.answers.ci = "gitlab";
   await writeFile(stateFile, JSON.stringify(stored));
-  const mailbox = { service: "Mailpit", file: "helpers/mailbox.ts", url: "MAILPIT_BASE_URL", user: "MAILPIT_USER", password: "MAILPIT_PASS", domain: "MAIL_DOMAIN", start: "shop" };
+  const mailbox = { service: "Mailpit", file: "helpers/mailbox.ts", url: "MAILPIT_BASE_URL", user: "MAILPIT_USER", password: "MAILPIT_PASS", id: "", domain: "MAIL_DOMAIN", start: "shop" };
   models.script("read-tests", [decide("report", { accounts: [], practices: [], mailbox })]);
   models.script("planner", [decide("write_plan", devSuite), done("w")]);
   models.script("review-plan", [approve]);
   const r = await runCliWith(["plan"], own, ["y"], env);
   const question = "Your team's tests read mail through Mailpit (MAILPIT_BASE_URL, MAILPIT_USER, MAILPIT_PASS, MAIL_DOMAIN): use the same mailbox? [Y/n] ";
-  const line = 'mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "shop_omniqa_{random}@$MAIL_DOMAIN" }';
+  const line = 'mailbox: { service: mailpit, url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "shop_omniqa_{random}@$MAIL_DOMAIN" }';
   assert.ok(r.stdout.includes(`\n  Mailbox\n  › ${question}`), r.stdout);
   assert.match(flat(r.stdout), new RegExp(rx(`.omniqa/product.yaml ${line}`)));
   assert.match(flat(r.stdout), / 1 copy the values of MAILPIT_BASE_URL, MAILPIT_USER, MAILPIT_PASS and MAIL_DOMAIN from the \.env of shop-e2e into \.env 2 add them under Settings → CI\/CD → Variables, MAILPIT_PASS masked /);
@@ -570,6 +570,45 @@ test("the plan stage offers the mailbox the team's tests read: yes writes it int
   models.script("review-plan", [approve]);
   const no = await runCliWith(["plan"], own, ["n"], env);
   assert.ok(no.stdout.includes(`› ${question}`), no.stdout);
+  assert.equal(await readFile(yaml, "utf8"), original);
+});
+
+test("the plan stage offers a Mailosaur box by its server's id and its key; for a service OmniQA has no reader of it says how to read its letters in .omniqa/mailbox.ts", async () => {
+  const own = await fakeProject(site.url, models);
+  const team = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
+  await mkdir(join(team, "helpers"), { recursive: true });
+  await writeFile(join(team, "helpers", "mailbox.ts"), "export const box = { server: process.env.MAILOSAUR_SERVER_ID, key: process.env.MAILOSAUR_API_KEY };\n");
+  await gitIn(team, "init", "-q");
+  await gitIn(team, "add", "-A");
+  await gitIn(team, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "suite");
+  const yaml = join(own, ".omniqa", "product.yaml");
+  const original = `${await readFile(yaml, "utf8")}test_repos: [${team}]\n`;
+  await writeFile(yaml, original);
+  const stateFile = join(own, ".omniqa", "state.json");
+  const stored = JSON.parse(await readFile(stateFile, "utf8"));
+  stored.onboarding.answers.ci = "gitlab";
+  await writeFile(stateFile, JSON.stringify(stored));
+  const mailosaur = { service: "Mailosaur", file: "helpers/mailbox.ts", url: "", user: "", password: "MAILOSAUR_API_KEY", id: "MAILOSAUR_SERVER_ID", domain: "", start: "" };
+  models.script("read-tests", [decide("report", { accounts: [], practices: [], mailbox: mailosaur })]);
+  models.script("planner", [decide("write_plan", devSuite), done("w")]);
+  models.script("review-plan", [approve]);
+  const r = await runCliWith(["plan"], own, ["y"], env);
+  const line = 'mailbox: { service: mailosaur, server: $MAILOSAUR_SERVER_ID, key: $MAILOSAUR_API_KEY, address: "omniqa_{random}@$MAILOSAUR_SERVER_ID.mailosaur.net" }';
+  assert.ok(r.stdout.includes("\n  Mailbox\n  › Your team's tests read mail through Mailosaur (MAILOSAUR_SERVER_ID, MAILOSAUR_API_KEY): use the same mailbox? [Y/n] "), r.stdout);
+  assert.match(flat(r.stdout), new RegExp(rx(`.omniqa/product.yaml ${line}`)));
+  assert.match(flat(r.stdout), / 1 copy the values of MAILOSAUR_SERVER_ID and MAILOSAUR_API_KEY from the \.env of shop-e2e into \.env 2 add them under Settings → CI\/CD → Variables, MAILOSAUR_API_KEY masked /);
+  assert.equal(await readFile(yaml, "utf8"), `${original}${line}\n`);
+  assert.match(await readFile(join(own, ".env.example"), "utf8"), /\nMAILOSAUR_SERVER_ID=\nMAILOSAUR_API_KEY=\n$/);
+  assert.match(models.lastSystem("planner"), /\nMailbox: each test has an address of its own and reads its letters/, "the plan is made with the mailbox");
+  // A service OmniQA has no reader of: what to write and where, and product.yaml as it was.
+  await writeFile(yaml, original);
+  await writeFile(join(team, "helpers", "mailbox.ts"), "export const box = { url: process.env.TESTMAIL_URL, key: process.env.TESTMAIL_KEY };\n");
+  await gitIn(team, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "another service");
+  models.script("read-tests", [decide("report", { accounts: [], practices: [], mailbox: { ...mailosaur, service: "Testmail", url: "TESTMAIL_URL", password: "TESTMAIL_KEY", id: "", domain: "MAIL_DOMAIN" } })]);
+  models.script("planner", [decide("write_plan", devSuite), done("w")]);
+  models.script("review-plan", [approve]);
+  const other = await runCliWith(["plan"], own, ["y"], env);
+  assert.match(flat(other.stdout), new RegExp(rx(`Mailbox Your team's tests read mail through Testmail (shop-e2e › helpers/mailbox.ts), which OmniQA has no reader of. To plan the flows a letter proves: 1 write .omniqa/mailbox.ts, which reads a test's letters (docs/reference.md#a-mailbox) 2 add mailbox: { service: custom, address: "omniqa_{random}@$MAIL_DOMAIN" } to .omniqa/product.yaml `)), other.stdout);
   assert.equal(await readFile(yaml, "utf8"), original);
 });
 

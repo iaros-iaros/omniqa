@@ -202,7 +202,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       maxImageEdge: modelFor(config.models, "executor").maxImageEdge,
     });
     const mailPage = target.mailPage;
-    const mail = mailbox === undefined || mailPage === undefined ? undefined : createMail({ mailbox: () => mailbox, url: () => baseUrl, page: async () => mailPage, ...(address === undefined ? {} : { address }) });
+    const mail = mailbox === undefined || mailPage === undefined ? undefined : createMail({ mailbox: () => mailbox, cwd: o.cwd, url: () => baseUrl, page: async () => mailPage, ...(address === undefined ? {} : { address }) });
     const steps: GeneratedStep[] = [{ kind: "goto", value: "/" }, ...(o.account === undefined ? [] : [{ kind: "login" as const, value: o.account }])];
     const keys: string[] = [];
     // The agent numbers every do and assert, failed ones included; the spec keeps only the successful ones, so close() renumbers their keys.

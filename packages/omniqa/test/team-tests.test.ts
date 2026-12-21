@@ -156,6 +156,7 @@ test("readSuite reads the whole suite through its tools with every password blan
 const MAILBOX_HELPER = `// Letters arrive in the team's Mailpit; its host refuses any local part not starting with "shop".
 export const mailbox = { url: process.env.MAILPIT_BASE_URL, user: process.env.MAILPIT_USER, pass: process.env.MAILPIT_PASS || "mail-secret-1" };
 export const hub = "https://mail.shop.test";
+export const server = "abcd1234";
 export const newAddress = (tag: string) => \`shop_\${tag}_\${Date.now()}@\${process.env.MAIL_DOMAIN}\`;
 `;
 
@@ -174,7 +175,7 @@ test("the read reports the mailbox the tests read letters from by the names of i
     const { models, prompts } = scripted(answers);
     return { r: await readSuite({ tests, product, models, transcript }), file: tests.file, prompts, tests, knowledgeDir };
   };
-  const mailpit = { service: "Mailpit", file: "helpers/mailbox.ts", url: "MAILPIT_BASE_URL", user: "MAILPIT_USER", password: "MAILPIT_PASS", domain: "MAIL_DOMAIN", start: "shop" };
+  const mailpit = { service: "Mailpit", file: "helpers/mailbox.ts", url: "MAILPIT_BASE_URL", user: "MAILPIT_USER", password: "MAILPIT_PASS", id: "", domain: "MAIL_DOMAIN", start: "shop" };
   const named = await read([decide("read_file", { path: "helpers/mailbox.ts" }), report(mailpit)]);
   assert.deepEqual(named.r.read?.mailbox, { service: "Mailpit", file: "helpers/mailbox.ts", url: "$MAILPIT_BASE_URL", user: "$MAILPIT_USER", password: "$MAILPIT_PASS", domain: "$MAIL_DOMAIN", start: "shop" });
   const text = await readFile(named.file, "utf8");
@@ -185,8 +186,17 @@ test("the read reports the mailbox the tests read letters from by the names of i
   const written = await read([report({ ...mailpit, url: "https://mail.shop.test", user: "mail-secret-1", password: "", domain: "mail.shop.test", start: "shop *" })]);
   assert.deepEqual(written.r.read?.mailbox, { service: "Mailpit", file: "helpers/mailbox.ts", url: "https://mail.shop.test", domain: "mail.shop.test" });
   assert.match(await readFile(written.file, "utf8"), /\n- mailbox: Mailpit, in helpers\/mailbox\.ts; url "https:\/\/mail\.shop\.test"; domain "mail\.shop\.test"\n/);
+  // Mailosaur's key and its server's id: by their variables, the id also as the file writes it.
+  const mailosaur = { service: "Mailosaur", file: "helpers/mailbox.ts", url: "", user: "", password: "MAILOSAUR_API_KEY", id: "MAILOSAUR_SERVER_ID", domain: "", start: "" };
+  const keyed = await read([report(mailosaur), report({ ...mailosaur, id: "abcd1234" })]);
+  assert.deepEqual(keyed.r.read?.mailbox, { service: "Mailosaur", file: "helpers/mailbox.ts", password: "$MAILOSAUR_API_KEY", id: "$MAILOSAUR_SERVER_ID" });
+  const keyedText = await readFile(keyed.file, "utf8");
+  assert.match(keyedText, /\n- mailbox: Mailosaur, in helpers\/mailbox\.ts; password \$MAILOSAUR_API_KEY; id \$MAILOSAUR_SERVER_ID\n/);
+  assert.deepEqual(parseSuiteRead(keyedText)?.mailbox, keyed.r.read?.mailbox);
+  assert.deepEqual((await read([report({ ...mailosaur, id: "abcd1234" })])).r.read?.mailbox, { service: "Mailosaur", file: "helpers/mailbox.ts", password: "$MAILOSAUR_API_KEY", id: "abcd1234" });
+  assert.deepEqual((await read([report({ ...mailosaur, id: "zzzz9999" })])).r.read?.mailbox, { service: "Mailosaur", file: "helpers/mailbox.ts", password: "$MAILOSAUR_API_KEY" }, "an id the file does not write is none");
   // A file the suite does not have is refused; a report with no mailbox, or an empty one, says none.
-  const refused = await read([report({ ...mailpit, file: "helpers/nope.ts" }), report({ service: "", file: "", url: "", user: "", password: "", domain: "", start: "" })]);
+  const refused = await read([report({ ...mailpit, file: "helpers/nope.ts" }), report({ service: "", file: "", url: "", user: "", password: "", id: "", domain: "", start: "" })]);
   assert.match(refused.prompts.at(-1) ?? "", /mailbox: helpers\/nope\.ts is not a file of the suite/);
   assert.equal(refused.r.read?.mailbox, null);
   assert.match(await readFile(refused.file, "utf8"), /\n- mailbox: none\n|\n- mailbox: none$/);

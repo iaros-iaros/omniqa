@@ -360,6 +360,98 @@ export async function serve(t: { after(fn: () => void): void }, handle: (req: In
 }
 
 /**
+ * The letters a stand-in mailbox holds for an address it is asked about, oldest first: mailpit()'s confirmation, whose link
+ * goes through the stand-in's tracker at `url` to `confirm`, and its newer letter with a code, sent to a team address too;
+ * then, newest, a code to "x" and the address: it holds the address but is another's, so a reader that takes it types 111111.
+ */
+const heldFor = (to: string, url: string, confirm: () => string): { to: string[]; subject: string; text?: string; html: string }[] => [
+  { to: [to], subject: "Confirm your email", text: "an old text part", html: `<p>Confirm your email. Welcome&nbsp;aboard!</p><a href="${url}/click?u=${encodeURIComponent(confirm())}&amp;c=1">Confirm email</a> <a href="${url}/unsubscribe">Unsubscribe</a>` },
+  { to: ["team@shop.test", to], subject: "Your code", html: "<p>Your code is <b>482913</b>. Order 12345678 ships soon. &copy; 2026 Shop</p>" },
+  { to: [`x${to}`], subject: "Your code", html: "<p>Your code is <b>111111</b>.</p>" },
+];
+
+/**
+ * A stand-in for Mailosaur's API on server abcd1234, with heldFor()'s letters: a search for those sent to an address, which
+ * Mailosaur matches as the full address, newest first, and each message by its id. Its API takes `key` alone, as the user
+ * of basic authentication with an empty password, and a search's JSON body.
+ */
+export async function mailosaur(t: { after(fn: () => void): void }, confirm: () => string, key = "m0saur-key"): Promise<{ url: string; asked: string[] }> {
+  const asked: string[] = [];
+  let url = "";
+  // Newest first, each id naming the address it was asked for.
+  const messages = (address: string) =>
+    heldFor(address, url, confirm)
+      .map((l, i) => ({ id: `${i}-${address}`, received: new Date(Date.UTC(2026, 11, 21, 10, i)).toISOString(), type: "Email", subject: l.subject, from: [{ name: "Shop", email: "hello@shop.test" }], to: l.to.map((email) => ({ name: "", email })), cc: [], bcc: [], html: { body: l.html, links: [], codes: [], images: [] }, text: l.text === undefined ? null : { body: l.text, links: [], codes: [] } }))
+      .toReversed();
+  url = await serve(t, (req, res) => {
+    const at = new URL(req.url ?? "/", "http://x");
+    asked.push(`${req.method} ${at.pathname}`);
+    if (at.pathname === "/click") return void res.writeHead(302, { location: at.searchParams.get("u") ?? "/" }).end();
+    if (req.headers.authorization !== `Basic ${Buffer.from(`${key}:`).toString("base64")}`) return void res.writeHead(401).end();
+    const json = (body: unknown): void => void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (req.method === "POST" && at.pathname === "/api/messages/search") {
+      if (at.searchParams.get("server") !== "abcd1234") return void res.writeHead(400).end();
+      if (req.headers["content-type"] !== "application/json") return void res.writeHead(415).end();
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk));
+      req.on("end", () => {
+        const { sentTo = "" } = JSON.parse(body) as { sentTo?: string };
+        json({ items: messages(sentTo).filter((m) => m.to.some((a) => a.email === sentTo)).map(({ html: _h, text: _t, ...summary }) => summary) });
+      });
+      return;
+    }
+    const id = decodeURIComponent(at.pathname.replace("/api/messages/", ""));
+    const message = messages(id.slice(id.indexOf("-") + 1)).find((m) => m.id === id);
+    if (req.method !== "GET" || message === undefined) return void res.writeHead(404).end();
+    json(message);
+  });
+  return { url, asked };
+}
+
+/**
+ * A stand-in for Mailtrap's API on inbox 4711, with heldFor()'s letters, each address's coming with its first search: a
+ * search finds the words in a subject, a recipient or a recipient's name, inside a longer address too, and lists the letters
+ * oldest first; a letter's HTML is served as it was sent (body.htmlsource) and its text part (body.txt), each 409 where the
+ * letter has none. Its API takes `token` alone; the next `busy` searches are answered 429, as past the token's 150 requests in 10 s.
+ */
+export async function mailtrap(t: { after(fn: () => void): void }, confirm: () => string, token = "tr4p-token"): Promise<{ url: string; asked: string[]; busy: number }> {
+  const box = { url: "", asked: [] as string[], busy: 0 };
+  // The inbox, oldest first, each letter as its list shows it, with its parts.
+  const inbox: { id: number; subject: string; sent_at: string; from_email: string; to_email: string; to_name: string; created_at: string; text?: string; html: string }[] = [];
+  const searched = new Set<string>();
+  box.url = await serve(t, (req, res) => {
+    const at = new URL(req.url ?? "/", "http://x");
+    box.asked.push(`${req.method} ${at.pathname}`);
+    if (at.pathname === "/click") return void res.writeHead(302, { location: at.searchParams.get("u") ?? "/" }).end();
+    const json = (body: unknown, status = 200): void => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (req.headers.authorization !== `Bearer ${token}`) return json({ error: "Unauthorized" }, 401);
+    if (at.pathname === "/api/sandboxes/4711/messages") {
+      if (box.busy > 0) {
+        box.busy--;
+        return json({ errors: "Too many requests" }, 429);
+      }
+      const search = at.searchParams.get("search") ?? "";
+      if (!searched.has(search)) {
+        searched.add(search);
+        for (const l of heldFor(search, box.url, confirm)) {
+          const when = new Date(Date.UTC(2026, 11, 21, 10, inbox.length)).toISOString();
+          inbox.push({ id: inbox.length + 1, subject: l.subject, sent_at: when, from_email: "hello@shop.test", to_email: l.to.join(", "), to_name: "", created_at: when, text: l.text, html: l.html });
+        }
+      }
+      const found = inbox.filter((l) => [l.subject, l.to_email, l.to_name].some((field) => field.toLowerCase().includes(search.toLowerCase())));
+      return json(found.map(({ text: _t, html: _h, ...listed }) => ({ ...listed, sandbox_id: 4711, from_name: "Shop" })));
+    }
+    const part = /^\/api\/sandboxes\/4711\/messages\/(\d+)\/body\.(htmlsource|txt)$/.exec(at.pathname);
+    const letter = inbox.find((l) => l.id === Number(part?.[1]));
+    if (part === null || letter === undefined) return json({ error: "Not Found" }, 404);
+    const body = part[2] === "txt" ? letter.text : letter.html;
+    if (body === undefined) return json({ error: "Conflict" }, 409);
+    res.writeHead(200, { "content-type": part[2] === "txt" ? "text/plain" : "text/html" }).end(body);
+  });
+  return box;
+}
+
+/**
  * A stand-in for Mailpit: every address it is asked about holds a confirmation letter, whose link goes through a tracker of
  * its own to `confirm`, and a newer letter with a code. Its API takes `reader` and `pass` alone.
  */
@@ -385,6 +477,113 @@ export async function mailpit(t: { after(fn: () => void): void }, confirm: () =>
     const letter = letters(id.replace(/^(code|confirm)-/, "")).find((l) => l.ID === id);
     if (letter === undefined) return void res.writeHead(404).end();
     json(letter);
+  });
+  return { url, asked };
+}
+
+/**
+ * What MailHog reads of a letter or of a part, as it reads it: the headers split at ": ", a folded line joined to the one
+ * before, and a multipart's parts split at each boundary and trimmed of line breaks, the pieces before the first and after
+ * the last kept too; nothing decoded.
+ */
+function mailhogContent(data: string): { Headers: Record<string, string[]>; Body: string; Size: number; MIME: { Parts: unknown[] } | null } {
+  const cut = data.indexOf("\r\n\r\n");
+  const head = cut === -1 ? [] : data.slice(0, cut).replace(/\r\n(?=[ \t])/g, "").split("\r\n").filter((h) => h.includes(": "));
+  const headers = Object.fromEntries(head.map((h) => [h.slice(0, h.indexOf(": ")), [h.slice(h.indexOf(": ") + 2)]]));
+  const body = cut === -1 ? data : data.slice(cut + 4);
+  const type = headers["Content-Type"]?.[0] ?? "";
+  const boundary = type.startsWith("multipart/") ? /boundary="?([^";]+)/.exec(type)?.[1] : undefined;
+  return { Headers: headers, Body: body, Size: data.length, MIME: boundary === undefined ? null : { Parts: body.split(`--${boundary}`).filter((s) => s !== "").map((s) => mailhogContent(s.replace(/^[\r\n]+|[\r\n]+$/g, ""))) } };
+}
+
+/**
+ * A stand-in for MailHog: every address it is asked about holds `mailpit()`'s two letters and an older receipt, each kept as
+ * MailHog keeps one, what it received over SMTP in `Raw.Data` with nothing decoded: the confirmation in two parts, its HTML
+ * quoted-printable, with a PDF attached; the code's HTML in base64 under an encoded subject; the receipt's text in base64,
+ * with a page attached. Its search finds the address inside longer ones and in any case, as MailHog's does, so a newer letter
+ * to `x` and the address, with a code of its own, is found too. Its API takes `reader` and `m4il-pass` alone.
+ */
+export async function mailhog(t: { after(fn: () => void): void }, confirm: () => string): Promise<{ url: string; asked: string[] }> {
+  const asked: string[] = [];
+  let url = "";
+  const sender = { Relays: null, Mailbox: "hello", Domain: "shop.test", Params: "" };
+  // A letter from the shop to `to` as MailHog's API answers it, its keys Go's field names, with the three headers MailHog adds.
+  const held = (name: string, to: string, lines: string[]): Record<string, unknown> => {
+    const data = ['From: "Shop" <hello@shop.test>', `To: ${to}`, ...lines].join("\r\n");
+    const { MIME, ...content } = mailhogContent(data);
+    const id = `${name}@mailhog.example`;
+    const added = { "Message-ID": [id], Received: [`from shop.test by mailhog.example (MailHog)\r\n          id ${id}; ${new Date().toUTCString()}`], "Return-Path": ["<hello@shop.test>"] };
+    const [mailbox, domain] = to.split("@");
+    return { ID: id, From: sender, To: [{ ...sender, Mailbox: mailbox, Domain: domain }], Content: { ...content, Headers: { ...content.Headers, ...added }, MIME: null }, Created: new Date().toISOString(), MIME, Raw: { From: "hello@shop.test", To: [to], Data: data, Helo: "shop.test" } };
+  };
+  // The code's subject in two encoded words on a folded line, and its HTML in lines of base64.
+  const subject = ["Your ", "code"].map((word) => `=?UTF-8?B?${Buffer.from(word).toString("base64")}?=`).join("\r\n ");
+  const code = Buffer.from("<p>Your code is <b>482913</b>. Order 12345678 ships soon. &copy; 2026 Shop</p>").toString("base64").match(/.{1,76}/g) ?? [];
+  const letters = (to: string): Record<string, unknown>[] => [
+    held(`other-${to}`, `x${to}`, ["Subject: Your code", "Content-Type: text/html; charset=utf-8", "", "<p>Your code is <b>111111</b>.</p>"]),
+    held(`code-${to}`, to, [`Subject: ${subject}`, "MIME-Version: 1.0", "Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: base64", "", ...code]),
+    held(`confirm-${to}`, to, [
+      "Subject: =?utf-8?Q?Confirm_your_email?=",
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/mixed; boundary="mixed-1"',
+      "",
+      "This is a multi-part message in MIME format.",
+      "--mixed-1",
+      "Content-Type: multipart/alternative;",
+      ' boundary="=_alt_7f3a"',
+      "",
+      "--=_alt_7f3a",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "an old text part",
+      "--=_alt_7f3a",
+      'Content-Type: text/html; charset="UTF-8"',
+      "Content-Transfer-Encoding: quoted-printable",
+      "",
+      // Soft line breaks, = as =3D, and é as its two bytes, one on each side of a break.
+      "<p>Confirm your email. Welcome&nbsp;aboard, Ren=C3=",
+      `=A9e!</p><a href=3D"${url}/click?u=3D${encodeURIComponent(confirm())}=`,
+      `&amp;c=3D1">Confirm email</a> <a href=3D"${url}/unsubscribe">Unsubscr=`,
+      "ibe</a>",
+      "--=_alt_7f3a--",
+      "",
+      "--mixed-1",
+      'Content-Type: application/pdf; name="terms.pdf"',
+      'Content-Disposition: attachment; filename="terms.pdf"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from("%PDF-1.4\n%%EOF\n").toString("base64"),
+      "--mixed-1--",
+    ]),
+    held(`receipt-${to}`, to, [
+      "Subject: Your receipt",
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/mixed; boundary="mixed-2"',
+      "",
+      "--mixed-2",
+      "Content-Type: text/plain; charset=utf-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from("Thanks for order 12345678.\r\nShop").toString("base64"),
+      "--mixed-2",
+      'Content-Type: text/html; charset=utf-8; name="receipt.html"',
+      'Content-Disposition: attachment; filename="receipt.html"',
+      "",
+      "<p>Order 12345678: paid</p>",
+      "--mixed-2--",
+    ]),
+  ];
+  url = await serve(t, (req, res) => {
+    const at = new URL(req.url ?? "/", "http://x");
+    asked.push(`${req.method} ${at.pathname}`);
+    if (at.pathname === "/click") return void res.writeHead(302, { location: at.searchParams.get("u") ?? "/" }).end();
+    if (req.headers.authorization !== `Basic ${Buffer.from("reader:m4il-pass").toString("base64")}`) return void res.writeHead(401, { "www-authenticate": "Basic" }).end();
+    if (at.pathname !== "/api/v2/search") return void res.writeHead(404).end();
+    const query = at.searchParams.get("query") ?? "";
+    if (at.searchParams.get("kind") !== "to" || query === "") return void res.writeHead(400).end();
+    // The product sends to the address in lower case, however it was typed.
+    const items = letters(query.toLowerCase());
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ total: items.length, count: items.length, start: 0, items }));
   });
   return { url, asked };
 }
