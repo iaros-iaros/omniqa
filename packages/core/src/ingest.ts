@@ -411,7 +411,7 @@ export function repoDirsOf(cwd: string, product: { repos?: string[] }): Record<s
 const SIGN_IN = /could not read (Username|Password)|Authentication failed/;
 
 /** How a source of git commands is reached: its clone's environment, the variable whose token signs in, and whether it is a repository of tests. */
-interface Reach {
+export interface Reach {
   gitEnv?: NodeJS.ProcessEnv;
   tokenEnv?: string;
   tests?: boolean;
@@ -447,6 +447,19 @@ async function reach(source: string, args: string[], dir: string, o: Reach): Pro
 async function clone(source: string, dir: string, o: Reach = {}): Promise<void> {
   await mkdir(dirname(dir), { recursive: true });
   await reach(source, ["clone", "-q", "--depth", "1", existsSync(source) ? pathToFileURL(resolve(source)).href : source, dir], dirname(dir), o);
+}
+
+/**
+ * Each git url of `repos` and `test_repos` with no clone in .omniqa/repos/ yet, reached as its clone will be (`git ls-remote`, nothing
+ * asked on the terminal): one its server refuses throws the clone's own line. The plan stage asks it before it crawls, so a clone
+ * that cannot be made stops it at once; a clone that is there is pulled later, and a pull that fails stops nothing.
+ */
+export async function reachRepos(cwd: string, product: { repos?: string[]; test_repos?: string[] }, o: Pick<Reach, "gitEnv" | "tokenEnv"> = {}): Promise<void> {
+  const sources = [...(product.repos ?? []).map((source) => ({ source, tests: false })), ...(product.test_repos ?? []).map((source) => ({ source, tests: true }))];
+  for (const { source, tests } of sources) {
+    if (!/^(https?:\/\/|git@|ssh:\/\/|git:\/\/)/.test(source) || existsSync(join(cwd, ".omniqa", "repos", repoName(source)))) continue;
+    await reach(source, ["ls-remote", "-q", source, "HEAD"], cwd, { ...o, tests });
+  }
 }
 
 /**

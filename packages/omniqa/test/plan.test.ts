@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -107,6 +108,26 @@ test("groundwork crawls each dev environment as a guest within 15 pages, maps th
   const again = await groundwork(dir, cleanEnv, (l) => logged.push(l));
   assert.deepEqual([again.crawled, again.pages, again.repos.map((x) => x.status), again.docs.map((d) => d.unread ?? d.unchanged)], [[], 3, ["unchanged"], [2, "opens a sign-in page", 1]]);
   assert.ok(logged.some((l) => /crawl of staging exists/.test(l)), logged.join("\n"));
+});
+
+test("groundwork stops at a repository it would clone and cannot read before it crawls anything", async (t) => {
+  const server = createServer((_request, response) => response.writeHead(401, { "WWW-Authenticate": 'Basic realm="tests"' }).end());
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  // No askpass program (an editor's terminal sets one): git can only ask the terminal, which omniqa tells it not to.
+  const askpass = process.env.GIT_ASKPASS;
+  process.env.GIT_ASKPASS = "";
+  t.after(() => (askpass === undefined ? delete process.env.GIT_ASKPASS : (process.env.GIT_ASKPASS = askpass)));
+  const tests = `http://127.0.0.1:${(server.address() as AddressInfo).port}/group/shop-e2e.git`;
+  const project = await fakeProject(site.url, models);
+  await writeFile(join(project, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url} }\ntest_repos: [${JSON.stringify(tests)}]\n`);
+  const logged: string[] = [];
+  await assert.rejects(groundwork(project, cleanEnv, (l) => logged.push(l)), (err: Error) => {
+    assert.equal(err.message, `${tests} asks for a sign-in: give its ssh url, git@127.0.0.1:group/shop-e2e.git, under test_repos: in .omniqa/product.yaml (git reads it with this machine's ssh key)`);
+    return true;
+  });
+  assert.deepEqual(logged.filter((l) => l.startsWith("crawl")), [], "nothing was crawled before the repository was refused");
+  assert.ok(!existsSync(join(project, ".omniqa", "knowledge", "crawl")));
 });
 
 test("groundwork crawls each production-tier environment, beside the dev tier or alone, whether or not it explores; the planner lists the routes of each", async () => {
