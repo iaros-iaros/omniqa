@@ -144,6 +144,7 @@ export function productSummary(product: Product, projects: Project[] = []): stri
   const envs = Object.entries(product.environments).map(([n, e]) => `${n} ${e.url} (${e.tier}, ${e.mutations ? "mutations on" : "read-only"}, explore ${e.explore ? "on" : "off"})`);
   const lines = [`Product: ${product.name}`, `Environments: ${envs.join("; ")}`];
   if (projects.length > 0) lines.push(`Projects: ${projects.map(describeProject).join(", ")}`);
+  if (product.mailbox !== undefined) lines.push("Mailbox: each test has an address of its own and reads its letters (the mail steps); signUp signs up at it");
   return lines.join("\n");
 }
 

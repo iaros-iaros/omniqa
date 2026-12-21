@@ -347,6 +347,44 @@ export async function shopSite(): Promise<{ url: string; close(): void; accounts
   return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close(), accounts: shop.accounts, messages: shop.messages, deleted: shop.deleted, requests };
 }
 
+/** A server on a port of its own, closed after the test. */
+export async function serve(t: { after(fn: () => void): void }, handle: (req: IncomingMessage, res: ServerResponse) => void): Promise<string> {
+  const server = createServer(handle);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+
+/**
+ * A stand-in for Mailpit: every address it is asked about holds a confirmation letter, whose link goes through a tracker of
+ * its own to `confirm`, and a newer letter with a code. Its API takes `reader` and `pass` alone.
+ */
+export async function mailpit(t: { after(fn: () => void): void }, confirm: () => string, pass = "m4il-pass"): Promise<{ url: string; asked: string[] }> {
+  const asked: string[] = [];
+  let url = "";
+  const from = { Name: "Shop", Address: "hello@shop.test" };
+  const letters = (to: string): Record<string, unknown>[] => [
+    { ID: `code-${to}`, Subject: "Your code", From: from, To: [{ Address: to }], HTML: "<p>Your code is <b>482913</b>. Order 12345678 ships soon. &copy; 2026 Shop</p>" },
+    { ID: `confirm-${to}`, Subject: "Confirm your email", From: from, To: [{ Address: to }], Text: "an old text part", HTML: `<p>Confirm your email. Welcome&nbsp;aboard!</p><a href="${url}/click?u=${encodeURIComponent(confirm())}&amp;c=1">Confirm email</a> <a href="${url}/unsubscribe">Unsubscribe</a>` },
+  ];
+  url = await serve(t, (req, res) => {
+    const at = new URL(req.url ?? "/", "http://x");
+    asked.push(`${req.method} ${at.pathname}`);
+    if (at.pathname === "/click") return void res.writeHead(302, { location: at.searchParams.get("u") ?? "/" }).end();
+    if (req.headers.authorization !== `Basic ${Buffer.from(`reader:${pass}`).toString("base64")}`) return void res.writeHead(401).end("unauthorized");
+    const json = (body: unknown): void => void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (at.pathname === "/api/v1/search") {
+      const to = /^to:"(.+)"$/.exec(at.searchParams.get("query") ?? "")?.[1] ?? "";
+      return json({ messages: to.startsWith("empty") ? [] : letters(to).map(({ HTML: _h, Text: _t, ...summary }) => summary) });
+    }
+    const id = decodeURIComponent(at.pathname.replace("/api/v1/message/", ""));
+    const letter = letters(id.replace(/^(code|confirm)-/, "")).find((l) => l.ID === id);
+    if (letter === undefined) return void res.writeHead(404).end();
+    json(letter);
+  });
+  return { url, asked };
+}
+
 export interface LiveRun {
   /** Resolves when the process exits. */
   done: Promise<Run>;

@@ -30,6 +30,16 @@ test("the writer, reviewer and fixer skills carry the user-flow rule: one goto, 
   assert.match(await loadSkill("fix-test"), /a control the change set removed was removed, never renamed or moved/);
 });
 
+test("the writer, the reviewer and the fixer know the mail steps: a letter is read at the test's own address where the product has a mailbox, and an email is a promise a test keeps there", async () => {
+  const write = await loadSkill("write-tests");
+  assert.match(write, /\nWhere the product summary names a mailbox, [^\n]*`open_session` with `signUp` signs the account up at it[^\n]*`mailExpect`[^\n]*empty value first[^\n]*never a code, a link or an address[^\n]*after a `signUp` or a `mailFill`/);
+  assert.match(write, /`mail\(kind, subject\?, value\?\)` \(where there is a mailbox\)/);
+  const review = await loadSkill("review-tests");
+  assert.match(review, /\n- Mail: [^\n]*the test's own address[^\n]*`mail\.expect`/);
+  assert.match(review, /a message in another system, an email where the product summary names no mailbox/);
+  assert.match(await loadSkill("fix-test"), /or a mail step \(mailFill, mailOpen, mailExpect, mailCode, which keep their `subject`\)[^\n]*at least one assert, expectUrl, expectTitle or mailExpect remains/);
+});
+
 test("the test reviewer takes a value the facts show the product fixes as stable, a count included (the shop's stock cost a round)", async () => {
   const assertions = /\n- Assertions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
   assert.match(assertions, /changes per load[^\n]*\. A value the facts show the product fixes is stable, a count included: /);

@@ -132,3 +132,97 @@ export async function landing(link: string, environmentUrl: string): Promise<str
   }
   throw new Error(`the letter's link still redirects after 6 hops: ${link}`);
 }
+
+/** A subject or a caption as a step names it: its words, case aside (the writer's `/…/i`). */
+export const pattern = (text: string): RegExp => new RegExp(text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), "i");
+
+/** What a mail step does to a page: a test's page, or the writer's session's. */
+export interface MailPage {
+  goto(url: string): Promise<unknown>;
+  fillEmail(address: string): Promise<void>;
+  fillCode(code: string): Promise<void>;
+}
+
+/**
+ * A test's letters. Each step waits for its letter, up to two minutes that are not the test's time, and reads the newest
+ * that fits: a subject is matched as written, a caption, a text or a code as the letter shows it. Each resolves to what it did.
+ */
+export interface Mail {
+  /** The test's address: the one its signUp signed up with, else one made for it from mailbox.address. */
+  address(): string;
+  /** Types the test's address into the page's email field. */
+  fill(): Promise<string>;
+  /** Opens, in the page, the link captioned `link` of the letter whose subject matches `subject` (where its subject is not known: of the newest letter with such a link), followed to the product through its trackers. */
+  open(subject: RegExp | undefined, link: RegExp): Promise<string>;
+  /** Checks that a letter whose subject matches came, and that it says each text (case aside). */
+  expect(subject: RegExp, ...texts: string[]): Promise<string>;
+  /** Types the 6-digit code of the letter whose subject matches (where its subject is not known: of the newest letter with a code) into the page's field for it, then presses Enter. */
+  code(subject?: RegExp): Promise<string>;
+}
+
+export interface MailOptions {
+  /** The product's mailbox; throws where there is none, saying what to add. */
+  mailbox(): Mailbox;
+  /** The environment's url: a letter's link is followed to its host. */
+  url(): string;
+  page(): Promise<MailPage>;
+  /** The address, where it was made before the steps. */
+  address?: string;
+  /** Runs a wait for a letter: a test lifts its deadline around it. */
+  waiting?: <T>(work: () => Promise<T>) => Promise<T>;
+}
+
+/** A mail step's error, named by its step: `omniqa: mail.open: the letter "…" has no link captioned /…/`. */
+async function failing<T>(step: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (err) {
+    throw new Error(`omniqa: mail.${step}: ${(err as Error).message.replace(/^omniqa: /, "")}`, { cause: err });
+  }
+}
+
+/** What a letter says, cut for a line. */
+function said(letter: Letter): string {
+  const text = shownText(letter);
+  return text.length <= 500 ? text : `${text.slice(0, 500)}…`;
+}
+
+/** The mail steps on an address of the mailbox: the test fixture's, and the writer's session's. */
+export function createMail(o: MailOptions): Mail {
+  let address = o.address;
+  const waiting = o.waiting ?? (<T>(work: () => Promise<T>): Promise<T> => work());
+  const letter = (subject: RegExp | undefined, fits: (l: Letter) => boolean, without: string): Promise<Letter> => {
+    const mailbox = o.mailbox();
+    return waiting(() => waitForLetter(mailbox, mail.address(), subject === undefined ? { fits, what: without } : { subject, what: `whose subject matches ${subject}` }));
+  };
+  const mail: Mail = {
+    address: () => (address ??= newAddress(o.mailbox())),
+    fill: () =>
+      failing("fill", async () => {
+        await (await o.page()).fillEmail(mail.address());
+        return `typed ${mail.address()} into the email field`;
+      }),
+    open: (subject, link) =>
+      failing("open", async () => {
+        const found = await letter(subject, (l) => hasLink(l, link), `with a link captioned ${link}`);
+        const to = await landing(linkOf(found, link), o.url());
+        await (await o.page()).goto(to);
+        return `opened the link captioned ${link} of the letter "${found.subject}"`;
+      }),
+    expect: (subject, ...texts) =>
+      failing("expect", async () => {
+        const found = await letter(subject, () => true, "");
+        const shown = shownText(found).toLowerCase();
+        const missing = texts.find((text) => !shown.includes(text.toLowerCase()));
+        if (missing !== undefined) throw new Error(`the letter "${found.subject}" to ${mail.address()} does not say "${missing}"; it says: ${said(found)}`);
+        return `the letter "${found.subject}" to ${mail.address()} came${texts.length === 0 ? `: ${said(found)}` : ` and says ${texts.map((t) => `"${t}"`).join(", ")}`}`;
+      }),
+    code: (subject) =>
+      failing("code", async () => {
+        const found = await letter(subject, (l) => codesOf(l).length > 0, "with a 6-digit code");
+        await (await o.page()).fillCode(codeOf(found));
+        return `typed the code of the letter "${found.subject}"`;
+      }),
+  };
+  return mail;
+}
