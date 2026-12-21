@@ -360,6 +360,98 @@ export async function serve(t: { after(fn: () => void): void }, handle: (req: In
 }
 
 /**
+ * The letters a stand-in mailbox holds for an address it is asked about, oldest first: mailpit()'s confirmation, whose link
+ * goes through the stand-in's tracker at `url` to `confirm`, and its newer letter with a code, sent to a team address too;
+ * then, newest, a code to "x" and the address: it holds the address but is another's, so a reader that takes it types 111111.
+ */
+const heldFor = (to: string, url: string, confirm: () => string): { to: string[]; subject: string; text?: string; html: string }[] => [
+  { to: [to], subject: "Confirm your email", text: "an old text part", html: `<p>Confirm your email. Welcome&nbsp;aboard!</p><a href="${url}/click?u=${encodeURIComponent(confirm())}&amp;c=1">Confirm email</a> <a href="${url}/unsubscribe">Unsubscribe</a>` },
+  { to: ["team@shop.test", to], subject: "Your code", html: "<p>Your code is <b>482913</b>. Order 12345678 ships soon. &copy; 2026 Shop</p>" },
+  { to: [`x${to}`], subject: "Your code", html: "<p>Your code is <b>111111</b>.</p>" },
+];
+
+/**
+ * A stand-in for Mailosaur's API on server abcd1234, with heldFor()'s letters: a search for those sent to an address, which
+ * Mailosaur matches as the full address, newest first, and each message by its id. Its API takes `key` alone, as the user
+ * of basic authentication with an empty password, and a search's JSON body.
+ */
+export async function mailosaur(t: { after(fn: () => void): void }, confirm: () => string, key = "m0saur-key"): Promise<{ url: string; asked: string[] }> {
+  const asked: string[] = [];
+  let url = "";
+  // Newest first, each id naming the address it was asked for.
+  const messages = (address: string) =>
+    heldFor(address, url, confirm)
+      .map((l, i) => ({ id: `${i}-${address}`, received: new Date(Date.UTC(2026, 11, 21, 10, i)).toISOString(), type: "Email", subject: l.subject, from: [{ name: "Shop", email: "hello@shop.test" }], to: l.to.map((email) => ({ name: "", email })), cc: [], bcc: [], html: { body: l.html, links: [], codes: [], images: [] }, text: l.text === undefined ? null : { body: l.text, links: [], codes: [] } }))
+      .toReversed();
+  url = await serve(t, (req, res) => {
+    const at = new URL(req.url ?? "/", "http://x");
+    asked.push(`${req.method} ${at.pathname}`);
+    if (at.pathname === "/click") return void res.writeHead(302, { location: at.searchParams.get("u") ?? "/" }).end();
+    if (req.headers.authorization !== `Basic ${Buffer.from(`${key}:`).toString("base64")}`) return void res.writeHead(401).end();
+    const json = (body: unknown): void => void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (req.method === "POST" && at.pathname === "/api/messages/search") {
+      if (at.searchParams.get("server") !== "abcd1234") return void res.writeHead(400).end();
+      if (req.headers["content-type"] !== "application/json") return void res.writeHead(415).end();
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk));
+      req.on("end", () => {
+        const { sentTo = "" } = JSON.parse(body) as { sentTo?: string };
+        json({ items: messages(sentTo).filter((m) => m.to.some((a) => a.email === sentTo)).map(({ html: _h, text: _t, ...summary }) => summary) });
+      });
+      return;
+    }
+    const id = decodeURIComponent(at.pathname.replace("/api/messages/", ""));
+    const message = messages(id.slice(id.indexOf("-") + 1)).find((m) => m.id === id);
+    if (req.method !== "GET" || message === undefined) return void res.writeHead(404).end();
+    json(message);
+  });
+  return { url, asked };
+}
+
+/**
+ * A stand-in for Mailtrap's API on inbox 4711, with heldFor()'s letters, each address's coming with its first search: a
+ * search finds the words in a subject, a recipient or a recipient's name, inside a longer address too, and lists the letters
+ * oldest first; a letter's HTML is served as it was sent (body.htmlsource) and its text part (body.txt), each 409 where the
+ * letter has none. Its API takes `token` alone; the next `busy` searches are answered 429, as past the token's 150 requests in 10 s.
+ */
+export async function mailtrap(t: { after(fn: () => void): void }, confirm: () => string, token = "tr4p-token"): Promise<{ url: string; asked: string[]; busy: number }> {
+  const box = { url: "", asked: [] as string[], busy: 0 };
+  // The inbox, oldest first, each letter as its list shows it, with its parts.
+  const inbox: { id: number; subject: string; sent_at: string; from_email: string; to_email: string; to_name: string; created_at: string; text?: string; html: string }[] = [];
+  const searched = new Set<string>();
+  box.url = await serve(t, (req, res) => {
+    const at = new URL(req.url ?? "/", "http://x");
+    box.asked.push(`${req.method} ${at.pathname}`);
+    if (at.pathname === "/click") return void res.writeHead(302, { location: at.searchParams.get("u") ?? "/" }).end();
+    const json = (body: unknown, status = 200): void => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (req.headers.authorization !== `Bearer ${token}`) return json({ error: "Unauthorized" }, 401);
+    if (at.pathname === "/api/sandboxes/4711/messages") {
+      if (box.busy > 0) {
+        box.busy--;
+        return json({ errors: "Too many requests" }, 429);
+      }
+      const search = at.searchParams.get("search") ?? "";
+      if (!searched.has(search)) {
+        searched.add(search);
+        for (const l of heldFor(search, box.url, confirm)) {
+          const when = new Date(Date.UTC(2026, 11, 21, 10, inbox.length)).toISOString();
+          inbox.push({ id: inbox.length + 1, subject: l.subject, sent_at: when, from_email: "hello@shop.test", to_email: l.to.join(", "), to_name: "", created_at: when, text: l.text, html: l.html });
+        }
+      }
+      const found = inbox.filter((l) => [l.subject, l.to_email, l.to_name].some((field) => field.toLowerCase().includes(search.toLowerCase())));
+      return json(found.map(({ text: _t, html: _h, ...listed }) => ({ ...listed, sandbox_id: 4711, from_name: "Shop" })));
+    }
+    const part = /^\/api\/sandboxes\/4711\/messages\/(\d+)\/body\.(htmlsource|txt)$/.exec(at.pathname);
+    const letter = inbox.find((l) => l.id === Number(part?.[1]));
+    if (part === null || letter === undefined) return json({ error: "Not Found" }, 404);
+    const body = part[2] === "txt" ? letter.text : letter.html;
+    if (body === undefined) return json({ error: "Conflict" }, 409);
+    res.writeHead(200, { "content-type": part[2] === "txt" ? "text/plain" : "text/html" }).end(body);
+  });
+  return box;
+}
+
+/**
  * A stand-in for Mailpit: every address it is asked about holds a confirmation letter, whose link goes through a tracker of
  * its own to `confirm`, and a newer letter with a code. Its API takes `reader` and `pass` alone.
  */

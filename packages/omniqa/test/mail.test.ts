@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codeOf, landing, linkOf, newAddress, readerOf, waitForLetter, type Letter } from "../src/mail.ts";
+import { codeOf, codesOf, landing, linkOf, newAddress, readerOf, waitForLetter, type Letter } from "../src/mail.ts";
 import { renderAuth } from "../src/writer.ts";
-import { flat, linkOmniqa, mailpit, runCli, serve } from "./helpers.ts";
+import { flat, linkOmniqa, mailosaur, mailpit, mailtrap, runCli, serve } from "./helpers.ts";
 
 const letter = (html: string, subject = "A letter"): Letter => ({ subject, from: "hello@shop.test", to: ["a@mail.test"], text: "", html });
 
@@ -32,6 +32,58 @@ test("a mailbox's address is made fresh for each test; a letter is waited for by
     message: "the mailbox answered HTTP 401 to GET /api/v1/search: its sign-in (mailbox.user and mailbox.password in .omniqa/product.yaml) was refused",
   });
   await assert.rejects(waitForLetter(readerOf({ ...mailbox, options: { url: "http://127.0.0.1:9" } }, tmpdir()), one, { subject: /confirm/i, what: "" }, 300), /^Error: the mailbox at http:\/\/127\.0\.0\.1:9 does not answer: /);
+});
+
+test("Mailosaur's letters are those its server holds sent to the address, newest first, each asked for once; a letter to a longer address is another's; a refused key says so", async (t) => {
+  const box = await mailosaur(t, () => "http://127.0.0.1:9/confirmed");
+  const options = { server: "abcd1234", key: "m0saur-key", url: box.url };
+  const mailbox = { service: "mailosaur" as const, address: "shop_{random}@abcd1234.mailosaur.net", options, secrets: [] };
+  const one = newAddress(mailbox);
+  const read = readerOf(mailbox, tmpdir());
+  const confirm = await waitForLetter(read, one, { subject: /confirm your/i, what: "whose subject matches /confirm your/i" });
+  assert.deepEqual([confirm.subject, confirm.from, confirm.to, confirm.text], ["Confirm your email", "hello@shop.test", [one], "an old text part"]);
+  assert.match(confirm.html, /Confirm email<\/a>/);
+  // The newest letter with a code is the test's own, not the newer one to "x" and its address.
+  const code = await waitForLetter(read, one, { fits: (l) => codesOf(l).length > 0, what: "with a 6-digit code" });
+  assert.deepEqual([codeOf(code), code.to, code.text], ["482913", ["team@shop.test", one], ""], "a letter with no text part has an empty one");
+  await assert.rejects(waitForLetter(read, one, { subject: /receipt/i, what: "whose subject matches /receipt/i" }, 300), {
+    message: `no letter to ${one} whose subject matches /receipt/i in 0.3 s; the box holds "Your code" from hello@shop.test, "Confirm your email" from hello@shop.test`,
+  });
+  // A letter read once is not asked for again.
+  assert.equal(box.asked.filter((a) => a.startsWith("GET /api/messages/")).length, 2, box.asked.join(", "));
+  await assert.rejects(waitForLetter(readerOf({ ...mailbox, options: { ...options, key: "wrong" } }, tmpdir()), one, { subject: /confirm/i, what: "" }, 300), {
+    message: "the mailbox answered HTTP 401 to POST /api/messages/search: its key (mailbox.key in .omniqa/product.yaml) was refused",
+  });
+});
+
+test("Mailtrap's letters are those its inbox's search finds sent to the address, newest first, each part asked for once and one a letter has not empty; past its rate limit the step waits on; a refused token says so", async (t) => {
+  const box = await mailtrap(t, () => "http://127.0.0.1:9/confirmed");
+  const options = { inbox: "4711", token: "tr4p-token", url: box.url };
+  const mailbox = { service: "mailtrap" as const, address: "shop_{random}@mail.test", options, secrets: [] };
+  const one = newAddress(mailbox);
+  const read = readerOf(mailbox, tmpdir());
+  const confirm = await waitForLetter(read, one, { subject: /confirm your/i, what: "whose subject matches /confirm your/i" });
+  assert.deepEqual([confirm.subject, confirm.from, confirm.to, confirm.text], ["Confirm your email", "hello@shop.test", [one], "an old text part"]);
+  assert.match(confirm.html, /&amp;c=1">Confirm email<\/a>/, "the HTML as it was sent, its links as they were");
+  // Its search finds the address inside "x" and the address too: the newest letter with a code is still the test's own.
+  const code = await waitForLetter(read, one, { fits: (l) => codesOf(l).length > 0, what: "with a 6-digit code" });
+  assert.deepEqual([codeOf(code), code.to, code.text], ["482913", ["team@shop.test", one], ""], "a letter with no text part has an empty one");
+  await assert.rejects(waitForLetter(read, one, { subject: /receipt/i, what: "whose subject matches /receipt/i" }, 300), {
+    message: `no letter to ${one} whose subject matches /receipt/i in 0.3 s; the box holds "Your code" from hello@shop.test, "Confirm your email" from hello@shop.test`,
+  });
+  // Each part of a letter read once is not asked for again, and another address's letter not at all.
+  assert.equal(box.asked.filter((a) => a.includes("/body.")).length, 4, box.asked.join(", "));
+  // Past the token's 150 requests in 10 s its search answers 429: the step waits on with the letters it had, none at first.
+  box.busy = 1;
+  assert.equal((await waitForLetter(read, one, { subject: /your code/i, what: "" }, 0)).subject, "Your code");
+  assert.equal(box.busy, 0, "the search was answered 429");
+  const two = newAddress(mailbox);
+  box.busy = 1;
+  assert.deepEqual((await waitForLetter(read, two, { subject: /confirm your/i, what: "" }, 300)).to, [two]);
+  assert.equal(box.busy, 0, "the search was answered 429");
+  await assert.rejects(waitForLetter(readerOf({ ...mailbox, options: { ...options, token: "wrong" } }, tmpdir()), one, { subject: /confirm/i, what: "" }, 300), {
+    message: "the mailbox answered HTTP 401 to GET /api/sandboxes/4711/messages: its token (mailbox.token in .omniqa/product.yaml) was refused",
+  });
 });
 
 test("a service OmniQA has no reader for is read by .omniqa/mailbox.ts: its letters newest first, the line's other keys handed to it; a missing file, a wrong export and an error of its own say so", async () => {

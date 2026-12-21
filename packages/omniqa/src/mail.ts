@@ -33,12 +33,15 @@ export const MAIL_WAIT = 120_000;
 /** A fresh address of the mailbox: `{random}` becomes the time and six random characters, so no two tests share one. */
 export const newAddress = (mailbox: Mailbox): string => mailbox.address.replace("{random}", `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8).padEnd(6, "x")}`);
 
-/** A request to a service's API: its answer where it is ok, else an error that says where it went and, for a 401 or a 403, `refused`. */
-async function ask(url: URL, init: RequestInit, refused: string): Promise<Response> {
+/**
+ * A request to a service's API: its answer where it is ok or its status is one of `answers`, else an error that says where
+ * it went and, for a 401 or a 403, `refused`.
+ */
+async function ask(url: URL, init: RequestInit, refused: string, answers: number[] = []): Promise<Response> {
   const response = await fetch(url, init).catch((err: Error) => {
     throw new Error(`the mailbox at ${url.origin} does not answer: ${err.message}`);
   });
-  if (!response.ok) throw new Error(`the mailbox answered HTTP ${response.status} to ${init.method ?? "GET"} ${url.pathname}${response.status === 401 || response.status === 403 ? `: ${refused}` : ""}`);
+  if (!response.ok && !answers.includes(response.status)) throw new Error(`the mailbox answered HTTP ${response.status} to ${init.method ?? "GET"} ${url.pathname}${response.status === 401 || response.status === 403 ? `: ${refused}` : ""}`);
   return response;
 }
 
@@ -86,14 +89,96 @@ function mailhog(_o: Record<string, string>): ReadLetters {
   return () => Promise.reject(new Error("MailHog is not read yet"));
 }
 
-/** Mailosaur's API. */
-function mailosaur(_o: Record<string, string>): ReadLetters {
-  return () => Promise.reject(new Error("Mailosaur is not read yet"));
+interface MailosaurAddress {
+  email?: string;
+}
+interface MailosaurMessage {
+  subject?: string;
+  from?: MailosaurAddress[];
+  to?: MailosaurAddress[];
+  text?: { body?: string } | null;
+  html?: { body?: string } | null;
 }
 
-/** Mailtrap's API. */
-function mailtrap(_o: Record<string, string>): ReadLetters {
-  return () => Promise.reject(new Error("Mailtrap is not read yet"));
+/** Mailosaur's API: a search of the server for the letters sent to the address, which it answers newest first, then each letter not read before. */
+function mailosaur(o: Record<string, string>): ReadLetters {
+  const read = new Map<string, Letter>();
+  // The API key is the user of HTTP basic authentication, and the password is empty.
+  const headers = { accept: "application/json", authorization: `Basic ${Buffer.from(`${o.key}:`).toString("base64")}` };
+  // It asks for `path` with a GET, or with a POST of `body` as JSON, and reads the JSON it answers.
+  const json = async <T>(path: string, body?: unknown): Promise<T> => {
+    const init: RequestInit = body === undefined ? { headers } : { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) };
+    return (await (await ask(under(o.url ?? "https://mailosaur.com/", path), init, "its key (mailbox.key in .omniqa/product.yaml) was refused")).json()) as T;
+  };
+  return async (address) => {
+    const { items } = await json<{ items?: { id: string }[] }>(`api/messages/search?server=${encodeURIComponent(o.server)}&itemsPerPage=50`, { sentTo: address });
+    const letters: Letter[] = [];
+    for (const { id } of items ?? []) {
+      let letter = read.get(id);
+      if (letter === undefined) {
+        const m = await json<MailosaurMessage>(`api/messages/${encodeURIComponent(id)}`);
+        letter = { subject: m.subject ?? "", from: m.from?.[0]?.email ?? "", to: (m.to ?? []).map((a) => a.email ?? ""), text: m.text?.body ?? "", html: m.html?.body ?? "" };
+        read.set(id, letter);
+      }
+      letters.push(letter);
+    }
+    return letters;
+  };
+}
+
+interface MailtrapMessage {
+  id: number;
+  subject?: string;
+  from_email?: string;
+  to_email?: string;
+  sent_at?: string;
+  created_at?: string;
+}
+
+/** The addresses a Mailtrap letter was sent to: its to_email holds them with commas between. */
+const mailtrapTo = (m: MailtrapMessage): string[] => (m.to_email ?? "").split(",").map((a) => a.trim()).filter((a) => a !== "");
+
+/** A time of a Mailtrap letter as a number to order its letters by; a letter without one counts as the oldest. */
+const mailtrapTime = (at: string | undefined): number => Date.parse(at ?? "") || 0;
+
+/**
+ * Mailtrap's API (Email Testing): the letters of the inbox its search finds, then each letter's parts not read before. The
+ * search also finds the address in a subject, a name or a longer address, so only the letters sent to the address are kept,
+ * and it promises no order, so they are put newest first. A letter's HTML is read as it was sent: body.html has its links rewritten.
+ */
+// ponytail: these are the paths of its API reference, never tried with a real token; where they answer 404, the fallback is
+// its Node library's older /api/accounts/<account>/inboxes/<inbox>/messages, with an account key on the mailbox line.
+function mailtrap(o: Record<string, string>): ReadLetters {
+  const read = new Map<number, Letter>();
+  // Each address's last answer is kept for a poll that the rate limit turns away.
+  const answered = new Map<string, Letter[]>();
+  const box = `api/sandboxes/${encodeURIComponent(o.inbox)}/messages`;
+  const get = (path: string, answers: number[]): Promise<Response> =>
+    ask(under(o.url ?? "https://mailtrap.io", path), { headers: { authorization: `Bearer ${o.token}` } }, "its token (mailbox.token in .omniqa/product.yaml) was refused", answers);
+  // Mailtrap answers 409 for a part that the letter does not have.
+  const part = async (id: number, name: string): Promise<string> => {
+    const response = await get(`${box}/${id}/${name}`, [409]);
+    return response.status === 409 ? "" : response.text();
+  };
+  return async (address) => {
+    const list = await get(`${box}?search=${encodeURIComponent(address)}`, [429]);
+    // ponytail: a 429 (the token's 150 requests in 10 s spent, which a run's tests share) answers what the last poll found, and
+    // the wait asks again in 2 s; a 429 on a letter's part still fails the step. Wait for its Retry-After once runs meet the limit.
+    if (list.status === 429) return answered.get(address) ?? [];
+    const sent = ((await list.json()) as MailtrapMessage[]).filter((m) => mailtrapTo(m).some((a) => a.toLowerCase() === address.toLowerCase()));
+    sent.sort((a, b) => mailtrapTime(b.sent_at) - mailtrapTime(a.sent_at) || mailtrapTime(b.created_at) - mailtrapTime(a.created_at) || b.id - a.id);
+    const letters: Letter[] = [];
+    for (const m of sent) {
+      let letter = read.get(m.id);
+      if (letter === undefined) {
+        letter = { subject: m.subject ?? "", from: m.from_email ?? "", to: mailtrapTo(m), text: await part(m.id, "body.txt"), html: await part(m.id, "body.htmlsource") };
+        read.set(m.id, letter);
+      }
+      letters.push(letter);
+    }
+    answered.set(address, letters);
+    return letters;
+  };
 }
 
 /** `.omniqa/mailbox.ts` as an error names it. */
