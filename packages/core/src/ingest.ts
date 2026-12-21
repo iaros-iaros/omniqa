@@ -4,7 +4,7 @@ import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/pr
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { parseRemote, TEST_REPO_TOKEN, testsGitEnv, unattendedEnv } from "./git.ts";
+import { sshUrlOf, TEST_REPO_TOKEN, testsGitEnv, unattendedEnv } from "./git.ts";
 import { PRODUCT_FILE } from "./product.ts";
 import { dissectStatic, isAuthName, renderStaticSections, STATIC_FORMAT, type StaticCaps, type StaticFacts } from "./dissect/static.ts";
 import type { Models } from "./model.ts";
@@ -422,8 +422,8 @@ export interface Reach {
  * run on a machine read the team's tests, never CI), or a token of the tests' own.
  */
 function testsSignIn(url: string): string {
-  const remote = parseRemote(url);
-  const ssh = remote === undefined ? "its ssh url" : `its ssh url, git@${remote.host}:${remote.path}.git,`;
+  const remote = sshUrlOf(url);
+  const ssh = remote === undefined ? "its ssh url" : `its ssh url, ${remote},`;
   return `: give ${ssh} under test_repos: in ${PRODUCT_FILE} (git reads it with this machine's ssh key), or set ${TEST_REPO_TOKEN} in .env to a token that reads it`;
 }
 
@@ -449,6 +449,9 @@ async function clone(source: string, dir: string, o: Reach = {}): Promise<void> 
   await reach(source, ["clone", "-q", "--depth", "1", existsSync(source) ? pathToFileURL(resolve(source)).href : source, dir], dirname(dir), o);
 }
 
+/** The git command that reaches a repository without cloning it: the ref its HEAD names, or none. */
+const lsRemote = (source: string): string[] => ["ls-remote", "-q", source, "HEAD"];
+
 /**
  * Each git url of `repos` and `test_repos` with no clone in .omniqa/repos/ yet, reached as its clone will be (`git ls-remote`, nothing
  * asked on the terminal): one its server refuses throws the clone's own line. The plan stage asks it before it crawls, so a clone
@@ -458,8 +461,13 @@ export async function reachRepos(cwd: string, product: { repos?: string[]; test_
   const sources = [...(product.repos ?? []).map((source) => ({ source, tests: false })), ...(product.test_repos ?? []).map((source) => ({ source, tests: true }))];
   for (const { source, tests } of sources) {
     if (!/^(https?:\/\/|git@|ssh:\/\/|git:\/\/)/.test(source) || existsSync(join(cwd, ".omniqa", "repos", repoName(source)))) continue;
-    await reach(source, ["ls-remote", "-q", source, "HEAD"], cwd, tests ? { gitEnv: testsGitEnv(source, env, o.gitEnv), tests } : o);
+    await reach(source, lsRemote(source), cwd, tests ? { gitEnv: testsGitEnv(source, env, o.gitEnv), tests } : o);
   }
+}
+
+/** Whether git reads `source` now, as its clone would (`git ls-remote`, nothing asked on the terminal): init asks it of a url as it is typed. */
+export async function canRead(source: string, gitEnv?: NodeJS.ProcessEnv): Promise<boolean> {
+  return reach(source, lsRemote(source), process.cwd(), gitEnv === undefined ? {} : { gitEnv }).then(() => true, () => false);
 }
 
 /**

@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { OmniqaConfig } from "./config.ts";
+import type { ChangelogConfig, OmniqaConfig } from "./config.ts";
 import { mergeRecordings, RECORDINGS_DIR } from "./recording.ts";
 
 /** Run git in `repoDir`; stdout without trailing whitespace, or an Error carrying git's stderr. `timeoutMs` ends a git that waits on a remote for longer. */
@@ -37,6 +37,12 @@ export function gitAuthEnv(host: "github" | "gitlab", base: string, token: strin
   return { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${base.replace(/\/+$/, "")}/.extraheader`, GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`${user}:${token}`).toString("base64")}` };
 }
 
+/** The ssh url of a repository's url, as GitLab and GitHub give it (`git@host:group/repo.git`); undefined where it names no path. */
+export function sshUrlOf(url: string): string | undefined {
+  const remote = parseRemote(url);
+  return remote === undefined ? undefined : `git@${remote.host}:${remote.path}.git`;
+}
+
 /** The variable whose token reads the repositories of the team's tests (test_repos:) over https, where the product's token does not. */
 export const TEST_REPO_TOKEN = "TEST_REPO_TOKEN";
 
@@ -66,7 +72,7 @@ function serverOf(url: string): string | undefined {
  * without a changelog or when neither is set. The token goes to `gitHosts.<host>.url`, else to the server of the repos: url the
  * changelog follows (a GitLab or GitHub of the product's own, whatever its name), else to gitlab.com or github.com.
  */
-export function changelogGitEnv(config: OmniqaConfig, env: NodeJS.ProcessEnv, product: { repos?: string[] }): NodeJS.ProcessEnv | undefined {
+export function changelogGitEnv(config: { changelog?: Pick<ChangelogConfig, "host" | "repo" | "tokenEnv">; gitHosts: OmniqaConfig["gitHosts"] }, env: NodeJS.ProcessEnv, product: { repos?: string[] }): NodeJS.ProcessEnv | undefined {
   const c = config.changelog;
   if (c === undefined) return undefined;
   const h = (config.gitHosts[c.host] ?? {}) as Record<string, unknown>;

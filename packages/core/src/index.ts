@@ -20,7 +20,7 @@ export { KNOWLEDGE_DIR, INDEX_FILE, chunkMarkdown, ftsQuery, buildIndex, openInd
 export type { Chunk, Hit, Search } from "./search.ts";
 export { createMemory } from "./memory.ts";
 export type { Memory, MemoryKind } from "./memory.ts";
-export { EXCLUDED_DIRS, listFiles, collectFacts, renderMap, recordedCommit, recordedOverview, ingest, ingestTests, reachRepos, testTitles, testsKnowledgeFile, SUITE_READ_HEADING, suiteReadOf, withSuiteRead, repoDirsOf, fetchRepos, OVERVIEW_SCHEMA, INGEST_SYSTEM } from "./ingest.ts";
+export { EXCLUDED_DIRS, listFiles, collectFacts, renderMap, recordedCommit, recordedOverview, ingest, ingestTests, reachRepos, canRead, testTitles, testsKnowledgeFile, SUITE_READ_HEADING, suiteReadOf, withSuiteRead, repoDirsOf, fetchRepos, OVERVIEW_SCHEMA, INGEST_SYSTEM } from "./ingest.ts";
 export type { Listed, RepoFacts, IngestOptions, IngestResult, TestTitle, TestsResult } from "./ingest.ts";
 export { STATIC_CAPS, displayRoute, normalizeRoute, isAuthName, dissectStatic, renderStaticSections, parseStaticSections } from "./dissect/static.ts";
 export type { Fact, StaticFacts, StaticCaps, ModelKind, IntegrationKind, PipelineKind } from "./dissect/static.ts";
@@ -29,7 +29,7 @@ export { renderEndpointRow, mergeEndpoints } from "./dissect/endpoints.ts";
 export type { Confidence, XrefRow, Endpoint, XrefForm, XrefInputs, Xref } from "./dissect/xref.ts";
 export { PART_KINDS, SCHEME_SCHEMA, checkScheme, renderScheme, schemeCounts, renderReview, parseSchemeOutline, parseSchemeDetails, sectionsOf } from "./dissect/scheme.ts";
 export type { Cited, PartKind, SchemePart, SchemeConnection, SchemeEntryPoint, SchemeEntity, Scheme, SchemeContext, ReviewRecord, SchemeOutline } from "./dissect/scheme.ts";
-export { git, parseRemote, remoteUrl, branchFromEnv, currentBranch, defaultBranch, inCi, isScheduled, onPublicGitHub, changedPaths, commitAndPush, remoteBranch, takeBranch, hasRemote, gitAuthEnv, changelogGitEnv, testsGitEnv, TEST_REPO_TOKEN, syncedRef, readSynced, pushSynced } from "./git.ts";
+export { git, parseRemote, remoteUrl, branchFromEnv, currentBranch, defaultBranch, inCi, isScheduled, onPublicGitHub, changedPaths, commitAndPush, remoteBranch, takeBranch, hasRemote, gitAuthEnv, changelogGitEnv, testsGitEnv, TEST_REPO_TOKEN, sshUrlOf, syncedRef, readSynced, pushSynced } from "./git.ts";
 export type { CommitOptions, MarkerPush, Synced, Waiting } from "./git.ts";
 export { persist, slugify } from "./persist.ts";
 export type { PersistOptions, PersistResult } from "./persist.ts";

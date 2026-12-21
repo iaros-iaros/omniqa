@@ -4,8 +4,8 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep as pathSep } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, docLinkProblem, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, RUNS_DIR, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
-import { deploySetup, type DeployFrom, type DeploySetup } from "../deploy-setup.ts";
+import { ACCOUNTS_FILE, addAccounts, canRead, changelogGitEnv, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, docLinkProblem, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, repoNameOf, RUNS_DIR, sshUrlOf, TEST_REPO_TOKEN, testsGitEnv, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
+import { deploySetup, FINE_GRAINED, GITLAB_FREE, type DeployFrom, type DeploySetup } from "../deploy-setup.ts";
 import { CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITHUB_INSTALL_OMNIQA, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_INSTALL_OMNIQA, GITLAB_PUSH, gitlabTags, GROUP_JOB, groupJobsFile, groupsPipelineFile, hasWriteJob, INSTALL_COMMENT, RUNNER_TAG, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
 import { accountsOwed, addedLine, unwalkedLine } from "../accounts.ts";
 import { linkOmniqa, PACKAGE_DIR } from "../link.ts";
@@ -463,8 +463,12 @@ const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 /** What a key name is: the variable's name, never the key. A key pasted in its place would be written to the config, .env.example, the CI workflow and state.json, so nothing built from this repeats the value. */
 const keyEnvHint = (example: string): string => `the name of the env var that holds the model key (A-Z, 0-9 and _, e.g. ${example}), not the key itself`;
 
-/** The scripted interview: no model call, every answer has a default, EOF takes the default. */
-export async function interview(reader: LineReader, d: Answers, o: { remote?: string; ciFlag?: string } = {}): Promise<Answers> {
+/**
+ * The scripted interview: no model call, every answer has a default, EOF takes the default. `o.env` gives the environment as it is
+ * now (.env read again), and only at a terminal: an https url of the team's tests is then tried as it is typed. `o.toDos` gets the
+ * To do lines of what the answers leave for later.
+ */
+export async function interview(reader: LineReader, d: Answers, o: { remote?: string; ciFlag?: string; env?: () => NodeJS.ProcessEnv; toDos?: string[] } = {}): Promise<Answers> {
   let ended = false;
   const say = (lines: string[]): void => void stdout.write(`${lines.join("\n")}\n`);
   /** What is typed at `prompt`; Enter, and input that has ended, take `def`. */
@@ -497,8 +501,8 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   const yes = async (q: Question, def: boolean): Promise<boolean> => /^y(es)?$/i.test(await ask(q, def ? "y" : "n"));
   const choice = <T extends string>(q: Question, options: T[], def: T): Promise<T> => askUntil(q, def, (answer) => options.find((option) => option === answer.toLowerCase()), `please answer one of ${options.join(", ")}`);
   /** The block once, then a line an entry until an empty one. */
-  /** A list question: an answer a line until Enter. What `look` says of an answer is said, and an answer it does not take is left out. */
-  const list = async (q: Question, initial: string[], look?: (answer: string) => Promise<{ say: string; take: boolean } | undefined>): Promise<string[]> => {
+  /** A list question: an answer a line until Enter. What `look` says of an answer is said, an answer it does not take is left out, and one it gives `as` is taken as that. */
+  const list = async (q: Question, initial: string[], look?: (answer: string) => Promise<{ say: string; take: boolean; as?: string } | undefined>): Promise<string[]> => {
     say(["", ...questionLines(q)]);
     const out = [...initial];
     for (;;) {
@@ -508,7 +512,7 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
       if (seen !== undefined) say(noteLines(seen.say));
       if (seen?.take === false) continue;
       if (/\.pdf$/i.test(answer)) say(noteLines("PDFs are read through pdftotext (poppler) when it is installed; otherwise they are listed as unreadable"));
-      out.push(answer);
+      out.push(seen?.as ?? answer);
     }
   };
   let part = 0;
@@ -538,7 +542,31 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
   // Where the product deploys from picks the hook of the setup steps: asked once a repository url names a host, whose CI is the default.
   const changelog = changelogOf(repos);
   const deployFrom = changelog === undefined ? undefined : await askUntil(DEPLOY_FROM_QUESTION, String(DEPLOY_FROM.indexOf(d.deployFrom ?? changelog.host) + 1), deployFromOf, "please answer 1, 2 or 3");
-  const testRepos = await list({ title: "Tests you already have (separate repo)", help: "A path or a git url on each line, Enter when done: a repository of the tests your team wrote, apart from the product's. Their titles are read, nothing is run, and the plan takes each flow they check that OmniQA can test." }, d.testRepos ?? []);
+  // An https url of the team's tests is tried as it is typed, with the token the plan stage will send: one that asks for a sign-in is
+  // offered as its ssh url where this machine's ssh key reads that, and is kept with TEST_REPO_TOKEN in the To do where it does not
+  // or where the https url is wanted.
+  const testRepos = await list({ title: "Tests you already have (separate repo)", help: `A path or a git url on each line, Enter when done: a repository of the tests your team wrote, apart from the product's. An ssh url (git@host:group/tests.git) is read with this machine's ssh key, an https url with ${TEST_REPO_TOKEN} from .env, else with the product's token. Their titles are read, nothing is run, and the plan takes each flow they check that OmniQA can test.` }, d.testRepos ?? [], async (answer) => {
+    if (o.env === undefined || !/^https?:\/\//i.test(answer)) return undefined;
+    const env = o.env();
+    const product = changelog === undefined ? undefined : changelogGitEnv({ changelog: { ...changelog, tokenEnv: "PRODUCT_REPO_TOKEN" }, gitHosts: {} }, env, { repos });
+    if (await canRead(answer, { ...env, ...testsGitEnv(answer, env, product) })) return undefined;
+    const ssh = sshUrlOf(answer);
+    const keep = `Kept: set ${TEST_REPO_TOKEN} in .env to a token that reads it before the plan stage reads the tests; the To do says where it is made.`;
+    if (ssh === undefined || !(await canRead(ssh, env))) {
+      o.toDos?.push(testRepoToDo(answer));
+      return { say: `${answer} asks for a sign-in, and this machine's ssh key does not read ${ssh ?? "its ssh url"} either. ${keep}`, take: true };
+    }
+    const question: Question = {
+      title: `Reading ${repoNameOf(answer)}`,
+      help: `${answer} asks for a sign-in. ${ssh} reads with this machine's ssh key.`,
+      choices: [{ key: "1", text: "take the ssh url" }, { key: "2", text: `keep the https url: ${TEST_REPO_TOKEN} in .env, a token that reads it, goes in the To do` }],
+    };
+    // The list's prompt comes back under another question's block, so the note says what it asks.
+    const more = "Another path or url, or Enter when done.";
+    if (await askUntil(question, "1", (a) => (["1", "ssh"].includes(a.toLowerCase()) ? true : ["2", "https"].includes(a.toLowerCase()) ? false : undefined), "please answer 1 for the ssh url or 2 for the https url")) return { say: `Taken as ${ssh}. ${more}`, take: true, as: ssh };
+    o.toDos?.push(testRepoToDo(answer));
+    return { say: `${keep} ${more}`, take: true };
+  });
   // A url is opened as it is typed, through the browser where the page draws its text: one OmniQA cannot read is said now, while another source can still be given.
   const docPages = pageRenderer();
   const docs = await list({ title: "Documentation", help: "Besides each repository's README.md and docs/: a path or a url on each line, Enter when done (markdown, HTML, text; PDF through pdftotext)." }, d.docs, async (answer) => {
@@ -673,6 +701,15 @@ export const secretNamesOf = (a: Answers): string[] => [...new Set([a.keyEnv, ..
 /** A line under a listed file that asks something of the user: the listing lifts these into its numbered To do. */
 const TO_DO = "  ! ";
 const toDo = (text: string): string => `${TO_DO}${text}`;
+/** The To do of a team's tests read over https with a token of their own: what it reads, where it is made and what it may do. */
+function testRepoToDo(url: string): string {
+  const host = URL.parse(url)?.hostname;
+  const where = host === "github.com"
+    ? `${FINE_GRAINED}; Repository access: only ${parseRemote(url)?.path ?? url}; Permissions: Contents: read-only`
+    : `the tests' project → Settings → Access tokens → Add new token; role Reporter, scope read_repository${host === "gitlab.com" ? `; ${GITLAB_FREE}` : ""}`;
+  return `add ${TEST_REPO_TOKEN}=<token> to .env: a token that reads ${url} (${where}); only this machine reads the team's tests, so CI needs no copy`;
+}
+
 /** What init and omniqa add visual say of the pages file: what it names, the hooks note under it, and the list to fill in. */
 export const visualPagesListed = (v: { sitemap: boolean }): string[] => [
   `.omniqa/visual-pages.yaml (the pages visual tests capture: ${v.sitemap ? "every page of the product's /sitemap.xml" : "the pages listed in it, the start page to begin with"})`,
@@ -1459,6 +1496,8 @@ export async function init(args: string[], cwd: string): Promise<number> {
     const place = await placeOf(cwd);
     const remote = top === undefined ? undefined : await remoteUrl(cwd);
     let answers: Answers;
+    // What the interview leaves for later (a token of the team's tests), as lines of the To do.
+    const toDos: string[] = [];
     try {
       const defaults = defaultsFrom(cwd, strings, remote, repos);
       defaults.pages = v.pages === true && defaults.ci !== "none";
@@ -1475,7 +1514,9 @@ export async function init(args: string[], cwd: string): Promise<number> {
         // Asked again, the earlier answers are the defaults; flags name others, as on a first init.
         const again = v.force === true && stored !== undefined && flagged.length === 0;
         if (again) out(`omniqa init --force: your answers of ${answeredOn} are the defaults (Enter keeps each)`);
-        answers = await interview(reader, again ? { ...defaults, ...stored } : defaults, { ...(remote === undefined ? {} : { remote }), ...(strings.ci === undefined ? {} : { ciFlag: strings.ci }) });
+        // At a terminal, an https url of the team's tests is tried as it is typed; not in tests, whose made-up urls would wait on the network.
+        const terminal = stdin.isTTY === true && stdout.isTTY === true;
+        answers = await interview(reader, again ? { ...defaults, ...stored } : defaults, { ...(remote === undefined ? {} : { remote }), ...(strings.ci === undefined ? {} : { ciFlag: strings.ci }), ...(terminal ? { env: () => runEnv(cwd, { heal: false }) } : {}), toDos });
       }
     } catch (err) {
       stderr.write(`${(err as Error).message}\n`);
@@ -1574,6 +1615,7 @@ export async function init(args: string[], cwd: string): Promise<number> {
     }
     // init writes no notify:, so the webhook is the convention's name.
     if (answers.visual !== undefined) listed.push(...(await scheduleToDos(cwd, "SLACK_WEBHOOK_URL", answers.visual.docker === true)).map(toDo));
+    listed.push(...toDos.map(toDo));
     await recordOnboarding(cwd, "plan", answers as unknown as Record<string, unknown>);
     out(readyLines(answers.name, listed).join("\n"));
     // The three setup steps of the deploy flow, on both paths; --ci none has no deploy job to set up.
