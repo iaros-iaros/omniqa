@@ -1,13 +1,23 @@
-import type { Mailbox } from "@omniqa/core";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { importFile, MAILBOX_FILE, type Mailbox, type MailService } from "@omniqa/core";
 
-/** A letter as a test reads it: who sent it, to whom, and its two parts. */
+/** A letter as a test reads it: its subject, who sent it, to whom, and its two parts. */
 export interface Letter {
-  id: string;
   subject: string;
   from: string;
   to: string[];
   text: string;
   html: string;
+}
+
+/** The letters sent to an address, newest first: what a service's API holds, or what `.omniqa/mailbox.ts` returns. */
+export type ReadLetters = (address: string) => Promise<Letter[]>;
+
+/** `.omniqa/mailbox.ts`'s default export, the reader of a service OmniQA has none of: `export default { letters } satisfies MailboxReader`. */
+export interface MailboxReader {
+  /** The letters sent to `address`, newest first. `options` are the mailbox line's other keys, each variable read. */
+  letters(address: string, options: Record<string, string>): Promise<{ subject: string; from?: string; to?: string[]; text?: string; html?: string }[]>;
 }
 
 /** What a step waits for: a subject, and what the letter must hold besides; `what` says it in the line of a letter that never came. */
@@ -20,52 +30,126 @@ export interface Wanted {
 /** How long a step waits for a letter. A letter is queued before it is sent, and the wait is not the test's time. */
 export const MAIL_WAIT = 120_000;
 
-interface Address {
-  Name?: string;
+/** A fresh address of the mailbox: `{random}` becomes the time and six random characters, so no two tests share one. */
+export const newAddress = (mailbox: Mailbox): string => mailbox.address.replace("{random}", `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8).padEnd(6, "x")}`);
+
+/** A request to a service's API: its answer where it is ok, else an error that says where it went and, for a 401 or a 403, `refused`. */
+async function ask(url: URL, init: RequestInit, refused: string): Promise<Response> {
+  const response = await fetch(url, init).catch((err: Error) => {
+    throw new Error(`the mailbox at ${url.origin} does not answer: ${err.message}`);
+  });
+  if (!response.ok) throw new Error(`the mailbox answered HTTP ${response.status} to ${init.method ?? "GET"} ${url.pathname}${response.status === 401 || response.status === 403 ? `: ${refused}` : ""}`);
+  return response;
+}
+
+/** `path` under an API's address, the address's own path kept (`https://mail.test/box` and `api/v1/search`). */
+const under = (base: string, path: string): URL => new URL(path, base.endsWith("/") ? base : `${base}/`);
+
+/** HTTP basic authentication with the line's user and password, where it has them. */
+const basic = (o: Record<string, string>): Record<string, string> => (o.user === undefined ? {} : { authorization: `Basic ${Buffer.from(`${o.user}:${o.password ?? ""}`).toString("base64")}` });
+
+const SIGN_IN = "its sign-in (mailbox.user and mailbox.password in .omniqa/product.yaml) was refused";
+
+interface MailpitAddress {
   Address?: string;
 }
-interface Summary {
-  ID: string;
+interface MailpitMessage {
   Subject?: string;
-  From?: Address;
-}
-interface Message extends Summary {
-  To?: Address[];
+  From?: MailpitAddress;
+  To?: MailpitAddress[];
   Text?: string;
   HTML?: string;
 }
 
-/** A fresh address of the mailbox: `{random}` becomes the time and six random characters, so no two tests share one. */
-export const newAddress = (mailbox: Mailbox): string => mailbox.address.replace("{random}", `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8).padEnd(6, "x")}`);
-
-/** Mailpit's API: a GET with the mailbox's sign-in. */
-async function ask<T>(mailbox: Mailbox, path: string): Promise<T> {
-  const url = new URL(path, mailbox.url.endsWith("/") ? mailbox.url : `${mailbox.url}/`);
-  const headers: Record<string, string> = mailbox.user === undefined ? {} : { authorization: `Basic ${Buffer.from(`${mailbox.user}:${mailbox.password ?? ""}`).toString("base64")}` };
-  const response = await fetch(url, { headers }).catch((err: Error) => {
-    throw new Error(`the mailbox at ${mailbox.url} does not answer: ${err.message}`);
-  });
-  if (!response.ok) throw new Error(`the mailbox answered HTTP ${response.status} to GET ${url.pathname}${response.status === 401 || response.status === 403 ? ": its sign-in (mailbox.user and mailbox.password in .omniqa/product.yaml) was refused" : ""}`);
-  return (await response.json()) as T;
+/** Mailpit's API: a search by the address, then each letter not read before. */
+function mailpit(o: Record<string, string>): ReadLetters {
+  const read = new Map<string, Letter>();
+  const get = async <T>(path: string): Promise<T> => (await (await ask(under(o.url as string, path), { headers: basic(o) }, SIGN_IN)).json()) as T;
+  return async (address) => {
+    const { messages } = await get<{ messages?: { ID: string }[] }>(`api/v1/search?query=${encodeURIComponent(`to:"${address}"`)}`);
+    const letters: Letter[] = [];
+    for (const { ID } of messages ?? []) {
+      let letter = read.get(ID);
+      if (letter === undefined) {
+        const m = await get<MailpitMessage>(`api/v1/message/${encodeURIComponent(ID)}`);
+        letter = { subject: m.Subject ?? "", from: m.From?.Address ?? "", to: (m.To ?? []).map((a) => a.Address ?? ""), text: m.Text ?? "", html: m.HTML ?? "" };
+        read.set(ID, letter);
+      }
+      letters.push(letter);
+    }
+    return letters;
+  };
 }
+
+/** MailHog's API. */
+function mailhog(_o: Record<string, string>): ReadLetters {
+  return () => Promise.reject(new Error("MailHog is not read yet"));
+}
+
+/** Mailosaur's API. */
+function mailosaur(_o: Record<string, string>): ReadLetters {
+  return () => Promise.reject(new Error("Mailosaur is not read yet"));
+}
+
+/** Mailtrap's API. */
+function mailtrap(_o: Record<string, string>): ReadLetters {
+  return () => Promise.reject(new Error("Mailtrap is not read yet"));
+}
+
+/** `.omniqa/mailbox.ts` as an error names it. */
+const OWN_FILE = MAILBOX_FILE.replaceAll("\\", "/");
+
+/** `.omniqa/mailbox.ts`'s default export, imported as its text is now. */
+async function ownReader(cwd: string): Promise<MailboxReader> {
+  const file = join(cwd, MAILBOX_FILE);
+  const text = await readFile(file).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT") throw new Error(`the mailbox's service is custom, and ${OWN_FILE} is missing: its default export is { letters(address, options) }, which returns the letters sent to address, newest first`);
+    throw err;
+  });
+  let own: unknown;
+  try {
+    own = (await importFile(file, text)).default;
+  } catch (err) {
+    throw new Error(`${OWN_FILE}: ${(err as Error).message.split("\n")[0]}`, { cause: err });
+  }
+  if (typeof (own as Partial<MailboxReader> | null | undefined)?.letters !== "function") throw new Error(`${OWN_FILE} must export default { letters }: an async function of (address, options) that returns the letters sent to address, newest first`);
+  return own as MailboxReader;
+}
+
+/** The letters `.omniqa/mailbox.ts` returns, as a test reads them; an error of its own is named by the file. */
+function custom(cwd: string, options: Record<string, string>): ReadLetters {
+  let own: Promise<MailboxReader> | undefined;
+  return async (address) => {
+    own ??= ownReader(cwd);
+    const reader = await own;
+    let held: unknown;
+    try {
+      held = await reader.letters(address, options);
+    } catch (err) {
+      throw new Error(`${OWN_FILE}: ${(err as Error).message}`, { cause: err });
+    }
+    if (!Array.isArray(held)) throw new Error(`${OWN_FILE}: letters returned ${held === null ? "null" : typeof held}, not a list of { subject, from, to, text, html }`);
+    return held.map((l: Partial<Record<keyof Letter, unknown>>) => ({ subject: String(l.subject ?? ""), from: String(l.from ?? ""), to: [l.to ?? []].flat().map(String), text: String(l.text ?? ""), html: String(l.html ?? "") }));
+  };
+}
+
+const SERVICES: Record<Exclude<MailService, "custom">, (o: Record<string, string>) => ReadLetters> = { mailpit, mailhog, mailosaur, mailtrap };
+
+/** How the mailbox's letters are read: through its service's API, or by `.omniqa/mailbox.ts` in `cwd`, the project's folder. */
+export const readerOf = (mailbox: Mailbox, cwd: string): ReadLetters => (mailbox.service === "custom" ? custom(cwd, mailbox.options) : SERVICES[mailbox.service](mailbox.options));
 
 /**
  * The newest letter to `address` that `wanted` takes, asked for every 2 s until `timeout` ms have gone; none by then throws
  * with what the box holds, so a letter that was never sent reads apart from one the step did not know.
  */
-export async function waitForLetter(mailbox: Mailbox, address: string, wanted: Wanted, timeout = MAIL_WAIT): Promise<Letter> {
+export async function waitForLetter(read: ReadLetters, address: string, wanted: Wanted, timeout = MAIL_WAIT): Promise<Letter> {
   const until = Date.now() + timeout;
   for (;;) {
-    const { messages } = await ask<{ messages?: Summary[] }>(mailbox, `api/v1/search?query=${encodeURIComponent(`to:"${address}"`)}`);
-    const held = messages ?? [];
-    for (const summary of held) {
-      if (wanted.subject !== undefined && !wanted.subject.test(summary.Subject ?? "")) continue;
-      const m = await ask<Message>(mailbox, `api/v1/message/${encodeURIComponent(summary.ID)}`);
-      const letter: Letter = { id: m.ID, subject: m.Subject ?? "", from: m.From?.Address ?? "", to: (m.To ?? []).map((a) => a.Address ?? ""), text: m.Text ?? "", html: m.HTML ?? "" };
-      if (wanted.fits === undefined || wanted.fits(letter)) return letter;
-    }
+    const held = await read(address);
+    const found = held.find((l) => (wanted.subject === undefined || wanted.subject.test(l.subject)) && (wanted.fits === undefined || wanted.fits(l)));
+    if (found !== undefined) return found;
     if (Date.now() >= until) {
-      const box = held.map((s) => `"${s.Subject ?? ""}" from ${s.From?.Address ?? "?"}`);
+      const box = held.map((l) => `"${l.subject}" from ${l.from || "?"}`);
       throw new Error(`no letter to ${address} ${wanted.what} in ${timeout / 1000} s; the box holds ${box.length === 0 ? "none" : box.join(", ")}`);
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, Math.max(0, until - Date.now()))));
@@ -163,6 +247,8 @@ export interface Mail {
 export interface MailOptions {
   /** The product's mailbox; throws where there is none, saying what to add. */
   mailbox(): Mailbox;
+  /** The project's folder, where a custom mailbox's `.omniqa/mailbox.ts` is. */
+  cwd: string;
   /** The environment's url: a letter's link is followed to its host. */
   url(): string;
   page(): Promise<MailPage>;
@@ -190,10 +276,12 @@ function said(letter: Letter): string {
 /** The mail steps on an address of the mailbox: the test fixture's, and the writer's session's. */
 export function createMail(o: MailOptions): Mail {
   let address = o.address;
+  // One reader for the test: what it read once, it does not ask for again.
+  let read: ReadLetters | undefined;
   const waiting = o.waiting ?? (<T>(work: () => Promise<T>): Promise<T> => work());
   const letter = (subject: RegExp | undefined, fits: (l: Letter) => boolean, without: string): Promise<Letter> => {
-    const mailbox = o.mailbox();
-    return waiting(() => waitForLetter(mailbox, mail.address(), subject === undefined ? { fits, what: without } : { subject, what: `whose subject matches ${subject}` }));
+    const reader = (read ??= readerOf(o.mailbox(), o.cwd));
+    return waiting(() => waitForLetter(reader, mail.address(), subject === undefined ? { fits, what: without } : { subject, what: `whose subject matches ${subject}` }));
   };
   const mail: Mail = {
     address: () => (address ??= newAddress(o.mailbox())),

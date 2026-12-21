@@ -120,13 +120,24 @@ export interface Product {
   [section: string]: unknown;
 }
 
-/** A mailbox on Mailpit's API: where it answers, its sign-in (both or neither), and the address of a test's letters, `{random}` the part each test makes its own. */
+/** The services a mailbox's letters are read on; custom is `.omniqa/mailbox.ts`, the product's own code. */
+export type MailService = "mailpit" | "mailhog" | "mailosaur" | "mailtrap" | "custom";
+
+/** A mailbox: the service that holds a test's letters, what reaches them there, and the address of a test's letters, `{random}` the part each test makes its own. */
 export interface Mailbox {
-  url: string;
-  user?: string;
-  password?: string;
+  service: MailService;
   address: string;
+  /**
+   * The line's other keys, their variables read: url, user and password (Mailpit, MailHog), server and key (Mailosaur), inbox
+   * and token (Mailtrap) with url for another host of their API, any `.omniqa/mailbox.ts` takes.
+   */
+  options: Record<string, string>;
+  /** The values no line, transcript or report may show: the sign-in, the key, the token, a custom line's variables. */
+  secrets: string[];
 }
+
+/** `.omniqa/mailbox.ts`: the product's own code that reads a test's letters, where the mailbox's service is custom. */
+export const MAILBOX_FILE = join(".omniqa", "mailbox.ts");
 
 export const PRODUCT_FILE = join(".omniqa", "product.yaml");
 
@@ -263,29 +274,50 @@ function parseEnvironment(name: string, v: unknown, env: Env): Environment {
 
 /** What of a product no line, transcript or report may show: every value of its accounts, the sign-in of each environment that sits behind HTTP authentication, and the mailbox's. */
 export function productSecrets(product: Pick<Product, "accounts" | "environments" | "mailbox">): string[] {
-  const mailbox = product.mailbox?.password === undefined ? [] : [product.mailbox.user ?? "", product.mailbox.password];
-  return [...new Set([...Object.values(product.accounts).flatMap((fields) => Object.values(fields)), ...Object.values(product.environments).flatMap((e) => (e.httpAuth === undefined ? [] : [e.httpAuth.username, e.httpAuth.password])), ...mailbox])];
+  return [...new Set([...Object.values(product.accounts).flatMap((fields) => Object.values(fields)), ...Object.values(product.environments).flatMap((e) => (e.httpAuth === undefined ? [] : [e.httpAuth.username, e.httpAuth.password])), ...(product.mailbox?.secrets ?? [])])];
 }
 
-export const MAILBOX_SHAPE = 'mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "qa_{random}@$MAIL_DOMAIN" }';
+/**
+ * Each service's line: the keys it needs beside address, those it may have besides (custom: any), those whose values are
+ * secrets (each a `$VAR`, but a user, which may be written as it is like an account's), and the line as one writes it.
+ */
+const MAILBOX_LINES: Record<MailService, { needs: string[]; may?: string[]; secret: string[]; shape: string }> = {
+  mailpit: { needs: ["url"], may: ["user", "password"], secret: ["user", "password"], shape: 'mailbox: { service: mailpit, url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "qa_{random}@$MAIL_DOMAIN" }' },
+  mailhog: { needs: ["url"], may: ["user", "password"], secret: ["user", "password"], shape: 'mailbox: { service: mailhog, url: $MAILHOG_URL, address: "qa_{random}@$MAIL_DOMAIN" }' },
+  mailosaur: { needs: ["server", "key"], may: ["url"], secret: ["key"], shape: 'mailbox: { service: mailosaur, server: $MAILOSAUR_SERVER_ID, key: $MAILOSAUR_API_KEY, address: "qa_{random}@$MAILOSAUR_SERVER_ID.mailosaur.net" }' },
+  mailtrap: { needs: ["inbox", "token"], may: ["url"], secret: ["token"], shape: 'mailbox: { service: mailtrap, inbox: $MAILTRAP_INBOX_ID, token: $MAILTRAP_API_TOKEN, address: "qa_{random}@$MAIL_DOMAIN" }' },
+  custom: { needs: [], secret: [], shape: `mailbox: { service: custom, address: "qa_{random}@$MAIL_DOMAIN" }, its letters read by ${MAILBOX_FILE}` },
+};
+
+/** A service's line as one writes it, the variables' names those its own pages would suggest. */
+export const mailboxShape = (service: MailService): string => MAILBOX_LINES[service].shape;
+
+export const MAILBOX_SHAPE = `${mailboxShape("mailpit")} (service: mailpit, mailhog, mailosaur, mailtrap, or custom for ${MAILBOX_FILE})`;
 
 /**
  * `mailbox:` as written, its variables set: the shape is checked on what is written, so the plan stage, which reads a variable
- * not set yet as empty, still loads it.
- * ponytail: Mailpit's API only; a `kind:` beside url once another service is wanted.
+ * not set yet as empty, still loads it. A line without service is Mailpit's, as 0.36.0 wrote it.
  */
 function parseMailbox(v: unknown, env: Env): Mailbox | undefined {
   if (v === undefined) return undefined;
   if (!isRecord(v)) fail(`mailbox must be a mapping: ${MAILBOX_SHAPE}`);
-  if (v.url === undefined || v.address === undefined) fail(`mailbox needs url and address: ${MAILBOX_SHAPE}`);
-  if ((v.user === undefined) !== (v.password === undefined)) fail("mailbox.user and mailbox.password go together: the sign-in of the mailbox's API, or neither");
-  if (v.password !== undefined && (typeof v.password !== "string" || !v.password.startsWith("$"))) fail("mailbox.password must be a $VAR reference (the name of an environment variable): product.yaml is tracked in git and shown to the models");
-  const url = String(v.url);
-  if (!url.startsWith("$") && !/^https?:$/.test(URL.parse(url)?.protocol ?? "")) fail(`mailbox.url must be the http(s) address of the mailbox's API, or a $VAR reference: ${JSON.stringify(url)}`);
-  const written = String(v.address);
-  if (!/^[^@\s]*\{random\}[^@\s]*@[^@\s]+$/.test(written)) fail(`mailbox.address must be an address with {random} where each test's own part goes (demo_{random}@$MAIL_DOMAIN): ${JSON.stringify(written)}`);
-  const address = written.replace(/\$([A-Z_][A-Z0-9_]*)/g, (_, name: string) => resolveVar("mailbox.address", `$${name}`, env));
-  return { url: resolveVar("mailbox.url", url, env), ...(v.user === undefined ? {} : { user: resolveVar("mailbox.user", v.user, env), password: resolveVar("mailbox.password", v.password, env) }), address };
+  const { service: named = "mailpit", address: written, ...keys } = v;
+  const service = Object.keys(MAILBOX_LINES).find((s) => s === named) as MailService | undefined;
+  if (service === undefined) fail(`mailbox.service must be mailpit, mailhog, mailosaur, mailtrap or custom (${MAILBOX_FILE} reads the letters): ${JSON.stringify(named)}`);
+  const line = MAILBOX_LINES[service];
+  const needs = [...line.needs, "address"];
+  if (needs.some((k) => v[k] === undefined)) fail(`mailbox needs ${needs.join(", ").replace(/, (?=[^,]*$)/, " and ")} for ${service}: ${line.shape}`);
+  for (const k of Object.keys(keys)) if (line.may !== undefined && !line.needs.includes(k) && !line.may.includes(k)) fail(`mailbox.${k} is not a key of ${service}'s line: ${line.shape}`);
+  if (line.secret.includes("user") && (keys.user === undefined) !== (keys.password === undefined)) fail("mailbox.user and mailbox.password go together: the sign-in of the mailbox's API, or neither");
+  for (const k of line.secret) if (k !== "user" && keys[k] !== undefined && (typeof keys[k] !== "string" || !keys[k].startsWith("$"))) fail(`mailbox.${k} must be a $VAR reference (the name of an environment variable): product.yaml is tracked in git and shown to the models`);
+  const url = keys.url === undefined || service === "custom" ? undefined : String(keys.url);
+  if (url !== undefined && !url.startsWith("$") && !/^https?:$/.test(URL.parse(url)?.protocol ?? "")) fail(`mailbox.url must be the http(s) address of the mailbox's API, or a $VAR reference: ${JSON.stringify(url)}`);
+  const address = String(written);
+  if (!/^[^@\s]*\{random\}[^@\s]*@[^@\s]+$/.test(address)) fail(`mailbox.address must be an address with {random} where each test's own part goes (demo_{random}@$MAIL_DOMAIN): ${JSON.stringify(address)}`);
+  const options = Object.fromEntries(Object.entries(keys).map(([k, raw]) => [k, resolveVar(`mailbox.${k}`, raw, env)]));
+  // A custom line's secrets are what it reads from a variable: which of its keys holds one only its owner knows.
+  const secret = service === "custom" ? Object.keys(keys).filter((k) => String(keys[k]).startsWith("$")) : line.secret.filter((k) => k in keys);
+  return { service, address: address.replace(/\$([A-Z_][A-Z0-9_]*)/g, (_, name: string) => resolveVar("mailbox.address", `$${name}`, env)), options, secrets: secret.map((k) => options[k] as string) };
 }
 
 /** The accounts with their fields, and where those that say so exist: `environments` is no field, so no value a line hides. */

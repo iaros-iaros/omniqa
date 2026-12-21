@@ -378,7 +378,8 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       const p = await s.get<PageLike>("page");
       return { goto: (url) => p.goto(url), fillEmail: (address) => fillWho(p, "email", address), fillCode: (code) => fillCode(p, code) };
     };
-    return createMail({ mailbox, url: () => urlFor(omniqa) as string, page, waiting });
+    // The project's folder: omniqa test runs its tests there.
+    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, page, waiting });
   },
   api: async (s, info) => {
     const omniqa = options().omniqa;
@@ -896,6 +897,8 @@ export { signUpWith, tearDown, throwawayCredentials, currentEnvironment } from "
 export type { SignUpSpec, SignUpResult, SignUpWhere, Teardown } from "./auth.ts";
 /** `.omniqa/visual-hooks.ts`'s default export: `export default { afterLoad, beforeShot } satisfies VisualHooks`. */
 export type { VisualHookContext, VisualHooks } from "@omniqa/web";
+/** `.omniqa/mailbox.ts`'s default export, where the mailbox's service is custom: `export default { letters } satisfies MailboxReader`. */
+export type { MailboxReader } from "./mail.ts";
 export type { LoginOptions };
 export type { Agent, Models, OmniqaUse, DeviceClient, APIRequestContext, APIResponse };
 /** The fixture types, under the names `omniqa migrate` points `import type { … } from "@playwright/test"` at. */
