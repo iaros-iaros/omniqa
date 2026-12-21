@@ -69,6 +69,17 @@ test("blankSecrets: a password the suite writes, under its name, as the fallback
   assert.equal(blankSecrets('const a = process.env["SHOP_A"] || "a-secret";', "a.ts"), 'const a = process.env["SHOP_A"] || "…";', "the name a variable is read by stays");
 });
 
+test("blankSecrets: of a template string under a secret's name only the text is blanked; its ${} parts stay, with the names of the variables a secret is built from", () => {
+  const helper = "function authHeader(): string {\n  const credentials = `${requireEnv('MAILPIT_USER')}:${requireEnv('MAILPIT_PASS')}`;\n  return `Basic ${Buffer.from(credentials).toString('base64')}`;\n}\n";
+  assert.equal(blankSecrets(helper, "helpers/mailbox.ts"), "function authHeader(): string {\n  const credentials = `${requireEnv('MAILPIT_USER')}…${requireEnv('MAILPIT_PASS')}`;\n  return `Basic ${Buffer.from(credentials).toString('base64')}`;\n}\n", "the names of the variables stay, the text between them does not");
+  assert.equal(blankSecrets("headers: { Authorization: `Basic ${Buffer.from(credentials).toString('base64')}` }", "a.ts"), "headers: { Authorization: `…${Buffer.from(credentials).toString('…')}` }", "the code stays, a literal in it is blanked as any other");
+  assert.equal(blankSecrets('const token = `${process.env.SHOP_USER}:${process.env.SHOP_TOKEN ?? "hunter22"}`;', "a.ts"), 'const token = `${process.env.SHOP_USER}…${process.env.SHOP_TOKEN ?? "…"}`;', "a fallback written in ${} is blanked");
+  assert.equal(blankSecrets("const credentials = `${user}:${12345678}`;", "a.ts", ["12345678"]), "const credentials = `${user}…${…}`;", "a value of the suite's .env is blanked first, also where the code in ${} keeps it");
+  assert.equal(blankSecrets("const apiKey = `key-secret-7`;", "a.ts"), "const apiKey = `…`;", "with no ${} it is blanked whole");
+  assert.equal(blankSecrets("const password = `pw\\${secret}`;", "a.ts"), "const password = `…`;", "an escaped \\${ is text");
+  assert.equal(blankSecrets('const password = `${a ?? "x\\"}y"}`;', "a.ts"), "const password = `…`;", "a ${} part the scan of brackets ends inside a literal is no code to keep");
+});
+
 test("readSuite reads the whole suite through its tools with every password blanked, writes how its tests use accounts above the titles, and reads it again only on a new commit", async () => {
   const dir = await suite();
   const cwd = await mkdtemp(join(tmpdir(), "omniqa-project-"));

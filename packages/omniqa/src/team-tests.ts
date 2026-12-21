@@ -66,7 +66,9 @@ function valueEnd(text: string, from: number): number {
  * A text of the suite as a model may read it: a password or another secret it writes is `…`. Blanked are the values of the
  * suite's .env under a secret's name (`secrets`, wherever they are written), every value in a .env file, a literal given to a
  * name like password, token or key, and a literal written as the fallback of an environment variable
- * (`process.env.PWD || "…"`), unless it is a variable's name or an address without a user in it.
+ * (`process.env.PWD || "…"`), unless it is a variable's name or an address without a user in it. Of a template string only the
+ * text is blanked: its `${…}` parts are code and stay, with their own literals blanked by the same rule, so the names of the
+ * variables a secret is built from show (`${env("SHOP_USER")}…${env("SHOP_PWD")}`).
  * ponytail: what a file builds from parts, or hides under a name that says nothing (`p: "…"` beside no variable), stays; the
  * .env files of the suite's folder alone are read for `secrets`.
  */
@@ -79,14 +81,35 @@ export function blankSecrets(text: string, file: string, secrets: string[] = [])
   for (const m of out.matchAll(ASSIGNED)) if (isSecretName(m[2] as string)) windows.push({ from: m.index, to: valueEnd(out, m.index + m[0].length), env: false });
   for (const m of out.matchAll(ENV_READ)) windows.push({ from: m.index, to: valueEnd(out, m.index + m[0].length), env: true });
   if (windows.length === 0) return out;
-  return out.replace(LITERAL, (literal, _quote: string, body: string, at: number) => {
+  const blank = (literal: string, _quote: string, body: string, at: number): string => {
     const inside = windows.filter((w) => at >= w.from && at < w.to);
     if (inside.length === 0 || body === "") return literal;
     // The name a variable is read by (`env["SHOP_PWD"]`, `getenv("SHOP_PWD")`) stays; so does an address an environment read falls back to.
     const name = /^[A-Z_][A-Z0-9_]*$/.test(body) && /[[(]\s*$/.test(out.slice(Math.max(0, at - 20), at));
     const address = inside.every((w) => w.env) && /^https?:\/\/[^\s@]*$/.test(body);
-    return name || address ? literal : `${literal[0]}…${literal[0]}`;
-  });
+    if (name || address) return literal;
+    if (literal[0] !== "`" || !body.includes("${")) return `${literal[0]}…${literal[0]}`;
+    // A template's ${…} parts are code: they stay, the literals in them blanked by this same rule, and its text is blanked.
+    // ponytail: a template inside a ${…} part is cut at its backticks, as LITERAL pairs the quotes of one line: the outer template is
+    // blanked around it, and the inner one's text shows; the upgrade is a scan that follows templates into their ${…} parts.
+    let kept = "";
+    let start = 0;
+    for (let i = 0; i < body.length; i++) {
+      if (body[i] === "\\") i++;
+      else if (body.startsWith("${", i)) {
+        const end = valueEnd(body, i + 2);
+        const code = body.slice(i + 2, end);
+        // A part that does not close, or that the scan of brackets ends inside a literal (`${a ?? "x\"}y"}`), is no code to keep.
+        if (body[end] !== "}" || /["'`]/.test(code.replace(LITERAL, ""))) return "`…`";
+        const blanked = code.replace(LITERAL, (inner: string, quote: string, value: string, from: number) => blank(inner, quote, value, at + 1 + i + 2 + from));
+        kept += `${i > start ? "…" : ""}\${${blanked}}`;
+        start = end + 1;
+        i = end;
+      }
+    }
+    return `\`${kept}${start < body.length ? "…" : ""}\``;
+  };
+  return out.replace(LITERAL, blank);
 }
 
 /** The values of the suite's own .env files under a secret's name: blanked wherever the suite writes them again. */
