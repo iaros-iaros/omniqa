@@ -115,8 +115,9 @@ base under `.omniqa/knowledge`, `tests/` with the plan, the tests and their reco
 folder per product: usually a `qa/` folder in the product's repository, or a repository of its own for QA.
 
 Secrets live in **one file**, the folder's `.env`: the model key, the accounts' fields, the git host's token, the webhook
-secret, the device proxy's token, `PRODUCT_REPO_TOKEN` for a private product repository and `SLACK_WEBHOOK_URL` for the
-notifications after a deploy (section 5.4). `omniqa init` gitignores `.env` and writes `.env.example` with the names only; commit
+secret, the device proxy's token, `PRODUCT_REPO_TOKEN` for a private product repository, `TEST_REPO_TOKEN` for your team's
+tests over https where that token does not read them, and `SLACK_WEBHOOK_URL` for the notifications after a deploy
+(section 5.4). `omniqa init` gitignores `.env` and writes `.env.example` with the names only; commit
 `.env.example`, never `.env`. The config and `product.yaml` hold names only (`apiKeyEnv: "OPENROUTER_API_KEY"`,
 `password: $OMNIQA_DEMO_PASSWORD`). CI reads the same names from its secret store (section 5.4).
 
@@ -520,8 +521,12 @@ git repository), then the interview (section 4.2) and `cd` into the folder.
   as a local path or a git url. Their titles are read, and the whole suite once a commit (nothing is installed or run):
   the plan takes each flow they check that a test can do here, and the accounts they sign in with are offered as test
   accounts, with the environments each one exists on (a password stays a variable of `.env`; no password reaches the
-  model). A git url is read with the product's token: one it cannot read stops the plan stage with the variable to set,
-  and a local clone's path works too.
+  model). An ssh url (`git@host:group/tests.git`) is read with this machine's ssh key; an https url with `TEST_REPO_TOKEN`
+  from `.env`, else with the product's token. At a terminal an https url is tried as you type it: one that asks for a
+  sign-in is offered as its ssh url where your ssh key reads that (`1` takes it), or kept with `TEST_REPO_TOKEN` in the To
+  do (`2`, with where the token is made). One the plan stage still cannot read stops it before its crawls, with both ways;
+  a local clone's path works too. Only commands run on your machine read the team's tests, so CI needs no copy of the
+  token.
 - **Documentation**: paths or urls (markdown, HTML, text; PDFs when `pdftotext` is installed). A url is opened as you
   type it: a page behind a sign-in, or one that shows no text, is said at once and not taken; save such a page as a PDF
   or markdown file in the folder and give its path instead.
