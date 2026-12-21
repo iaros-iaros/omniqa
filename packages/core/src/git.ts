@@ -37,6 +37,22 @@ export function gitAuthEnv(host: "github" | "gitlab", base: string, token: strin
   return { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${base.replace(/\/+$/, "")}/.extraheader`, GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`${user}:${token}`).toString("base64")}` };
 }
 
+/** The variable whose token reads the repositories of the team's tests (test_repos:) over https, where the product's token does not. */
+export const TEST_REPO_TOKEN = "TEST_REPO_TOKEN";
+
+/**
+ * The git environment that reads a repository of the team's tests at `url`: TEST_REPO_TOKEN where it is set, sent to that url's
+ * server alone, else the product's (`product`, as changelogGitEnv gives it). An ssh url takes no token: git reads it with the
+ * machine's ssh key.
+ */
+export function testsGitEnv(url: string, env: NodeJS.ProcessEnv, product: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv | undefined {
+  const token = env[TEST_REPO_TOKEN];
+  const server = /^https?:\/\//i.test(url) ? URL.parse(url) : null;
+  if (!token || server === null) return product;
+  // ponytail: GitHub's user name for github.com, GitLab's for any other server; a GitHub server of a company's own would need its kind from the config.
+  return gitAuthEnv(server.hostname === "github.com" ? "github" : "gitlab", server.origin, token);
+}
+
 /** The server a git url is on, as the https url a token is scoped to: an http(s) url's own origin (its port kept), else an ssh url's host. */
 function serverOf(url: string): string | undefined {
   if (/^https?:\/\//i.test(url)) return URL.parse(url)?.origin;

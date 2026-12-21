@@ -4,7 +4,7 @@ import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/pr
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { parseRemote, unattendedEnv } from "./git.ts";
+import { parseRemote, TEST_REPO_TOKEN, testsGitEnv, unattendedEnv } from "./git.ts";
 import { PRODUCT_FILE } from "./product.ts";
 import { dissectStatic, isAuthName, renderStaticSections, STATIC_FORMAT, type StaticCaps, type StaticFacts } from "./dissect/static.ts";
 import type { Models } from "./model.ts";
@@ -419,12 +419,12 @@ export interface Reach {
 
 /**
  * What a repository of tests that asks for a sign-in is told: its ssh url, which git reads with this machine's key (only commands
- * run on a machine read the team's tests, never CI), or the product's token, which must then read the product's repository too.
+ * run on a machine read the team's tests, never CI), or a token of the tests' own.
  */
-function testsSignIn(url: string, tokenEnv: string | undefined): string {
+function testsSignIn(url: string): string {
   const remote = parseRemote(url);
   const ssh = remote === undefined ? "its ssh url" : `its ssh url, git@${remote.host}:${remote.path}.git,`;
-  return `: give ${ssh} under test_repos: in ${PRODUCT_FILE} (git reads it with this machine's ssh key)${tokenEnv === undefined ? "" : `, or set ${tokenEnv} to a token that reads it and the product's repository`}`;
+  return `: give ${ssh} under test_repos: in ${PRODUCT_FILE} (git reads it with this machine's ssh key), or set ${TEST_REPO_TOKEN} in .env to a token that reads it`;
 }
 
 /**
@@ -438,7 +438,7 @@ async function reach(source: string, args: string[], dir: string, o: Reach): Pro
   } catch (err) {
     if (!SIGN_IN.test((err as Error).message)) throw err;
     const url = source.replace(/:\/\/[^@/\s]+@/, "://");
-    throw new Error(`${url} asks for a sign-in${o.tests === true ? testsSignIn(url, o.tokenEnv) : o.tokenEnv === undefined ? ", and omniqa has no token for it: clone it yourself and give its folder in repos:" : `: set ${o.tokenEnv} to a token that can read it`}`, { cause: err });
+    throw new Error(`${url} asks for a sign-in${o.tests === true ? testsSignIn(url) : o.tokenEnv === undefined ? ", and omniqa has no token for it: clone it yourself and give its folder in repos:" : `: set ${o.tokenEnv} to a token that can read it`}`, { cause: err });
   }
 }
 
@@ -454,11 +454,11 @@ async function clone(source: string, dir: string, o: Reach = {}): Promise<void> 
  * asked on the terminal): one its server refuses throws the clone's own line. The plan stage asks it before it crawls, so a clone
  * that cannot be made stops it at once; a clone that is there is pulled later, and a pull that fails stops nothing.
  */
-export async function reachRepos(cwd: string, product: { repos?: string[]; test_repos?: string[] }, o: Pick<Reach, "gitEnv" | "tokenEnv"> = {}): Promise<void> {
+export async function reachRepos(cwd: string, product: { repos?: string[]; test_repos?: string[] }, env: NodeJS.ProcessEnv, o: Pick<Reach, "gitEnv" | "tokenEnv"> = {}): Promise<void> {
   const sources = [...(product.repos ?? []).map((source) => ({ source, tests: false })), ...(product.test_repos ?? []).map((source) => ({ source, tests: true }))];
   for (const { source, tests } of sources) {
     if (!/^(https?:\/\/|git@|ssh:\/\/|git:\/\/)/.test(source) || existsSync(join(cwd, ".omniqa", "repos", repoName(source)))) continue;
-    await reach(source, ["ls-remote", "-q", source, "HEAD"], cwd, { ...o, tests });
+    await reach(source, ["ls-remote", "-q", source, "HEAD"], cwd, tests ? { gitEnv: testsGitEnv(source, env, o.gitEnv), tests } : o);
   }
 }
 

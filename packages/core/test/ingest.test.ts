@@ -318,7 +318,7 @@ test("a repository that asks for a sign-in stops the clone at once, with no ques
   assert.ok(lines.includes(`pull failed, mapping the clone as is: ${source} asks for a sign-in: set PRODUCT_REPO_TOKEN to a token that can read it`), lines.join(" | "));
 });
 
-test("a repository of tests that asks for a sign-in is told to give its ssh url, which this machine's key reads, or a product token that reads it too", async (t) => {
+test("a repository of tests that asks for a sign-in is told to give its ssh url, which this machine's key reads, or a TEST_REPO_TOKEN that reads it", async (t) => {
   const server = createServer((_request, response) => response.writeHead(401, { "WWW-Authenticate": 'Basic realm="tests"' }).end());
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -326,14 +326,12 @@ test("a repository of tests that asks for a sign-in is told to give its ssh url,
   const gitEnv = { GIT_ASKPASS: "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-ingest-")), ".omniqa", "knowledge");
   const ssh = "give its ssh url, git@127.0.0.1:group/shop-e2e.git, under test_repos: in .omniqa/product.yaml (git reads it with this machine's ssh key)";
-  await assert.rejects(ingestTests({ source, knowledgeDir, gitEnv, tokenEnv: "PRODUCT_REPO_TOKEN" }), (err: Error) => {
-    assert.equal(err.message, `${source} asks for a sign-in: ${ssh}, or set PRODUCT_REPO_TOKEN to a token that reads it and the product's repository`);
-    return true;
-  });
-  await assert.rejects(ingestTests({ source, knowledgeDir, gitEnv }), (err: Error) => {
-    assert.equal(err.message, `${source} asks for a sign-in: ${ssh}`);
-    return true;
-  });
+  for (const tokenEnv of ["PRODUCT_REPO_TOKEN", undefined]) {
+    await assert.rejects(ingestTests({ source, knowledgeDir, gitEnv, tokenEnv }), (err: Error) => {
+      assert.equal(err.message, `${source} asks for a sign-in: ${ssh}, or set TEST_REPO_TOKEN in .env to a token that reads it`);
+      return true;
+    });
+  }
 });
 
 test("fetchRepos gives each repository's folder: a git url is cloned where it is not on disk, a clone that is there is left as it is, and what cannot be had is named", async () => {

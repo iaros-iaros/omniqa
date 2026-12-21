@@ -123,11 +123,30 @@ test("groundwork stops at a repository it would clone and cannot read before it 
   await writeFile(join(project, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url} }\ntest_repos: [${JSON.stringify(tests)}]\n`);
   const logged: string[] = [];
   await assert.rejects(groundwork(project, cleanEnv, (l) => logged.push(l)), (err: Error) => {
-    assert.equal(err.message, `${tests} asks for a sign-in: give its ssh url, git@127.0.0.1:group/shop-e2e.git, under test_repos: in .omniqa/product.yaml (git reads it with this machine's ssh key)`);
+    assert.equal(err.message, `${tests} asks for a sign-in: give its ssh url, git@127.0.0.1:group/shop-e2e.git, under test_repos: in .omniqa/product.yaml (git reads it with this machine's ssh key), or set TEST_REPO_TOKEN in .env to a token that reads it`);
     return true;
   });
   assert.deepEqual(logged.filter((l) => l.startsWith("crawl")), [], "nothing was crawled before the repository was refused");
   assert.ok(!existsSync(join(project, ".omniqa", "knowledge", "crawl")));
+});
+
+test("groundwork reads the team's tests with TEST_REPO_TOKEN where it is set, and sends that token alone to their server", async (t) => {
+  const seen: (string | undefined)[] = [];
+  const server = createServer((request, response) => {
+    seen.push(request.headers.authorization);
+    response.writeHead(401, { "WWW-Authenticate": 'Basic realm="tests"' }).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const askpass = process.env.GIT_ASKPASS;
+  process.env.GIT_ASKPASS = "";
+  t.after(() => (askpass === undefined ? delete process.env.GIT_ASKPASS : (process.env.GIT_ASKPASS = askpass)));
+  const tests = `http://127.0.0.1:${(server.address() as AddressInfo).port}/group/shop-e2e.git`;
+  const project = await fakeProject(site.url, models);
+  await writeFile(join(project, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url} }\ntest_repos: [${JSON.stringify(tests)}]\n`);
+  await assert.rejects(groundwork(project, { ...cleanEnv, TEST_REPO_TOKEN: "tests-token" }, () => undefined), /asks for a sign-in/);
+  assert.ok(seen.length > 0, "the server was asked");
+  assert.deepEqual([...new Set(seen.filter((h) => h !== undefined))], [`basic ${Buffer.from("oauth2:tests-token").toString("base64")}`], "the tests' token and nothing else");
 });
 
 test("groundwork crawls each production-tier environment, beside the dev tier or alone, whether or not it explores; the planner lists the routes of each", async () => {

@@ -5,6 +5,7 @@ import { addUsage, ModelDeclined, UnusableAnswer, ZERO_USAGE, type ModelRequest,
 import type { Product } from "./product.ts";
 import { validate, type JsonSchema } from "./schema.ts";
 import type { State } from "./state.ts";
+import { TEST_REPO_TOKEN } from "./git.ts";
 
 /** Where every agent run leaves its transcript: `<timestamp>-<role>.jsonl`. */
 export const RUNS_DIR = join(".omniqa", "runs");
@@ -76,7 +77,7 @@ export function redactor(secrets: Iterable<string>): (text: string) => string {
 /** The values of every env var omniqa.config.ts names or defaults to (model keys, git-host tokens, the device proxy's token, the webhook secret, the product token, the notify webhook url) that is set: the redactor's input. */
 export function secretValues(config: OmniqaConfig, env: Record<string, string | undefined>): string[] {
   // The names a git host and the device proxy read when the config names none: a CI job has them set.
-  const names = new Set<string>([...Object.values(config.models).map((m) => m.apiKeyEnv), "GITHUB_TOKEN", "GITLAB_TOKEN", "AGENT_DEVICE_DAEMON_AUTH_TOKEN"]);
+  const names = new Set<string>([...Object.values(config.models).map((m) => m.apiKeyEnv), "GITHUB_TOKEN", "GITLAB_TOKEN", "AGENT_DEVICE_DAEMON_AUTH_TOKEN", TEST_REPO_TOKEN]);
   for (const section of [config.gitHosts, config.devices]) {
     for (const entry of Object.values(section as Record<string, unknown>)) {
       const token = (entry as { tokenEnv?: unknown } | null)?.tokenEnv;

@@ -29,7 +29,7 @@ export { renderEndpointRow, mergeEndpoints } from "./dissect/endpoints.ts";
 export type { Confidence, XrefRow, Endpoint, XrefForm, XrefInputs, Xref } from "./dissect/xref.ts";
 export { PART_KINDS, SCHEME_SCHEMA, checkScheme, renderScheme, schemeCounts, renderReview, parseSchemeOutline, parseSchemeDetails, sectionsOf } from "./dissect/scheme.ts";
 export type { Cited, PartKind, SchemePart, SchemeConnection, SchemeEntryPoint, SchemeEntity, Scheme, SchemeContext, ReviewRecord, SchemeOutline } from "./dissect/scheme.ts";
-export { git, parseRemote, remoteUrl, branchFromEnv, currentBranch, defaultBranch, inCi, isScheduled, onPublicGitHub, changedPaths, commitAndPush, remoteBranch, takeBranch, hasRemote, gitAuthEnv, changelogGitEnv, syncedRef, readSynced, pushSynced } from "./git.ts";
+export { git, parseRemote, remoteUrl, branchFromEnv, currentBranch, defaultBranch, inCi, isScheduled, onPublicGitHub, changedPaths, commitAndPush, remoteBranch, takeBranch, hasRemote, gitAuthEnv, changelogGitEnv, testsGitEnv, TEST_REPO_TOKEN, syncedRef, readSynced, pushSynced } from "./git.ts";
 export type { CommitOptions, MarkerPush, Synced, Waiting } from "./git.ts";
 export { persist, slugify } from "./persist.ts";
 export type { PersistOptions, PersistResult } from "./persist.ts";

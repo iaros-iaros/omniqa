@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { branchFromEnv, changedPaths, defaultBranch, gitExit, changelogGitEnv, commitAndPush, currentBranch, gitAuthEnv, inCi, isScheduled, onPublicGitHub, parseRemote, pushSynced, readSynced, remoteBranch, remoteUrl, syncedRef, takeBranch } from "../src/git.ts";
+import { branchFromEnv, changedPaths, defaultBranch, gitExit, changelogGitEnv, commitAndPush, currentBranch, gitAuthEnv, inCi, isScheduled, onPublicGitHub, parseRemote, pushSynced, readSynced, remoteBranch, remoteUrl, syncedRef, takeBranch, testsGitEnv } from "../src/git.ts";
 import { normalizeConfig } from "../src/config.ts";
 import { bareRemote } from "./git-fixture.ts";
 
@@ -387,6 +387,17 @@ test("where the config names no url, changelogGitEnv sends the token to the serv
   assert.equal(changelogGitEnv(github, { PRODUCT_REPO_TOKEN: "p" }, { repos: ["https://github.example.test/o/r"] })?.GIT_CONFIG_KEY_0, "http.https://github.example.test/.extraheader", "a GitHub Enterprise server");
   const named = normalizeConfig({ ...minimal, changelog: { host: "gitlab", repo: "group/product" }, gitHosts: { gitlab: { url: "https://gitlab.example.com" } } });
   assert.equal(changelogGitEnv(named, { PRODUCT_REPO_TOKEN: "p" }, { repos: ["https://gitlab.example.test/group/product"] })?.GIT_CONFIG_KEY_0, "http.https://gitlab.example.com/.extraheader", "the config's url comes first");
+});
+
+test("testsGitEnv reads the team's tests with TEST_REPO_TOKEN where it is set, sent to their server alone, and with the product's token where it is not", () => {
+  const product = gitAuthEnv("gitlab", "https://gitlab.example.test", "p");
+  const tests = testsGitEnv("https://gitlab.example.test/group/shop-e2e.git", { TEST_REPO_TOKEN: "t" }, product);
+  assert.deepEqual(tests, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://gitlab.example.test/.extraheader", GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from("oauth2:t").toString("base64")}` });
+  assert.equal(testsGitEnv("https://github.com/acme/shop-e2e", { TEST_REPO_TOKEN: "t" }, product)?.GIT_CONFIG_VALUE_0, `AUTHORIZATION: basic ${Buffer.from("x-access-token:t").toString("base64")}`, "GitHub's user name on github.com");
+  assert.equal(testsGitEnv("https://code.example.test:8443/group/shop-e2e", { TEST_REPO_TOKEN: "t" }, undefined)?.GIT_CONFIG_KEY_0, "http.https://code.example.test:8443/.extraheader", "with its port, and with no product token at all");
+  assert.equal(testsGitEnv("https://gitlab.example.test/group/shop-e2e.git", {}, product), product, "unset: the product's token, as before");
+  assert.equal(testsGitEnv("https://gitlab.example.test/group/shop-e2e.git", { TEST_REPO_TOKEN: "" }, product), product, "empty is unset");
+  assert.equal(testsGitEnv("git@gitlab.example.test:group/shop-e2e.git", { TEST_REPO_TOKEN: "t" }, product), product, "an ssh url is read with the machine's key: no token of the tests is sent");
 });
 
 test("the last synced commits live in a ref of their own on the remote: pushSynced moves them without a branch, a commit on one or a merge, and readSynced reads them where the work tree pushes", async () => {
