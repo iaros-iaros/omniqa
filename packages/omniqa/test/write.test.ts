@@ -453,6 +453,13 @@ test("selfDeletion finds a DELETE on one user in api/endpoints.md rows or xref.m
   assert.equal(selfDeletion("- `GET /api/users/{n}` — pages: /\n- DELETE /api/users/{userId}/photos (x.ts:1)\n- DELETE /api/users (x.ts:2)\n", "/api/signup"), undefined);
 });
 
+test("citedKnowledge follows a crawled page the knowledge build moved to crawl/guest/ after the plan cited it", async () => {
+  const knowledge = await mkdtemp(join(tmpdir(), "omniqa-cited-moved-"));
+  await mkdir(join(knowledge, "crawl", "guest"), { recursive: true });
+  await writeFile(join(knowledge, "crawl", "guest", "signup.md"), "# /signup\n\n## Page\n\nA form: email, password, Sign up.\n");
+  assert.deepEqual(await citedKnowledge(knowledge, ["crawl/signup.md › Page"]), ["crawl/guest/signup.md › Page:", "A form: email, password, Sign up."]);
+});
+
 test("citedKnowledge gives the reviewer the sections a case cites, each clipped at 4096 characters and 8192 in all with a marker; a missing section, or a file outside the knowledge directory, is named as not found", async () => {
   const base = await mkdtemp(join(tmpdir(), "omniqa-cited-"));
   const knowledge = join(base, "knowledge");

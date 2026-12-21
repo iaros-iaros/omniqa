@@ -221,6 +221,24 @@ test("the planner writes the plan through write_plan, a mutating production case
   }
 });
 
+test("a case carried over from a plan made before the accounts cites the guest's page where the knowledge build moved it, and write_plan writes the citation as the page is now", async () => {
+  const moved = join(dir, ".omniqa", "knowledge", "crawl", "guest");
+  await mkdir(moved, { recursive: true });
+  await writeFile(join(moved, "signup.md"), "# /signup\n\n## Page\n\nA form: email, password, Sign up.\n");
+  const carried = { title: "A guest signs up", type: "e2e", priority: "P0", tier: "dev", tags: ["@auth"], mutating: true, preconditions: "", knowledge: ["crawl/signup.md › Page"], routes: ["/signup"] };
+  models.script("planner", [decide("write_plan", suites(carried)), done("written")]);
+  const config = await loadConfig(dir);
+  const planner = await createPlanner({ cwd: dir, env, config, product: await loadProduct(dir, env), models: createModels(config.models, { env }), transcript: await openTranscript(join(dir, ".omniqa", "runs"), "plan-moved.jsonl") });
+  try {
+    const plan = await planner.draft();
+    assert.deepEqual(plan.suites[0]!.cases[0]!.knowledge, ["crawl/guest/signup.md › Page"]);
+    assert.match(await readFile(join(dir, "tests", "plan.md"), "utf8"), /crawl\/guest\/signup\.md › Page/);
+  } finally {
+    planner.close();
+    await rm(moved, { recursive: true });
+  }
+});
+
 test("a planner that spends every step without writing a plan says what the steps went to and where they are kept; with the team's own tests it has room for a plan in parts", async () => {
   models.script("planner", Array.from({ length: BUDGET }, (_, i) => decide(i < 2 ? "list_routes" : "read_product", {})));
   const config = await loadConfig(dir);

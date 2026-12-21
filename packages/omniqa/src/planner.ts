@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import { accountNotes, buildPlan, carryStatuses, describeAccount, readProduct, testsKnowledgeFile, caseNumbering, changeHunks, changeSetLines, checkPlan, chunkMarkdown, docSources, draftProblems, INDEX_FILE, onlyOn, KNOWLEDGE_DIR, leftOutLines, MAX_LEFT_OUT, openIndex, parsePlan, PLAN_SCHEMA, planPath, productSummary, readCrawl, readInstructions, readPlan, readState, recordedCommit, renderHits, renderPlan, renderPlanSummary, REVIEW_SCHEMA, runAgent, testIds, TIERS, writePlan, type AgentTool, type ChangeSet, type CrawlPage, type JsonSchema, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanContext, type DraftCase, type PlanDraft, type Product, type ReviewVerdict, type Tier, type Transcript } from "@omniqa/core";
+import { accountNotes, buildPlan, carryStatuses, currentRef, describeAccount, readProduct, testsKnowledgeFile, caseNumbering, changeHunks, changeSetLines, checkPlan, chunkMarkdown, docSources, draftProblems, INDEX_FILE, onlyOn, KNOWLEDGE_DIR, leftOutLines, MAX_LEFT_OUT, openIndex, parsePlan, PLAN_SCHEMA, planPath, productSummary, readCrawl, readInstructions, readPlan, readState, recordedCommit, renderHits, renderPlan, renderPlanSummary, REVIEW_SCHEMA, runAgent, testIds, TIERS, writePlan, type AgentTool, type ChangeSet, type CrawlPage, type JsonSchema, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanContext, type DraftCase, type PlanDraft, type Product, type ReviewVerdict, type Tier, type Transcript } from "@omniqa/core";
 import { signsIn } from "@omniqa/web";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
 import { newCaseDevices } from "./devices.ts";
@@ -89,6 +89,9 @@ async function knowledgeOutline(knowledgeDir: string): Promise<string> {
 
 /** A citation as the plan writes it: the separator ` › ` whatever the model emitted (a literal `\u203a`, a `>`, stray spaces). */
 export const normalizeRef = (ref: string): string => ref.replace(/\\u203a/gi, "›").replace(/\s*(›|>)\s*/, " › ").trim();
+
+/** A citation as the plan writes it, of the page where the knowledge build keeps it now (`currentRef`). */
+const cite = (knowledgeDir: string) => (ref: string): string => currentRef(knowledgeDir, normalizeRef(ref));
 
 /** Why a case's knowledge references cannot stand: the crawl's bookkeeping, a file outside the knowledge directory or missing, a route without a slash. */
 export function referenceProblems(knowledgeDir: string, c: { id: string; knowledge: string[]; routes: string[] }): string[] {
@@ -307,7 +310,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
     // A case of the planner's carries its tags: the groups a user runs by are made here, with the plan.
     const untagged = draftProblems(draft);
     if (untagged.length > 0) throw new Error(untagged.join("; "));
-    for (const suite of draft.suites) for (const c of suite.cases) c.knowledge = c.knowledge.map(normalizeRef);
+    for (const suite of draft.suites) for (const c of suite.cases) c.knowledge = c.knowledge.map(cite(knowledgeDir));
     // The ids the tests on disk carry are taken too: a case a re-plan dropped long ago may have left its test there.
     // The planner knows no device: an e2e case runs on the ones new cases run on here, and one a re-plan found again keeps its own.
     const plan = parsePlan(renderPlan(carryStatuses(buildPlan(draft, header, await newCaseDevices(o.cwd, o.config, previousPlan)), previousPlan, await testIds(o.cwd, join(o.cwd, o.config.testDir)))));
@@ -340,7 +343,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
           problems.push(`${row.id} is not one of the cases to anchor (${[...pending].join(", ")})`);
           continue;
         }
-        const knowledge = (row.knowledge ?? []).map(normalizeRef).filter((k) => k !== "");
+        const knowledge = (row.knowledge ?? []).map(cite(knowledgeDir)).filter((k) => k !== "");
         const routeList = (row.routes ?? []).map((r) => r.trim()).filter((r) => r !== "");
         if (knowledge.length === 0 && routeList.length === 0) problems.push(`case ${row.id}: name at least one knowledge section or route`);
         problems.push(...referenceProblems(knowledgeDir, { id: row.id, knowledge, routes: routeList }));
@@ -488,7 +491,7 @@ export async function proposeCases(o: ProposeOptions): Promise<{ plan: Plan; add
     const slug = c.suite.trim();
     const tiers: Tier[] = [o.environment?.tier ?? c.tier];
     const tags = [...new Set(c.tags ?? [])];
-    const knowledge = c.knowledge.map(normalizeRef);
+    const knowledge = c.knowledge.map(cite(knowledgeDir));
     // the case is tried on a copy: a refused one leaves the plan as it was
     const next: Plan = structuredClone(plan);
     let suite = next.suites.find((s) => s.slug === slug);
