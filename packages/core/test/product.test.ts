@@ -66,6 +66,29 @@ test("what an older product.yaml says of the security tests still loads and is n
   assert.deepEqual([p.environments.b, p.environments.c].map((e) => Object.keys(e ?? {}).filter((key) => ["securityScan", "security", "phone"].includes(key))), [[], []], "a variable that is not set and a value the switch never had are not asked about");
 });
 
+test("a mailbox names where a test's letters are read, its sign-in by variables' names, and the address a test's letters go to; its sign-in is hidden like an account's, and a product without one is as it was", () => {
+  const env = { MAILPIT_BASE_URL: "https://mail.demo.test", MAILPIT_USER: "reader", MAILPIT_PASS: "m4il-pass", MAIL_DOMAIN: "inbox.demo.test" };
+  const written = 'mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "demo_{random}@$MAIL_DOMAIN" }';
+  const p = parseProduct(`${minimal}${written}\n`, env);
+  assert.deepEqual(p.mailbox, { url: "https://mail.demo.test", user: "reader", password: "m4il-pass", address: "demo_{random}@inbox.demo.test" });
+  // What a redactor takes out of every line: the mailbox's sign-in. Where it answers and its domain show in every address a report quotes.
+  assert.deepEqual(productSecrets(p).toSorted(), ["m4il-pass", "reader"]);
+  // A Mailpit with no sign-in of its own, written as it is.
+  assert.deepEqual(parseProduct(`${minimal}mailbox: { url: "http://localhost:8025", address: "t_{random}@mail.test" }\n`, {}).mailbox, { url: "http://localhost:8025", address: "t_{random}@mail.test" });
+  assert.equal("mailbox" in parseProduct(minimal, {}), false, "a product without a mailbox compares as it always did");
+  // Before the keys gate the plan stage reads every variable as empty: the file still loads.
+  assert.deepEqual(parseProduct(`${minimal}${written}\n`, { MAILPIT_BASE_URL: "", MAILPIT_USER: "", MAILPIT_PASS: "", MAIL_DOMAIN: "" }).mailbox?.address, "demo_{random}@");
+  const refused = (mailbox: string, message: RegExp, vars: Record<string, string> = env): void => assert.throws(() => parseProduct(`${minimal}mailbox: ${mailbox}\n`, vars), message, mailbox);
+  refused('{ url: $MAILPIT_BASE_URL, user: reader, password: hunter22, address: "d_{random}@x.test" }', /mailbox\.password must be a \$VAR reference \(the name of an environment variable\): product\.yaml is tracked in git and shown to the models/);
+  refused('{ url: $MAILPIT_BASE_URL, password: $MAILPIT_PASS, address: "d_{random}@x.test" }', /mailbox\.user and mailbox\.password go together/);
+  refused('{ url: $MAILPIT_BASE_URL, address: "demo@x.test" }', /mailbox\.address must be an address with \{random\} where each test's own part goes \(demo_\{random\}@\$MAIL_DOMAIN\)/);
+  refused('{ url: $MAILPIT_BASE_URL, address: "{random}" }', /mailbox\.address must be an address with \{random\}/);
+  refused('{ address: "d_{random}@x.test" }', /mailbox needs url and address: mailbox: \{ url: \$MAILPIT_BASE_URL, user: \$MAILPIT_USER, password: \$MAILPIT_PASS, address: "qa_\{random\}@\$MAIL_DOMAIN" \}/);
+  refused("mail.demo.test", /mailbox must be a mapping: mailbox: \{ url:/);
+  refused('{ url: "mail.demo.test", address: "d_{random}@x.test" }', /mailbox\.url must be the http\(s\) address of the mailbox's API/);
+  refused('{ url: $MAILPIT_BASE_URL, address: "d_{random}@$MAIL_DOMAIN" }', /mailbox\.address references MAIL_DOMAIN, which is not set in the environment/, { MAILPIT_BASE_URL: "https://mail.demo.test" });
+});
+
 test("an environment may say that it sits behind HTTP authentication, its password by a variable's name, and that its certificate is its own; an environment that says neither is as it was", () => {
   const env = { STAGE_USER: "team", STAGE_PASSWORD: "s3cret-word" };
   const p = parseProduct(`${minimal}  stage: { url: https://stage.demo.test, httpAuth: { username: preview, password: $STAGE_PASSWORD }, ownCertificate: true }\n  named: { url: https://b.demo.test, httpAuth: { username: $STAGE_USER, password: $STAGE_PASSWORD }, ownCertificate: false }\naccounts:\n  free: { email: free@demo.test, password: $STAGE_USER }\n`, env);
