@@ -34,8 +34,8 @@ export function isSecretName(name: string): boolean {
 const ENV_READ = /process\.env\b|import\.meta\.env\b|\bos\.environ\b|\bos\.getenv\b|\bgetenv\(|\bENV\[|\bENV\.fetch\b|\bDeno\.env\b|\bSystem\.getenv\b|\bGetEnvironmentVariable\b/g;
 /** A name given a value (`password:`, `"pwd" =`, `apiKey =>`); the value is what follows. */
 const ASSIGNED = /(?<![\w$])(["'`]?)([A-Za-z_$][\w$.-]*)\1\s*(?::(?!:)|=>|:=|=(?!=))/g;
-/** A literal on one line. */
-const LITERAL = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+/** A string on one line, read where it starts (`lastIndex`); a template string is scanned instead, as it holds code. */
+const STRING = /(["'])((?:\\.|(?!\1)[^\\\n])*)\1/y;
 const CONFIG_FILE = /\.(ya?ml|ini|properties|toml|cfg|conf)$/;
 
 /**
@@ -66,7 +66,10 @@ function valueEnd(text: string, from: number): number {
  * A text of the suite as a model may read it: a password or another secret it writes is `…`. Blanked are the values of the
  * suite's .env under a secret's name (`secrets`, wherever they are written), every value in a .env file, a literal given to a
  * name like password, token or key, and a literal written as the fallback of an environment variable
- * (`process.env.PWD || "…"`), unless it is a variable's name or an address without a user in it.
+ * (`process.env.PWD || "…"`), unless it is a variable's name or an address without a user in it. A template string's text
+ * follows that rule, and its `${…}` parts are code wherever it is written: the literals in them, a template's too, follow the rule
+ * where they are written. So the names of the variables a secret is built from show (`${env("SHOP_USER")}…${env("SHOP_PWD")}`),
+ * and a fallback written in a part does not (`Bearer ${process.env.TOKEN ?? "…"}`).
  * ponytail: what a file builds from parts, or hides under a name that says nothing (`p: "…"` beside no variable), stays; the
  * .env files of the suite's folder alone are read for `secrets`.
  */
@@ -79,14 +82,84 @@ export function blankSecrets(text: string, file: string, secrets: string[] = [])
   for (const m of out.matchAll(ASSIGNED)) if (isSecretName(m[2] as string)) windows.push({ from: m.index, to: valueEnd(out, m.index + m[0].length), env: false });
   for (const m of out.matchAll(ENV_READ)) windows.push({ from: m.index, to: valueEnd(out, m.index + m[0].length), env: true });
   if (windows.length === 0) return out;
-  return out.replace(LITERAL, (literal, _quote: string, body: string, at: number) => {
-    const inside = windows.filter((w) => at >= w.from && at < w.to);
-    if (inside.length === 0 || body === "") return literal;
+  const inside = (at: number) => windows.filter((w) => at >= w.from && at < w.to);
+  /** Whether the text of a literal that starts at `at` shows as it is written. */
+  const shows = (body: string, at: number): boolean => {
+    const around = inside(at);
+    if (around.length === 0 || body === "") return true;
     // The name a variable is read by (`env["SHOP_PWD"]`, `getenv("SHOP_PWD")`) stays; so does an address an environment read falls back to.
     const name = /^[A-Z_][A-Z0-9_]*$/.test(body) && /[[(]\s*$/.test(out.slice(Math.max(0, at - 20), at));
-    const address = inside.every((w) => w.env) && /^https?:\/\/[^\s@]*$/.test(body);
-    return name || address ? literal : `${literal[0]}…${literal[0]}`;
-  });
+    return name || (around.every((w) => w.env) && /^https?:\/\/[^\s@]*$/.test(body));
+  };
+  /**
+   * The string or the template that starts at `at`, inside `depth` templates, as the model reads it, and where it ends; none where
+   * it does not close on its line. A template's text follows the rule of a literal; its ${…} parts are code, read as any other
+   * wherever the template is.
+   */
+  const literal = (at: number, depth = 0): [string, number] | undefined => {
+    if (out[at] !== "`") {
+      STRING.lastIndex = at;
+      const m = STRING.exec(out);
+      return m === null ? undefined : [shows(m[2] as string, at) ? m[0] : `${m[1]}…${m[1]}`, at + m[0].length];
+    }
+    if (depth >= 8) return undefined;
+    let kept = "`";
+    let blanked = "`";
+    let start = at + 1;
+    for (let i = at + 1; i < out.length && out[i] !== "\n"; i++) {
+      if (out[i] === "\\") i++;
+      else if (out[i] === "`" || out.startsWith("${", i)) {
+        kept += out.slice(start, i);
+        blanked += i > start ? "…" : "";
+        if (out[i] === "`") return [`${shows(out.slice(at + 1, i), at) ? kept : blanked}\``, i + 1];
+        const code = part(i + 2, depth);
+        if (code === undefined) return undefined;
+        kept += `\${${code[0]}}`;
+        blanked += `\${${code[0]}}`;
+        start = code[1] + 1;
+        i = code[1];
+      }
+    }
+    return undefined;
+  };
+  /** The code of a ${…} part as the model reads it, and the index of the `}` that closes it on its line; none where none does. */
+  const part = (from: number, depth: number): [string, number] | undefined => {
+    let read = "";
+    let last = from;
+    for (let i = from, braces = 0; i < out.length && out[i] !== "\n"; i++) {
+      const c = out[i] as string;
+      if (c === "}" && braces-- === 0) return [read + out.slice(last, i), i];
+      if (c === "{") braces++;
+      else if (c === '"' || c === "'" || c === "`") {
+        const inner = literal(i, depth + 1);
+        if (inner === undefined) return undefined;
+        read += out.slice(last, i) + inner[0];
+        last = inner[1];
+        i = inner[1] - 1;
+      }
+    }
+    return undefined;
+  };
+  let read = "";
+  let last = 0;
+  for (let i = 0; i < out.length; i++) {
+    const c = out[i] as string;
+    if (c !== '"' && c !== "'" && c !== "`") continue;
+    let found = literal(i);
+    // ponytail: a scan of quotes, braces and templates on one line, eight templates deep at most, not a parser: a regex or a comment
+    // with a quote or a brace in a ${…} part can lead it astray. A template it cannot close on its line is blanked to the line's end
+    // where it starts in a window, and read as code where not; the lines a template goes on to are read as code. A parser of the
+    // suite's language would read them as the template they are.
+    if (found === undefined && c === "`" && inside(i).length > 0) {
+      const end = out.indexOf("\n", i);
+      found = ["`…", end === -1 ? out.length : end];
+    }
+    if (found === undefined) continue;
+    read += out.slice(last, i) + found[0];
+    last = found[1];
+    i = found[1] - 1;
+  }
+  return read + out.slice(last);
 }
 
 /** The values of the suite's own .env files under a secret's name: blanked wherever the suite writes them again. */

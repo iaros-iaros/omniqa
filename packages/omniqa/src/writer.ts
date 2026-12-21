@@ -3,7 +3,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, BudgetExceeded, caseAccount, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -942,16 +942,17 @@ export async function citedKnowledge(knowledgeDir: string, refs: string[]): Prom
   let left = CITED_TOTAL;
   for (const ref of refs) {
     if (ref === USER_ADDED) continue;
-    const [file, section] = ref.split(" › ").map((x) => x.trim()) as [string, string | undefined];
+    const now = currentRef(root, ref);
+    const [file, section] = now.split(" › ").map((x) => x.trim()) as [string, string | undefined];
     const target = resolve(root, file);
     const text = target.startsWith(root + sep) ? await readFile(target, "utf8").catch(() => undefined) : undefined;
     const body = text === undefined || section === undefined || section === "" ? text : sectionBody(text, section);
-    if (body === undefined) out.push(`${ref}: not found`);
-    else if (left <= 0) out.push(`${ref}: left out, ${CITED_TOTAL} characters of cited knowledge already given`);
+    if (body === undefined) out.push(`${now}: not found`);
+    else if (left <= 0) out.push(`${now}: left out, ${CITED_TOTAL} characters of cited knowledge already given`);
     else {
       const max = Math.min(CITED_MAX, left);
       left -= Math.min(body.trim().length, max);
-      out.push(`${ref}:`, clip(body.trim(), max));
+      out.push(`${now}:`, clip(body.trim(), max));
     }
   }
   return out;

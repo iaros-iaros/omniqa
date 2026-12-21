@@ -1,6 +1,21 @@
+import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { recordedCommit } from "./ingest.ts";
+
+/**
+ * A citation of a crawled page (`crawl/signup.md › Page`) where the page is now. The knowledge build keeps a guest's pages in
+ * the crawl's own folder while the environment has no account and in its guest/ folder once it has one, so a plan made before
+ * the accounts cites the old place; the same page in the other place is the one it meant. A citation whose file is there, or
+ * that names no crawled page, is as it was.
+ * ponytail: the guest's pages alone; a page of an account's own pass, which moves when the accounts change order, stays cited where it was.
+ */
+export function currentRef(knowledgeDir: string, ref: string): string {
+  const [file = "", ...section] = ref.split(" › ");
+  if (!file.startsWith("crawl/") || existsSync(join(knowledgeDir, file))) return ref;
+  const moved = /(^|\/)guest\/[^/]+$/.test(file) ? file.replace(/guest\/([^/]+)$/, "$1") : file.replace(/[^/]+$/, "guest/$&");
+  return existsSync(join(knowledgeDir, moved)) ? [moved, ...section].join(" › ") : ref;
+}
 
 /** The version line every knowledge file carries after its H1: the repo commits it describes and when it was written. */
 export const KNOWLEDGE_STAMP = /^<!-- knowledge: (.+?) (\d{4}-\d\d-\d\dT\S+) -->$/m;
