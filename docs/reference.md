@@ -1220,16 +1220,45 @@ that reason.
 ### A mailbox
 
 Where the product sends letters (a link that confirms an address, a one-time code, a reset link), `mailbox:` in
-`.omniqa/product.yaml` names the [Mailpit](https://mailpit.axllent.org) server the tests read them in:
+`.omniqa/product.yaml` names the service the tests read them on. OmniQA reads four, each line with the keys the service's
+own pages name, and any other through a file of yours:
 
-```yaml
-mailbox: { url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "qa_{random}@$MAIL_DOMAIN" }
+| `service` | Line |
+|---|---|
+| [Mailpit](https://mailpit.axllent.org), also a line without `service` | `mailbox: { service: mailpit, url: $MAILPIT_BASE_URL, user: $MAILPIT_USER, password: $MAILPIT_PASS, address: "qa_{random}@$MAIL_DOMAIN" }` |
+| [MailHog](https://github.com/mailhog/MailHog) | `mailbox: { service: mailhog, url: $MAILHOG_URL, address: "qa_{random}@$MAIL_DOMAIN" }` |
+| [Mailosaur](https://mailosaur.com) | `mailbox: { service: mailosaur, server: $MAILOSAUR_SERVER_ID, key: $MAILOSAUR_API_KEY, address: "qa_{random}@$MAILOSAUR_SERVER_ID.mailosaur.net" }` |
+| [Mailtrap](https://mailtrap.io) Email Testing | `mailbox: { service: mailtrap, inbox: $MAILTRAP_INBOX_ID, token: $MAILTRAP_API_TOKEN, address: "qa_{random}@$MAIL_DOMAIN" }` |
+| any other | `mailbox: { service: custom, address: "qa_{random}@$MAIL_DOMAIN" }`, its letters read by `.omniqa/mailbox.ts` (below) |
+
+`url` is the server's address, and `user` and `password` its basic authentication, both or neither. `server` is the id of
+a Mailosaur server (on its page, and in its addresses) and `key` an API key of the account. `inbox` is the number at the end
+of a Mailtrap sandbox's address (`https://mailtrap.io/sandboxes/2564102`) and `token` an API token that can view it
+(https://mailtrap.io/settings/api-tokens). A password, a key and a token are written as variables, never as values. `address` is the
+shape of a test's own address, `{random}` the part each test makes new: the mail host delivers every address of the domain
+to the box, and Mailosaur's addresses are at its server's own domain.
+
+For any other service, `.omniqa/mailbox.ts` reads the letters. Its default export's `letters` takes the test's address and
+the line's other keys (their variables read), and returns the letters sent to that address, newest first, each
+`{ subject, from?, to?, text?, html? }`; a step calls it every two seconds until its letter is there. With
+`mailbox: { service: custom, url: $MAIL_API_URL, key: $MAIL_API_KEY, address: "qa_{random}@shop.test" }`:
+
+```ts
+import type { MailboxReader } from "omniqa/test";
+
+export default {
+  async letters(address, options) {
+    const response = await fetch(`${options.url}/messages?to=${encodeURIComponent(address)}`, { headers: { authorization: `Bearer ${options.key}` } });
+    if (!response.ok) throw new Error(`the inbox answered HTTP ${response.status}`);
+    const messages = (await response.json()) as { subject: string; from: string; html: string }[];
+    return messages.map((m) => ({ subject: m.subject, from: m.from, to: [address], html: m.html }));
+  },
+} satisfies MailboxReader;
 ```
 
-`url` is the server's address; `user` and `password` its basic authentication, both or neither, by variable; `address`
-the shape of a test's own address, `{random}` the part each test makes new (the mail host delivers every address of the
-domain to that server). Each test then has an address of its own, the `signUp` fixture signs up at it, and the `mail`
-fixture reads its letters:
+Every value a `custom` line writes as a variable is hidden in logs, reports and transcripts, as the built-in services'
+passwords, keys and tokens are. Each test then has an address of its own, the `signUp` fixture signs up at it, and the
+`mail` fixture reads its letters:
 
 | Call | Does |
 |---|---|
@@ -1245,14 +1274,15 @@ confirms its address, a code signs it in, a reset link opens the form for a new 
 the test ends there). A letter to an account of `.omniqa/test-accounts.yaml` is never read: its mailbox is not the
 test's. Without a mailbox those flows are left out with that reason. A device project has no `mail` fixture.
 
-Where the team's tests read Mailpit, [their read](#the-teams-tests-read-whole) reports the names of its variables
-(`- mailbox: Mailpit, in e2e/mailbox.ts; url $MAILPIT_BASE_URL; user $MAILPIT_USER; password $MAILPIT_PASS; domain $MAIL_DOMAIN; start "shop"`,
-`start` where their mail host takes only addresses that start so), and the `plan` stage asks once, under `Mailbox`, while
+Where the team's tests read mail, [their read](#the-teams-tests-read-whole) reports the service and the names of its
+variables (`- mailbox: Mailpit, in e2e/mailbox.ts; url $MAILPIT_BASE_URL; user $MAILPIT_USER; password $MAILPIT_PASS; domain $MAIL_DOMAIN; start "shop"`:
+`password` also for a key or a token, `id` for Mailosaur's server or Mailtrap's inbox, `start` where their mail host takes
+only addresses that start so). For a service OmniQA reads, the `plan` stage asks once, under `Mailbox`, while
 `product.yaml` has none: `Your team's tests read mail through Mailpit (MAILPIT_BASE_URL, MAILPIT_USER, MAILPIT_PASS,
-MAIL_DOMAIN): use the same mailbox? [Y/n]`. Yes appends the line above (with `shop_omniqa_{random}` as the address's own
-part), adds the names to `.env.example` and prints the steps that give them values: copy them from the team's tests'
-`.env`, and add them where the CI host keeps its variables (on GitHub, also to the env of the test jobs). Another
-service gets a line saying OmniQA reads Mailpit only.
+MAIL_DOMAIN): use the same mailbox? [Y/n]`. Yes appends the service's line (with `shop_omniqa_{random}` as the address's
+own part), adds the names to `.env.example` and prints the steps that give them values: copy them from the team's tests'
+`.env`, and add them where the CI host keeps its variables (on GitHub, also to the env of the test jobs). For another
+service it prints the two steps that read it: write `.omniqa/mailbox.ts`, and add a `custom` line.
 
 ### Hosts the product links to
 
