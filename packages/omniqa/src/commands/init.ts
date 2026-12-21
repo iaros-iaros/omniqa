@@ -6,7 +6,7 @@ import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { ACCOUNTS_FILE, addAccounts, canRead, changelogGitEnv, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, docLinkProblem, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, repoNameOf, RUNS_DIR, sshUrlOf, TEST_REPO_TOKEN, testsGitEnv, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
 import { deploySetup, FINE_GRAINED, GITLAB_FREE, type DeployFrom, type DeploySetup } from "../deploy-setup.ts";
-import { CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITHUB_INSTALL_OMNIQA, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_INSTALL_OMNIQA, GITLAB_PUSH, gitlabTags, GROUP_JOB, groupJobsFile, groupsPipelineFile, hasWriteJob, INSTALL_COMMENT, RUNNER_TAG, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
+import { SECRETS_PAGE, CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITHUB_INSTALL_OMNIQA, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_INSTALL_OMNIQA, GITLAB_PUSH, gitlabTags, GROUP_JOB, groupJobsFile, groupsPipelineFile, hasWriteJob, INSTALL_COMMENT, RUNNER_TAG, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
 import { accountsOwed, addedLine, unwalkedLine } from "../accounts.ts";
 import { linkOmniqa, PACKAGE_DIR } from "../link.ts";
 import { lineReader, type LineReader } from "../prompt.ts";
@@ -781,8 +781,8 @@ export const COMPOSE_LINE = "omniqa serve in Docker, on this machine or another:
 const GITLAB_TOKEN_IS = "a project access token with the api and write_repository scopes; on gitlab.com's Free plan, which has none, a personal access token";
 /** Where the CI secrets go, by host: the listing's second line under the CI file, and a Next step. */
 const secretsWhere = (ci: Ci, names: string[]): { under: string; names: string; note: string } | undefined =>
-  ci === "github" ? { under: "Settings → Secrets and variables → Actions", names: names.join(", "), note: "GITHUB_TOKEN comes from Actions" }
-  : ci === "gitlab" ? { under: "Settings → CI/CD → Variables", names: [...names, "GITLAB_TOKEN"].join(", "), note: GITLAB_TOKEN_IS }
+  ci === "github" ? { under: SECRETS_PAGE.github, names: names.join(", "), note: "GITHUB_TOKEN comes from Actions" }
+  : ci === "gitlab" ? { under: SECRETS_PAGE.gitlab, names: [...names, "GITLAB_TOKEN"].join(", "), note: GITLAB_TOKEN_IS }
   : undefined;
 /**
  * The listing lines of a file init wrote: a CI file says what it does, then what it asks of the user (toDo: which secrets to add where and which

@@ -4,6 +4,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { git, slugify, SUBMIT_TEXT, TAG, UNTAGGED, WRITE_JOB } from "@omniqa/core";
 
+/** Where a CI host keeps the values its jobs read by name. */
+export const SECRETS_PAGE = { github: "Settings → Secrets and variables → Actions", gitlab: "Settings → CI/CD → Variables" } as const;
+
 /**
  * How a GitLab job pushes with GITLAB_TOKEN (its job token cannot): the push url names a user, oauth2, and no password, and
  * for that name git asks a helper that reads the token from the job's environment at the moment it pushes. Written into

@@ -118,11 +118,30 @@ export interface SuiteAccount {
   changedBy: string;
 }
 
+/** The mailbox a suite reads letters from: each part a variable (`$MAILPIT_URL`) or, for the url and the domain, a value its file writes. */
+export interface SuiteMailbox {
+  /** The service, as the suite names it: Mailpit, Mailosaur. */
+  service: string;
+  /** The file of the suite that reads the letters. */
+  file: string;
+  url?: string;
+  user?: string;
+  password?: string;
+  /** The domain of the addresses the tests are sent letters at. */
+  domain?: string;
+  /** What every address's own part starts with, where the mail host takes no other. */
+  start?: string;
+}
+
+const MAILBOX_PARTS = ["url", "user", "password", "domain", "start"] as const;
+
 export interface SuiteRead {
   commit?: string;
   accounts: SuiteAccount[];
   /** How the suite tests a flow that deletes an account or changes how it signs in, a sentence each. */
   practices: string[];
+  /** null: the suite reads no mail; none: a read written before mailboxes were reported, made again at its commit. */
+  mailbox?: SuiteMailbox | null;
 }
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, 300);
@@ -134,6 +153,9 @@ export function renderSuiteRead(read: SuiteRead): string {
     lines.push(`- account ${a.name}, in ${a.file}: ${signIn}; ${a.environments.length === 0 ? "on every environment" : `on ${a.environments.join(", ")} only`}; used for: ${a.usedFor}; changed by: ${a.changedBy}`);
   }
   lines.push(...read.practices.map((p) => `- practice: ${p}`));
+  const m = read.mailbox;
+  if (m === null) lines.push("- mailbox: none");
+  else if (m !== undefined) lines.push(`- mailbox: ${m.service}, in ${m.file}${MAILBOX_PARTS.map((k) => (m[k] === undefined ? "" : `; ${k} ${m[k].startsWith("$") ? m[k] : JSON.stringify(m[k])}`)).join("")}`);
   return lines.join("\n");
 }
 
@@ -155,7 +177,28 @@ export function parseSuiteRead(text: string): SuiteRead | undefined {
     const where = m[4] as string;
     return { name: m[1] as string, file: m[2] as string, values, variables, environments: where === "every environment" ? [] : where.replace(/ only$/, "").split(", "), usedFor: m[5] as string, changedBy: m[6] as string };
   });
-  return { ...(commit === undefined ? {} : { commit }), accounts, practices: [...section.matchAll(/^- practice: (.*)$/gm)].map((m) => m[1] as string) };
+  const box = /^- mailbox: (?:none|([^,\n]+), in ([^;\n]+)((?:; [a-z]+ (?:"(?:[^"\\\n]|\\.)*"|\$[A-Z_][A-Z0-9_]*))*))$/m.exec(section);
+  const mailbox = box === null ? undefined : box[1] === undefined ? null : mailboxOf(box[1], box[2] as string, box[3] as string);
+  return { ...(commit === undefined ? {} : { commit }), accounts, practices: [...section.matchAll(/^- practice: (.*)$/gm)].map((m) => m[1] as string), ...(mailbox === undefined ? {} : { mailbox }) };
+}
+
+/** A mailbox line's parts: `; url $MAILPIT_URL; domain "mail.shop.test"`. */
+function mailboxOf(service: string, file: string, parts: string): SuiteMailbox {
+  const m: SuiteMailbox = { service, file };
+  for (const [, k, v] of parts.matchAll(/; ([a-z]+) ("(?:[^"\\\n]|\\.)*"|\$[A-Z_][A-Z0-9_]*)/g)) {
+    if ((MAILBOX_PARTS as readonly string[]).includes(k as string)) m[k as (typeof MAILBOX_PARTS)[number]] = (v as string).startsWith('"') ? (JSON.parse(v as string) as string) : (v as string);
+  }
+  return m;
+}
+
+/** The first mailbox the reads of the product's test repositories found, with the repository's name. */
+export async function suiteMailbox(cwd: string, product: Pick<Product, "test_repos">): Promise<(SuiteMailbox & { repo: string }) | undefined> {
+  for (const source of product.test_repos ?? []) {
+    const rel = testsKnowledgeFile(source);
+    const mailbox = parseSuiteRead(await readFile(join(cwd, KNOWLEDGE_DIR, rel), "utf8").catch(() => ""))?.mailbox;
+    if (mailbox) return { ...mailbox, repo: basename(rel, ".md") };
+  }
+  return undefined;
 }
 
 /** The accounts the reads of the product's test repositories found, each with the repository's name. */
@@ -189,7 +232,7 @@ export interface ReadSuiteOptions {
  */
 export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" | "unchanged" | "no report"; calls: number; read?: SuiteRead; why?: string }> {
   const before = parseSuiteRead(await readFile(o.tests.file, "utf8"));
-  if (before !== undefined && o.tests.commit !== undefined && before.commit === o.tests.commit) return { status: "unchanged", calls: 0, read: before };
+  if (before !== undefined && o.tests.commit !== undefined && before.commit === o.tests.commit && before.mailbox !== undefined) return { status: "unchanged", calls: 0, read: before };
   const { files } = await listFiles(o.tests.dir);
   const secrets = [...(o.secrets ?? []), ...(await suiteSecrets(o.tests.dir))];
   const texts = new Map<string, string>();
@@ -289,7 +332,16 @@ export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" |
           }),
         },
         practices: { type: "array", items: { type: "string" }, description: "How the suite tests a flow that deletes an account or changes how one signs in (an account a test makes first, or a listed one), a sentence each naming its files" },
-      }),
+        mailbox: object({
+          service: str("The mail service the tests read letters from (Mailpit, Mailosaur), as the suite names it; empty where no test reads mail"),
+          file: str("The file of the suite that reads the letters, as list_files names it"),
+          url: str("The environment variable the suite reads the service's address from (MAILPIT_BASE_URL), or the address the file writes"),
+          user: str("The environment variable of the service's user; empty where none"),
+          password: str("The environment variable of the service's password or key; empty where none"),
+          domain: str("The environment variable the domain of the tests' addresses is read from (MAIL_DOMAIN), or the domain the file writes"),
+          start: str("What every address's own part must start with, where the suite says the mail host takes no other (shop for shop_…@…); empty where any will do"),
+        }),
+      }, ["accounts", "practices"]),
       run: async (args) => {
         made = await checkReport(args as unknown as Report, files, textOf, o.tests.commit);
         await writeFile(o.tests.file, withSuiteRead(await readFile(o.tests.file, "utf8"), renderSuiteRead(made)));
@@ -326,6 +378,7 @@ export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" |
 interface Report {
   accounts: { name: string; file: string; signIn: { field: string; value: string; variable: string }[]; environments: string[]; usedFor: string; changedBy: string }[];
   practices: string[];
+  mailbox?: Record<"service" | "file" | (typeof MAILBOX_PARTS)[number], string>;
 }
 
 /**
@@ -350,6 +403,29 @@ async function checkReport(report: Report, files: string[], textOf: (path: strin
     }
     accounts.push({ name, file: a.file, values, variables, environments: [...new Set(a.environments)], usedFor: oneLine(a.usedFor), changedBy: oneLine(a.changedBy) });
   }
+  const mailbox = await checkMailbox(report.mailbox, files, textOf, problems);
   if (problems.length > 0) throw new Error(problems.join("; "));
-  return { ...(commit === undefined ? {} : { commit }), accounts, practices: report.practices.map(oneLine).filter((p) => p !== "").slice(0, 5) };
+  return { ...(commit === undefined ? {} : { commit }), accounts, practices: report.practices.map(oneLine).filter((p) => p !== "").slice(0, 5), mailbox };
+}
+
+/** A reported variable's name as product.yaml writes it, `$NAME`; none where it is no name. */
+const asVariable = (v: string): string | undefined => (/^[A-Z_][A-Z0-9_]*$/.test(v) ? `$${v}` : undefined);
+
+/** A reported mailbox as it is written: names of variables, and a url or a domain only as its file writes it; none where the suite reads no mail. */
+async function checkMailbox(m: Report["mailbox"], files: string[], textOf: (path: string) => Promise<string>, problems: string[]): Promise<SuiteMailbox | null> {
+  if (m === undefined || m.service.trim() === "") return null;
+  if (!files.includes(m.file)) {
+    problems.push(`mailbox: ${m.file} is not a file of the suite`);
+    return null;
+  }
+  const text = await textOf(m.file);
+  const written = (v: string, shape: RegExp): string | undefined => (shape.test(v) && text.includes(v) ? v : undefined);
+  const parts: Partial<SuiteMailbox> = {
+    url: asVariable(m.url) ?? written(m.url, /^https?:\/\/[^\s"'`]+$/),
+    user: asVariable(m.user),
+    password: asVariable(m.password),
+    domain: asVariable(m.domain) ?? written(m.domain, /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i),
+    start: /^[A-Za-z0-9_.-]{1,40}$/.test(m.start) ? m.start : undefined,
+  };
+  return { service: oneLine(m.service).replace(/[,;]/g, " ").slice(0, 40), file: m.file, ...Object.fromEntries(Object.entries(parts).filter(([, v]) => v !== undefined)) };
 }

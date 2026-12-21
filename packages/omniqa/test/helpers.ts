@@ -100,6 +100,8 @@ export interface FakeModelServer {
   script(role: string, answers: unknown[]): void;
   /** The last prompt a role received. */
   lastPrompt(role: string): string;
+  /** The system text of the last request a role received. */
+  lastSystem(role: string): string;
   /** Answer every request with this HTTP status (402: the provider's credits ran out), or with none at all ("drop": the connection is cut once the request is read, as a provider that cannot be reached), until cleared with undefined; the role is still counted. */
   fail(status: number | "drop" | undefined): void;
   close(): Promise<void>;
@@ -189,7 +191,7 @@ const textOf = (content: string | Part[] | undefined): string => (typeof content
 
 /** An OpenAI-compatible chat endpoint on localhost that plays every model role from the prompts alone, so a project configured against it runs without keys or network. */
 export async function fakeModelServer(): Promise<FakeModelServer> {
-  const state = { calls: [] as string[], images: [] as number[], lastImages: {} as Record<string, Buffer>, writerAnswer: { tests: [] } as unknown, scripts: {} as Record<string, unknown[]>, prompts: {} as Record<string, string>, failStatus: undefined as number | "drop" | undefined };
+  const state = { calls: [] as string[], images: [] as number[], lastImages: {} as Record<string, Buffer>, writerAnswer: { tests: [] } as unknown, scripts: {} as Record<string, unknown[]>, prompts: {} as Record<string, string>, systems: {} as Record<string, string>, failStatus: undefined as number | "drop" | undefined };
   const server: Server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk: Buffer) => (body += chunk.toString()));
@@ -207,6 +209,7 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
       state.calls.push(role);
       state.images.push(images.length);
       state.prompts[role] = prompt;
+      state.systems[role] = system;
       if (images[0] !== undefined) state.lastImages[role] = images[0];
       if (state.failStatus === "drop") return void req.socket.destroy();
       res.setHeader("content-type", "application/json");
@@ -240,6 +243,7 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
       state.scripts[role] = [...answers];
     },
     lastPrompt: (role) => state.prompts[role] ?? "",
+    lastSystem: (role) => state.systems[role] ?? "",
     fail: (status) => {
       state.failStatus = status;
     },
