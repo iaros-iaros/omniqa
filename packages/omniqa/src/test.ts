@@ -420,10 +420,10 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     };
     const page = async (): Promise<MailPage> => {
       const p = await s.get<PageLike>("page");
-      return { goto: (url) => p.goto(url), fillEmail: (address) => fillWho(p, "email", address), fillCode: (code) => fillCode(p, code) };
+      return { goto: (url) => p.goto(url), url: () => p.url(), fillEmail: (address) => fillWho(p, "email", address), fillCode: (code) => fillCode(p, code) };
     };
     // The project's folder: omniqa test runs its tests there.
-    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, page, waiting: (work) => offTheClock(MAIL_WAIT, work) });
+    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, linkedHosts: omniqa.environment?.linkedTests ?? [], page, waiting: (work) => offTheClock(MAIL_WAIT, work) });
   },
   api: async (s, info) => {
     const omniqa = options().omniqa;

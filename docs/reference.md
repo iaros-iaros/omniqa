@@ -1273,7 +1273,7 @@ passwords, keys and tokens are. Each test then has an address of its own, the `s
 | `mail.address()` | the test's address |
 | `await mail.fill()` | types it into the page's email field |
 | `await mail.expect(/Welcome/i, "Confirm your email")` | waits for the letter whose subject matches, up to two minutes that do not count against the test's time, and fails where it does not say each text |
-| `await mail.open(/Welcome/i, /Confirm/i)` | opens the one link of the letter captioned that way; a tracked link is followed to the product's host first |
+| `await mail.open(/Welcome/i, /Confirm/i)` | opens the one link of the letter captioned that way in the test's page, as a click on it in the letter does: the browser follows it through its trackers, a redirect or a page of theirs whose script hands it on, so a one-time link is spent once. It must end on the product (its own hosts, or a [host it links to](#hosts-the-product-links-to) with `tests: true`) within five seconds of loading: one that ends anywhere else, or does not open, fails the step naming the host (never the address, which carries the link's token), and the page goes back to where it was |
 | `await mail.code(/Your code/i)` | types the letter's six-digit code into the page's code field |
 
 The writer walks them in its session as steps (`mailFill`, `mailExpect`, `mailOpen`, `mailCode`), and the fixer reads them

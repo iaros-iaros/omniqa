@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codeOf, codesOf, landing, linkOf, newAddress, readerOf, waitForLetter, type Letter } from "../src/mail.ts";
+import { launchBrowser } from "@omniqa/web";
+import type { Mailbox } from "@omniqa/core";
+import { codeOf, codesOf, createMail, linkOf, newAddress, readerOf, waitForLetter, type Letter, type Mail, type MailPage } from "../src/mail.ts";
 import { renderAuth } from "../src/writer.ts";
 import { flat, linkOmniqa, mailhog, mailosaur, mailpit, mailtrap, runCli, serve } from "./helpers.ts";
 
@@ -128,26 +130,56 @@ test("a letter's link is the one its caption names, and its code the one 6-digit
   assert.throws(() => codeOf(letter("<p>Codes 111111 and 222222</p>", "Codes")), { message: 'the letter "Codes" shows 2 different 6-digit numbers (111111, 222222): which one is the code is not clear' });
 });
 
-test("a letter's link is followed through its trackers with plain requests until it reaches the environment's host, which is left for the page to open; a link that ends anywhere else is refused", async (t) => {
+test("a letter's link is opened by the page itself and followed through its trackers, one that hands the page on by its script too, to the product; a link that ends anywhere else fails the step saying where, and the page is back where it was", async (t) => {
   const visits: string[] = [];
   const product = await serve(t, (req, res) => {
-    visits.push(req.url ?? "");
-    res.end("<title>Confirmed</title>");
+    // A browser asks for a page's icon too.
+    if (req.url !== "/favicon.ico") visits.push(req.url ?? "");
+    res.writeHead(200, { "content-type": "text/html" }).end(`<title>${req.url === "/" ? "Home" : "Confirmed"}</title>`);
   });
-  const tracker = await serve(t, (req, res) => {
+  // A tracker on a host of its own (on an address every port is the product's): a redirect, then a page whose script hands the browser on.
+  const tracker = (await serve(t, (req, res) => {
     const at = new URL(req.url ?? "/", "http://x");
-    if (at.pathname === "/hop") return void res.writeHead(302, { location: `/pixel?r=${at.searchParams.get("r")}` }).end();
-    if (at.pathname === "/pixel") return void res.writeHead(302, { location: at.searchParams.get("r") ?? "/" }).end();
-    if (at.pathname === "/loop") return void res.writeHead(302, { location: "/loop" }).end();
-    res.end("a page of its own");
-  });
+    const to = at.searchParams.get("r") ?? "/";
+    if (at.pathname === "/hop") return void res.writeHead(302, { location: `/script?r=${encodeURIComponent(to)}` }).end();
+    res.writeHead(200, { "content-type": "text/html" }).end(at.pathname === "/script" ? `<title>One moment</title><script>setTimeout(() => location.replace(${JSON.stringify(to)}), 300)</script>` : "<title>A page of its own</title>");
+  })).replace("127.0.0.1", "localhost");
+  let link = "";
+  const box = await mailpit(t, () => link);
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const shown: MailPage = { goto: (url) => page.goto(url), url: () => page.url(), fillEmail: async () => undefined, fillCode: async () => undefined };
+  // A reader of its own each time: a letter read once is not asked for again.
+  const mail = (mailbox: Mailbox, cwd = tmpdir(), linkedHosts: string[] = []): Mail => createMail({ mailbox: () => mailbox, cwd, url: () => `${product}/`, linkedHosts, page: async () => shown });
+  const mailbox: Mailbox = { service: "mailpit", address: "shop_{random}@mail.test", options: { url: box.url, user: "reader", password: "m4il-pass" }, secrets: [] };
+  await page.goto(`${product}/`);
   const destination = `${product}/confirm-email/7/abc`;
-  assert.equal(await landing(`${tracker}/hop?r=${encodeURIComponent(destination)}`, `${product}/`), destination);
-  assert.deepEqual(visits, [], "a one-time link is spent by the page alone");
-  assert.equal(await landing(destination, product), destination, "a link on the environment's host is the page's at once");
-  await assert.rejects(landing(`${tracker}/elsewhere`, product), { message: `the letter's link leads to ${tracker}/elsewhere, off the product (${new URL(product).host})` });
-  await assert.rejects(landing(`${tracker}/loop`, product), { message: `the letter's link still redirects after 6 hops: ${tracker}/loop` });
-  await assert.rejects(landing("mailto:help@shop.test", product), { message: "the letter's link is no web address: mailto:help@shop.test" });
+  link = `${tracker}/hop?r=${encodeURIComponent(destination)}`;
+  assert.equal(await mail(mailbox).open(/confirm your/i, /confirm/i), 'opened the link captioned /confirm/i of the letter "Confirm your email"');
+  assert.equal(page.url(), destination);
+  assert.deepEqual(visits, ["/", "/confirm-email/7/abc"], "a one-time link is spent once, by the page");
+  // A host the product links to and its owner switched on for tests is a place a letter's link may end.
+  link = `${tracker}/elsewhere`;
+  await mail(mailbox, tmpdir(), ["localhost"]).open(/confirm your/i, /confirm/i);
+  assert.equal(page.url(), `${tracker}/elsewhere`);
+  await page.goto(`${product}/`);
+  // A link carries what it was sent for: where it led is named by its host, never by its address.
+  link = `${tracker}/elsewhere?token=one-time`;
+  await assert.rejects(mail(mailbox).open(/confirm your/i, /confirm/i), {
+    message: `omniqa: mail.open: the letter's link leads to ${new URL(tracker).host}, off the product (127.0.0.1); a host the product links to is opened where .omniqa/approved-hosts.yaml says tests: true for it`,
+  });
+  assert.equal(page.url(), `${product}/`, "the page is back where it was");
+  // So is a link that does not open (its tracker sends the browser to a port it asks nothing of): by the host the letter names.
+  link = "http://localhost:1/confirm?token=one-time";
+  await assert.rejects(mail(mailbox).open(/confirm your/i, /confirm/i), { message: /^omniqa: mail\.open: the letter's link did not open \(127\.0\.0\.1:\d+\): page\.goto: net::ERR_\w+ at 127\.0\.0\.1:\d+$/ });
+  assert.equal(page.url(), `${product}/`, "and the page is back from the browser's error page");
+  // A link that is no web address is not opened at all.
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-mail-"));
+  await mkdir(join(dir, ".omniqa"));
+  await writeFile(join(dir, ".omniqa", "mailbox.ts"), `export default { letters: async () => [{ subject: "Write to us", from: "hello@shop.test", to: ["a@mail.test"], text: "", html: '<a href="mailto:help@shop.test">Write to us</a>' }] };\n`);
+  await assert.rejects(mail({ service: "custom", address: "shop_{random}@mail.test", options: {}, secrets: [] }, dir).open(undefined, /write to us/i), { message: "omniqa: mail.open: the letter's link is no web address: mailto:help@shop.test" });
+  assert.equal(page.url(), `${product}/`);
 });
 
 test("a test reads its letters through the mail fixture: signUp signs up at the mailbox's address, mail opens a letter's link on the product, checks what a letter says, types the address and the code; the mailbox's sign-in shows nowhere", async (t) => {

@@ -214,7 +214,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
     });
     const page = target.page;
     const mailPage: MailPage | undefined = page;
-    const mail = mailbox === undefined || mailPage === undefined ? undefined : createMail({ mailbox: () => mailbox, cwd: o.cwd, url: () => baseUrl, page: async () => mailPage, ...(address === undefined ? {} : { address }) });
+    const mail = mailbox === undefined || mailPage === undefined ? undefined : createMail({ mailbox: () => mailbox, cwd: o.cwd, url: () => baseUrl, linkedHosts: switchedOn(await readHosts(o.cwd)), page: async () => mailPage, ...(address === undefined ? {} : { address }) });
     // ponytail: a browser's page only, as the admin fixture is: a device project's app would be read again its own way.
     const admin = page === undefined ? undefined : createAdmin({
       cwd: o.cwd,
