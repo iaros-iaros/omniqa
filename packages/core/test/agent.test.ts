@@ -163,7 +163,7 @@ test("with replay off a recorded step plans through the executor on every run, n
   assert.deepEqual(first.reports, ['omniqa: recorded step 1 ("add the product to the cart"): 2 model calls']);
 });
 
-test("with replay off a recorded assert is verified by the model on every run; the recording changes only when its evidence is gone", async () => {
+test("with replay off a recorded assert is verified by the model on every run and keeps the evidence its first walk quoted, whatever the page shows now; one without a recording is recorded once", async () => {
   const data = { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } };
   const shown = agentWith({ pages: [page([], "Shop\nCart: 1 item")], data: structuredClone(data), replay: false, script: { executor: [{ holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
   await shown.agent.assert(CLAIM);
@@ -174,8 +174,13 @@ test("with replay off a recorded assert is verified by the model on every run; t
   await assert.rejects(denied.agent.assert(CLAIM), /^Error: assertion failed at step 1 \("the cart shows one item"\): the cart shows a different product$/, "the model's verdict counts even while the old evidence shows");
   const moved = agentWith({ pages: [page([], "Basket: 1 item")], data: structuredClone(data), replay: false, script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }] } });
   await moved.agent.assert(CLAIM);
-  assert.deepEqual(moved.data.t![CKEY], { claim: CLAIM, evidence: "Basket: 1 item" }, "kept current for a switch back");
-  assert.match(moved.reports[0] ?? "", /^omniqa: re-verified step 1/);
+  assert.deepEqual(moved.data, data, "a result worded anew on every run changes no recording");
+  assert.deepEqual(moved.reports, ['omniqa: verified step 1 ("the cart shows one item"): "Basket: 1 item" (1 model call)'], "nor is it a line that omniqa test --persist takes for a heal");
+  const gone = agentWith({ pages: [page([], "Basket: empty")], data: structuredClone(data), replay: false, script: { executor: [{ holds: false, evidence: "", reasoning: "the basket is empty" }] } });
+  await assert.rejects(gone.agent.assert(CLAIM), /^Error: behavior changed at step 1 \("the cart shows one item"\): evidence "Cart: 1 item" is gone and the claim no longer holds: the basket is empty$/);
+  const first = agentWith({ pages: [page([], "Shop\nCart: 1 item")], replay: false, script: { executor: [{ holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await first.agent.assert(CLAIM);
+  assert.deepEqual(first.data, data, "a switch back to replay has a recording to start from");
 });
 
 const icon = (text: string): Action => ({ verb: "click", targets: [{ kind: "role", role: "button", name: "Menu" }], fingerprint: { tag: "button", text } });
@@ -546,7 +551,7 @@ test("an assert with a timeout and a recording waits that long for its recorded 
   const started = Date.now();
   await anew.agent.assert(IMAGE, { timeout: 3_000 });
   assert.ok(Date.now() - started < 1_500, `passed when the result came, not when the time was up: ${Date.now() - started} ms`);
-  assert.deepEqual(anew.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Your image is ready" });
+  assert.deepEqual(anew.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Image 14:15 is ready" }, "and it changes no recording");
 });
 
 /**

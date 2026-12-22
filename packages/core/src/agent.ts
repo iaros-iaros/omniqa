@@ -203,7 +203,7 @@ export interface AgentOptions {
   tier?: "prod" | "dev";
   /** First runs and heals allowed. From product.yaml, or --allow-explore. */
   explore: boolean;
-  /** false: every do() plans through the executor and every assert() verifies through the verifier on every run, the recordings staying the reference (a step without one is still recorded); needs explore. Default true: replay the recordings. From product.yaml `replay`, or --replay / --no-replay. */
+  /** false: every do() plans through the executor and every assert() verifies through the verifier on every run, the recordings staying the reference (a step without one is still recorded, an assert's evidence is never written again); needs explore. Default true: replay the recordings. From product.yaml `replay` and `noReplay`, or --replay / --no-replay. */
   replay?: boolean;
   /** Re-plan on a miss even when explore is off (--heal). */
   heal?: boolean;
@@ -1151,8 +1151,9 @@ export function createAgent(o: AgentOptions): Agent {
       if (!v.holds) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}`));
       // ponytail: evidence the model misquoted is stored as is; the next run re-verifies instead of replaying. Validate against snapshot.text if that costs too much.
       const evidence = redact(v.evidence);
-      if (!shown) await store.set(title, key, { claim, evidence });
-      if (recorded !== undefined && !shown) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
+      // Replay off: the recording keeps what its first walk quoted. A result that is another one on every run was written back on every run, and omniqa test --persist committed it or opened a pull request each time.
+      if (recorded === undefined || replayOn) await store.set(title, key, { claim, evidence });
+      if (recorded !== undefined && replayOn) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
       else report(`omniqa: verified ${where(n, claim)}: ${JSON.stringify(evidence)} (${cost()})`);
       onProduction(n, claim);
     },
