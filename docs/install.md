@@ -408,7 +408,8 @@ few model calls per step.)
 
 A case ends one of three ways. `written`: the reviewer approved the test and the plan row names its file. `needs a human`:
 three rounds went by without the reviewer's approval, so the test is a `test.fixme` with the reviewer's last feedback in a
-comment above it; fix it by hand, write it again with `omniqa write --case <id>`, or uncheck it on the review page. A case
+comment above it, which `omniqa coverage` shows as why the case needs a human;
+fix it by hand, write it again with `omniqa write --case <id>`, or uncheck it on the review page. A case
 whose writer ended without a test needs a human too, with no file: it asks for what one test cannot do (`omniqa status` has the
 writer's reason), so change it in the plan; `omniqa write` leaves it alone until `--case` names it. `failed`:
 something other than the case stopped it (its test file holds another case's test under its id); the row stays `planned`. An API case that spans requests (log in, then call an

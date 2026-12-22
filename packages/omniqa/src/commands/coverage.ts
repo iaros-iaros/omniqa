@@ -13,7 +13,8 @@ const USAGE = `omniqa coverage [--tree] [--json] [--md] [--page] [--tier dev|pro
   What is covered, from the test files first (every test() with its plan id, tags and recorded steps, hand-written ones
   included), the plan second (feature, tier, priority, knowledge and routes) and the state (the last run's result):
   Product → scheme part → feature → test file → test, then what no case cites (scheme parts, crawled routes, endpoints)
-  and the counts per status, tier and priority.
+  and the counts per status, tier and priority. The line of a case that needs a human ends with why, which is what the
+  comment above its test.fixme says.
 
   At a terminal the coverage opens as a page in your browser (--page); --tree prints the tree here instead, as does a run
   without a person at the terminal (piped or redirected output, CI, OMNIQA_NO_OPEN=1) and one narrowed by --tier or --feature.

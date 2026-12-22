@@ -23,6 +23,8 @@ export interface ScannedTest {
   title: string;
   /** test.fixme or test.skip: the runner skips it. */
   fixme: boolean;
+  /** Why a fixme needs a human: what the `// needs a human: …` lines directly above it say, as one text; absent where it has none. */
+  reason?: string;
   tags: string[];
   /** The devices its marks name (`*desktop`: desktop), by the names of the config's projects; absent where it carries no mark: it runs on every device. */
   devices?: string[];
@@ -44,6 +46,8 @@ export interface CoverageTest {
   file?: string;
   line?: number;
   fixme: boolean;
+  /** Why a needs-human case needs one, whole, as its test file says (`ScannedTest.reason`); absent for a case without a test and for a fixme without the comment. */
+  reason?: string;
   /** A test on disk whose plan row still says `planned`: a draft the writer left unapproved. */
   draft: boolean;
   recordedSteps: number;
@@ -122,6 +126,8 @@ export interface CoverageOptions {
 /** `test("title", { tag: [...] }, …)`, `test.fixme('…')`, `test.skip(\`…\`)`; `test.describe(` is not a test. */
 export const TEST_CALL = /\btest(?:\.(only|skip|fixme|fail))?\(\s*(["'`])((?:\\.|(?!\2)[^\\])*)\2(?:\s*,\s*\{[^}]*?\btag:\s*(\[[^\]]*\]|["'`][^"'`]*["'`]))?/g;
 const PLAN_ID = /^([a-z0-9][a-z0-9-]*-\d+): /;
+/** What opens each line of the reason the writer and the fixer leave above a test.fixme (writer.ts's `fixmeLines`). */
+const NEEDS_HUMAN = /^\s*\/\/ needs a human: /;
 const unescape = (s: string): string => s.replace(/\\(.)/g, "$1");
 const posix = (p: string): string => p.split(sep).join("/");
 
@@ -133,7 +139,11 @@ export function scanTestSource(source: string, file: string): ScannedTest[] {
     const said = m[4] === undefined ? [] : [...m[4].matchAll(/["'`]([^"'`]+)["'`]/g)].map((t) => t[1] as string);
     const devices = markedDevices(said);
     const id = PLAN_ID.exec(title)?.[1];
-    out.push({ file, line: source.slice(0, m.index).split("\n").length, title, fixme: m[1] === "fixme" || m[1] === "skip", tags: said.filter((t) => !t.startsWith("*")), ...(devices === undefined ? {} : { devices }), ...(id === undefined ? {} : { id }) });
+    const fixme = m[1] === "fixme" || m[1] === "skip";
+    const above = source.slice(0, m.index).split("\n").slice(0, -1);
+    // A test a person made run again needs no human, whatever line is left above it.
+    const reason = fixme ? above.slice(above.findLastIndex((l) => !NEEDS_HUMAN.test(l)) + 1).map((l) => l.replace(NEEDS_HUMAN, "").trim()).join(" ") : "";
+    out.push({ file, line: above.length + 1, title, fixme, ...(reason === "" ? {} : { reason }), tags: said.filter((t) => !t.startsWith("*")), ...(devices === undefined ? {} : { devices }), ...(id === undefined ? {} : { id }) });
   }
   return out;
 }
@@ -274,6 +284,7 @@ export async function collectCoverage(o: CoverageOptions): Promise<Coverage> {
         tags: found?.test.tags ?? c.tags ?? [],
         ...(found === undefined ? {} : { file, line: found.test.line }),
         fixme: found?.test.fixme ?? false,
+        ...(c.status === "needs-human" && found?.test.reason !== undefined ? { reason: found.test.reason } : {}),
         draft: found !== undefined && c.status === "planned",
         recordedSteps: found?.file.recorded[found.test.title] ?? 0,
         knowledge: [...c.knowledge],
@@ -419,7 +430,8 @@ export function shownResults(markdown: string): Map<string, { result: RunResult;
   const shown = new Map<string, { result: RunResult; at: string }>();
   let file = "";
   for (const line of markdown.split("\n")) {
-    const test = /^\s*- \S+ (.*) — .* · last: (passed|failed|skipped) (\d{4}-\d{2}-\d{2})(?: · not a user flow)?$/.exec(line);
+    // Why a case needs a human is a model's text and may read like a title or a result: the line is read without it.
+    const test = /^\s*- \S+ (.*) — .* · last: (passed|failed|skipped) (\d{4}-\d{2}-\d{2})(?: · not a user flow)?$/.exec(line.replace(/( — needs a human · .*?) · why: .*$/, "$1"));
     if (test !== null) shown.set(`${file}\n${test[1]}`, { result: test[2] as RunResult, at: test[3] as string });
     else file = /^\s*- `([^`]+)`$/.exec(line)?.[1] ?? file;
   }
@@ -458,11 +470,19 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** `home-1: A guest sees the shop`, or the whole title of an unplanned test. */
 export const testName = (t: CoverageTest): string => (t.id === undefined ? t.title : `${t.id}: ${t.title}`);
 
-/** `written · P0 · dev, production · 3 steps · last: passed 2026-10-22` */
+/** A reason is shown whole up to this many characters where it has one line. */
+const BRIEF = 160;
+/** A reason as a line of a list or a cell of a table shows it: on one line, cut at a word where it is long. */
+export function briefReason(why: string): string {
+  const line = why.replace(/\s*\n\s*/g, " ").trim();
+  return line.length <= BRIEF ? line : `${line.slice(0, BRIEF).replace(/ [^ ]*$/, "").replace(/[,;:.]+$/, "")}…`;
+}
+
+/** `written · P0 · dev, production · 3 steps · last: passed 2026-10-22`; where a case needs a human, why comes last: `… · why: the cart line is not named` */
 export function testFacts(t: CoverageTest): string {
   const status = `${WORD[t.status]}${t.draft ? " (draft on disk)" : t.fixme && t.status !== "needs-human" ? " (fixme)" : ""}`;
   const who = t.priority ?? (t.status === "unplanned" && t.tags.length > 0 ? t.tags.join(" ") : undefined);
-  return [status, who, t.tiers.length === 0 ? undefined : t.tiers.join(", "), plural(t.recordedSteps, "step"), t.lastRun === undefined ? "never ran" : `last: ${t.lastRun.result} ${t.lastRun.at.slice(0, 10)}`, t.flow === undefined ? undefined : "not a user flow"].filter((x): x is string => x !== undefined).join(" · ");
+  return [status, who, t.tiers.length === 0 ? undefined : t.tiers.join(", "), plural(t.recordedSteps, "step"), t.lastRun === undefined ? "never ran" : `last: ${t.lastRun.result} ${t.lastRun.at.slice(0, 10)}`, t.flow === undefined ? undefined : "not a user flow", t.reason === undefined ? undefined : `why: ${briefReason(t.reason)}`].filter((x): x is string => x !== undefined).join(" · ");
 }
 
 /** `4 cases: 1 written, 1 planned, 1 skipped, 1 needs a human; 1 unplanned test` */
@@ -538,7 +558,8 @@ const bullets = (nodes: TreeNode[], depth = 0): string[] => nodes.flatMap((n) =>
 
 export function renderCoverageMarkdown(c: Coverage, now = new Date()): string {
   const flows = notFlows(c);
-  const tree = treeNodes(c, (x) => `**${x.slug}** — ${x.title} (${featureFacts(x)})`, (t) => `${GLYPH[t.status]} ${shownName(t)} — ${testFacts(t)}`, (p) => `**${p.name}** (${p.kind})`, (f) => `\`${f}\``);
+  // A reason may name a tag of the page, <dialog>, which Markdown takes for one of the file's: it stays text, as it does in backticks.
+  const tree = treeNodes(c, (x) => `**${x.slug}** — ${x.title} (${featureFacts(x)})`, (t) => `${GLYPH[t.status]} ${shownName(t)} — ${testFacts(t).replace(/`[^`]*`|</g, (m) => (m === "<" ? "&lt;" : m))}`, (p) => `**${p.name}** (${p.kind})`, (f) => `\`${f}\``);
   const u = c.uncovered;
   return [
     `# Coverage: ${c.product}`,

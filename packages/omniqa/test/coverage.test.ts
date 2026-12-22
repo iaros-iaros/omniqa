@@ -289,6 +289,33 @@ test("omniqa coverage and omniqa status list a written e2e test that is not a us
   }
 });
 
+/** Why home-2 needs a human, in the two lines the writer left above its test.fixme. */
+const WHY = ["the page opens as a <dialog> over the shop — title · text · links — and the test asserts none of them, so it passes on a blank one as well:", "assert the first line of the text, then close the dialog and assert that `Shop` is the heading again (seen at /about?visit=0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0)"];
+/** The project as the writer leaves it with two cases that need a human: home-2 with its draft, a test.fixme under WHY, and api-x-1 without one. Both files go back when the test ends. */
+async function leftForHuman(t: { after(fn: () => Promise<void>): void }): Promise<void> {
+  const [file, planFile] = [join(dir, "tests", "dev", "e2e", "home.e2e.ts"), join(dir, "tests", "plan.md")];
+  const [source, planText] = [await readFile(file, "utf8"), await readFile(planFile, "utf8")];
+  t.after(async () => {
+    await writeFile(file, source);
+    await writeFile(planFile, planText);
+  });
+  await writeFile(file, `${source}\n${WHY.map((line) => `// needs a human: ${line}\n`).join("")}test.fixme("home-2: A guest reads about", { tag: ["@home"] }, async ({ page }) => {\n  await page.goto("/about");\n});\n`);
+  const plan = parsePlan(planText);
+  Object.assign(plan.suites[0]!.cases[1]!, { status: "needs-human", file: "tests/dev/e2e/home.e2e.ts" });
+  Object.assign(plan.suites[1]!.cases[0]!, { status: "needs-human" });
+  await writePlan(planFile, plan);
+}
+
+test("omniqa coverage says why a case needs a human at the end of its line, cut at a word; --json carries it whole, and a case whose writer left no test says nothing more", async (t) => {
+  await leftForHuman(t);
+  const r = await runCli(["coverage"], dir);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(r.stdout.includes("── ✗ home-2: A guest reads about · needs a human · P1 · dev · 0 steps · last: skipped 2026-10-21 · why: the page opens as a <dialog> over the shop — title · text · links — and the test asserts none of them, so it passes on a blank one as well: assert the first…\n"), r.stdout);
+  assert.match(r.stdout, /── ✗ api-x-1: A guest GET \/api\/items lists the items · needs a human · P1 · prod · 0 steps · never ran\n/);
+  const json = JSON.parse((await runCli(["coverage", "--json"], dir)).stdout) as { features: { suites: { tests: { id?: string; status: string; reason?: string }[] }[] }[] };
+  assert.deepEqual(json.features.flatMap((f) => f.suites.flatMap((s) => s.tests)).filter((x) => x.status === "needs-human").map((x) => [x.id, x.reason]), [["home-2", WHY.join(" ")], ["api-x-1", undefined]]);
+});
+
 test("in a browser, a status toggle hides its rows, and the Add test form appends the new case as a row with its labels and says what to run", async () => {
   models.script("planner", [decide("anchor_cases", { cases: [{ id: "home-4", knowledge: ["crawl/home.md › Page"], routes: [] }] }), done("ok")]);
   const server = await startCoverageServer(dir, { ...cleanEnv, OPENAI_API_KEY: "fake" }, { out: () => undefined, log: () => undefined, timeoutMs: 60_000 });

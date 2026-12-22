@@ -112,6 +112,21 @@ test("scanTestSource finds every test() with its title, line, tags, fixme flag a
   assert.deepEqual(scanTestSource('test("auth-1: A member signs in", { tag: ["@auth", "*desktop", "*mobile"] }, async () => {});\ntest("auth-2: x", { tag: ["@auth"] }, async () => {});', "f").map((t) => [t.tags, t.devices]), [[["@auth"], ["desktop", "mobile"]], [["@auth"], undefined]], "a device's mark is no tag: the devices of a test are read apart, none where it carries no mark");
 });
 
+/** The reason of each test of a source, in its order. */
+const reasonsIn = (source: string) => scanTestSource(source, "f").map((t) => t.reason);
+
+test("scanTestSource reads why a fixme needs a human off the comment lines directly above it, several as one reason; there is none where another line stands between, where the comment is somebody's own and where the test runs", () => {
+  assert.deepEqual(reasonsIn(HOME), [undefined, undefined, "the cart line is not named", undefined]);
+  const fixme = 'test.fixme("home-3: A member sees the cart", async () => {});\n';
+  assert.deepEqual(reasonsIn(`// needs a human: the page said — \`12\` · twice\n// needs a human: name the cart line\n${fixme}`), ["the page said — `12` · twice name the cart line"]);
+  assert.deepEqual(reasonsIn(`${fixme}// needs a human: the second one's\n${fixme}`), [undefined, "the second one's"], "each test its own");
+  assert.deepEqual(reasonsIn(`test.describe("cart", () => {\r\n  // needs a human: name the cart line\r\n  ${fixme}});\r\n`), ["name the cart line"], "indented in a describe, in a file with Windows line ends");
+  assert.deepEqual(reasonsIn(`// needs a human: of a test that was here\n\n${fixme}`), [undefined]);
+  assert.deepEqual(reasonsIn(`// off until the cart is back\n${fixme}`), [undefined]);
+  assert.deepEqual(reasonsIn(`// needs a human: \n${fixme}`), [undefined], "a line that says nothing");
+  assert.deepEqual(reasonsIn(`// needs a human: name the cart line\n${fixme.replace(".fixme", "")}`), [undefined], "a person made it run and left the line");
+});
+
 test("collectCoverage joins the test files, the plan and the last runs into features grouped by scheme part, with the uncovered list and the counts", async () => {
   const f = await fixture();
   const c = await collectCoverage({ cwd: f.cwd, testDir: f.testDir, knowledgeDir: f.knowledgeDir, plan: makePlan(), state: f.state });
@@ -189,6 +204,33 @@ test("a test's last result is the newer of the state's and the one the coverage 
   assert.equal((await at(gone, none)).features[0]!.suites[0]!.tests[3]!.lastRun, undefined);
 });
 
+test("the coverage file is read back whatever a reason in it says: no part of a reason is taken for a title or a result, on the line of a test that ran and of one that never did; a file of an older OmniQA, which wrote no reasons, is read as before", async () => {
+  const f = await fixture();
+  const day = new Date("2026-10-22T12:00:00.000Z");
+  const none: State = { version: 1, pendingChanges: [], lastRuns: [] };
+  const file = async (state: State, shown?: string) => renderCoverageMarkdown(await collectCoverage({ cwd: f.cwd, testDir: f.testDir, knowledgeDir: f.knowledgeDir, plan: makePlan(), state, ...(shown === undefined ? {} : { shown }) }), day);
+  const reasons = [
+    "the total — `12 · 00` — is not named",
+    "the run said · last: passed 2099-01-01",
+    "the file says — `home-3` A member sees the cart — written · P2 · dev · 1 step · last: passed 2099-01-01",
+    "it never ran · why: nobody knows — or · last: failed 2099-01-01 · not a user flow",
+    "`tests/dev/api/api-x.api.ts`",
+    "the `<dialog>` stays open: a tag in backticks is text already",
+  ];
+  for (const reason of reasons) {
+    await writeFile(join(f.testDir, "dev", "e2e", "home.e2e.ts"), HOME.replace("the cart line is not named", reason));
+    const [ran, never] = [await file(f.state), await file(none)];
+    assert.ok(ran.includes(`\n      - ✗ \`home-3\` A member sees the cart — needs a human · P2 · dev · 0 steps · last: skipped 2026-10-21 · why: ${reason}\n`), ran);
+    assert.ok(never.includes(`\n      - ✗ \`home-3\` A member sees the cart — needs a human · P2 · dev · 0 steps · never ran · why: ${reason}\n`), never);
+    // What is read is what was written: a state that knows nothing gives each file back.
+    assert.equal(await file(none, ran), ran);
+    assert.equal(await file(none, never), never);
+    const older = ran.replace(` · why: ${reason}`, "");
+    assert.notEqual(older, ran);
+    assert.equal(await file(none, older), ran, "the results of an older file, and the reason off the test file");
+  }
+});
+
 test("a feature whose routes belong to two parts, or to none, stays flat; without a scheme nothing is grouped; without a plan every file is unplanned", async () => {
   const f = await fixture();
   const plan = makePlan();
@@ -217,7 +259,7 @@ test("filterCoverage keeps one feature or one tier and recounts; the renderers p
 │       └── tests/dev/e2e/home.e2e.ts
 │           ├── ✓ home-1: A guest sees the shop · written · P0 · dev · 3 steps · last: passed 2026-10-21
 │           ├── ○ home-2: A guest reads about · planned (draft on disk) · P1 · dev · 0 steps · last: passed 2026-10-21
-│           ├── ✗ home-3: A member sees the cart · needs a human · P2 · dev · 0 steps · last: skipped 2026-10-21
+│           ├── ✗ home-3: A member sees the cart · needs a human · P2 · dev · 0 steps · last: skipped 2026-10-21 · why: the cart line is not named
 │           ├── – home-4: A guest reads the orphan page · skipped · P2 · dev · 0 steps · never ran
 │           └── ? hand-written: the footer says "shop" · unplanned · @smoke · dev · 0 steps · last: passed 2026-10-21
 ├── api-x — Items API (1 case: 1 written)
@@ -243,6 +285,32 @@ Counts: written 2, planned 2, skipped 1, needs a human 1, unplanned 2 · tiers: 
   assert.match(md, /\n- \*\*plain\*\* — hand-written, not in the plan \(1 unplanned test\)\n  - `tests\/plain\.e2e\.ts`\n    - \? plain home loads — unplanned · @P1 · 0 steps · last: passed 2026-10-20\n/);
   assert.match(md, /\n## Uncovered\n\n### Scheme parts \(1\)\n\n\| part \| kind \| reason \|\n\|---\|---\|---\|\n\| db \| datastore \| datastore: no case reaches it directly \(connected to api\) \|\n\n### Routes \(2\)\n\n\| route \| page \| reason \|\n\|---\|---\|---\|\n\| \/orphan \| Orphan \| cited only by skipped home-4 \|\n\| \/lonely \| Lonely \| no case names it \|\n\n### Endpoints \(2\)\n\n\| endpoint \| pages \| reason \|\n\|---\|---\|---\|\n\| GET \/api\/me \| \/ \| no api case requests it \|\n\| POST \/api\/cart \| \/ \| no api case requests it \|\n\n## Counts\n\n\| status \| tests \|\n/);
   assert.equal(renderCoverageCounts(c), "6 tests on disk for 6 plan cases: written 2, planned 2, skipped 1, needs a human 1, unplanned 2; last run: 4 passed, 0 failed, 1 skipped, 3 never ran; uncovered: 1 part, 2 routes, 2 endpoints");
+});
+
+test("a case that needs a human says why at the end of its line in the tree and the file, cut at a word past 160 characters, a tag in it text in the file; the model has it whole; a case without a test, a fixme without the comment and a case of another status say none", async () => {
+  const f = await fixture();
+  const long = "the cart opens as a <dialog> over the page: the widget, its price and the total are all in it and the test asserts none of them, so it passes on an empty cart as well as on a full one";
+  const cut = "the cart opens as a <dialog> over the page: the widget, its price and the total are all in it and the test asserts none of them, so it passes on an empty cart…";
+  await writeFile(join(f.testDir, "dev", "e2e", "home.e2e.ts"), HOME.replace("the cart line is not named", long).replace('test("home-2: ', '// off until the page is back\ntest.fixme("home-2: '));
+  const plan = makePlan();
+  plan.suites[0]!.cases[1]!.status = "needs-human";
+  plan.suites[2]!.cases[0]!.status = "needs-human";
+  const at = () => collectCoverage({ cwd: f.cwd, testDir: f.testDir, knowledgeDir: f.knowledgeDir, plan, state: f.state });
+  const c = await at();
+  assert.deepEqual(c.features.flatMap((x) => x.suites.flatMap((s) => s.tests)).filter((t) => t.status === "needs-human").map((t) => [t.id, t.file, t.reason]), [
+    ["home-2", "tests/dev/e2e/home.e2e.ts", undefined],
+    ["home-3", "tests/dev/e2e/home.e2e.ts", long],
+    ["elsewhere-1", undefined, undefined],
+  ]);
+  const [tree, md] = [renderCoverageTree(c), renderCoverageMarkdown(c)];
+  assert.ok(tree.includes(`├── ✗ home-3: A member sees the cart · needs a human · P2 · dev · 0 steps · last: skipped 2026-10-21 · why: ${cut}\n`), tree);
+  assert.ok(md.includes(`- ✗ \`home-3\` A member sees the cart — needs a human · P2 · dev · 0 steps · last: skipped 2026-10-21 · why: ${cut.replace("<", "&lt;")}\n`), md);
+  for (const text of [tree, md]) assert.equal(text.split(" · why: ").length, 2, "one line says why");
+  // Unchecked on the review page, the case is skipped by choice: the writer's old reason is not why.
+  plan.suites[0]!.cases[2]!.status = "skipped";
+  const skipped = await at();
+  assert.equal(skipped.features[0]!.suites[0]!.tests[2]!.reason, undefined);
+  assert.match(renderCoverageTree(skipped), /– home-3: A member sees the cart · skipped \(fixme\) · P2 · dev · 0 steps · last: skipped 2026-10-21\n/);
 });
 
 test("flowProblems names a page.goto after the first step, a url checked by a pattern and a do recorded as a navigation; a path check, the root predicate and one first goto pass", () => {

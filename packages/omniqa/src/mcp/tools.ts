@@ -123,7 +123,7 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
     },
     {
       name: "omniqa_coverage",
-      description: "omniqa coverage: the tree scheme part → feature → test file → test with status, tags, recorded steps and last result (the test files first, then the plan and the last runs), the uncovered scheme parts, routes and endpoints, the counts; feature or tier narrow it. Read-only: omniqa plan add and omniqa coverage --page add tests.",
+      description: "omniqa coverage: the tree scheme part → feature → test file → test with status, tags, recorded steps and last result, and why where a case needs a human (the test files first, then the plan and the last runs), the uncovered scheme parts, routes and endpoints, the counts; feature or tier narrow it. Read-only: omniqa plan add and omniqa coverage --page add tests.",
       inputSchema: object({ feature: str("A plan suite slug or a test file name, e.g. home"), tier: str("dev or prod") }),
       run: (a) => coverageText(cwd, { ...(a.feature === undefined ? {} : { feature: String(a.feature) }), ...(a.tier === undefined ? {} : { tier: String(a.tier) }) }),
     },

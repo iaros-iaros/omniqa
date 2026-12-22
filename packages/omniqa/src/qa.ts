@@ -268,7 +268,7 @@ export async function createQaAgent(o: QaOptions): Promise<QaAgent> {
     },
     {
       name: "read_coverage",
-      description: "What is covered, from the test files first (every test with its plan id, tags and recorded steps, hand-written ones included), the plan (feature, tier, priority) and the last runs: the tree scheme part → feature → test file → test with status and last result, the uncovered scheme parts, routes and endpoints, the counts. Call it for any question about what is covered, what is not, or what a feature's tests are; a feature slug or a tier narrows it.",
+      description: "What is covered, from the test files first (every test with its plan id, tags and recorded steps, hand-written ones included), the plan (feature, tier, priority) and the last runs: the tree scheme part → feature → test file → test with status and last result, and why where a case needs a human, the uncovered scheme parts, routes and endpoints, the counts. Call it for any question about what is covered, what is not, or what a feature's tests are; a feature slug or a tier narrows it.",
       schema: object({ feature: str("A plan suite slug or a test file name, e.g. home"), tier: str("dev or production") }),
       run: async (a) => clip(await coverageText(o.cwd, { ...(a.feature === undefined ? {} : { feature: String(a.feature) }), ...(a.tier === undefined ? {} : { tier: String(a.tier) }) })),
     },

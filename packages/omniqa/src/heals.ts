@@ -1,3 +1,5 @@
+import { briefReason } from "@omniqa/core";
+
 /**
  * A heal in a person's words: the step and the reviewer's reason out of a heal line (`stepOf`), a text as a description
  * takes it (`md`), and the description of a request that carries what a run healed (`healRequest`).
@@ -31,10 +33,6 @@ export interface HealedTest {
   steps: { n: string; words: string; why: string; project?: string }[];
 }
 
-/** A reason is shown whole up to this many characters. */
-const BRIEF = 160;
-/** A reason as a description shows it: cut at a word where it is long. The whole of it is in the commit's message. */
-const brief = (why: string): string => (oneLine(why).length <= BRIEF ? oneLine(why) : `${oneLine(why).slice(0, BRIEF).replace(/ [^ ]*$/, "").replace(/[,;:.]+$/, "")}…`);
 /** A text in a cell of a table: a bar in it would end the cell. */
 const cell = (text: string): string => md(text).replace(/\|/g, "\\|");
 
@@ -53,7 +51,7 @@ export function healRequest(tests: HealedTest[], o: { group?: string; job?: stri
   const code = o.group === undefined ? undefined : `\`${o.group.replace(/\|/g, "\\|")}\``;
   const group = code === undefined ? [] : [o.job === undefined ? code : `[${code}](${o.job})`];
   const rows = tests.flatMap((t) =>
-    t.steps.map((s, i) => `| ${[...(i === 0 ? [...group, cell(t.title)] : [...group.map(() => ""), ""]), `**${s.n}** · ${cell(s.words)}${devices && s.project !== undefined ? ` · ${cell(s.project)}` : ""}`, cell(brief(s.why))].join(" | ")} |`),
+    t.steps.map((s, i) => `| ${[...(i === 0 ? [...group, cell(t.title)] : [...group.map(() => ""), ""]), `**${s.n}** · ${cell(s.words)}${devices && s.project !== undefined ? ` · ${cell(s.project)}` : ""}`, cell(briefReason(s.why))].join(" | ")} |`),
   );
   const columns = [...(code === undefined ? [] : ["Group"]), "Test", "Healed step", "Why"];
   const body = [

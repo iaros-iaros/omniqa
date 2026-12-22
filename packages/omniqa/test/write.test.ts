@@ -773,7 +773,7 @@ test("a written case named again by --case whose writer ends without a test keep
   assert.equal(await readFile(file, "utf8"), source);
 });
 
-test("three revise verdicts leave the test as a test.fixme with the last feedback and mark the case needs-human", async () => {
+test("three revise verdicts leave the test as a test.fixme with the last feedback and mark the case needs-human, and the coverage says that feedback as why", async () => {
   const steps = [{ kind: "goto", value: "/" }, { kind: "expectTitle", value: "Shop" }];
   models.script("write-tests", [decide("write_test", { steps }), done("w1"), decide("write_test", { steps }), done("w2"), decide("write_test", { steps }), done("w3")]);
   models.script("review-tests", [{ verdict: "revise", feedback: "r1", evidence: "e" }, { verdict: "revise", feedback: "r2", evidence: "e" }, { verdict: "revise", feedback: "prove the title with an assert", evidence: "e" }]);
@@ -783,6 +783,7 @@ test("three revise verdicts leave the test as a test.fixme with the last feedbac
   assert.match(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), /\n\/\/ needs a human: prove the title with an assert\ntest\.fixme\("shop-5: A guest sees the shop title", async \(\{ page \}\) => \{\n  await page\.goto\("\/"\);\n  await expect\(page\)\.toHaveTitle\(\/Shop\/\);\n\}\);\n/);
   const row = (await planOnDisk()).suites[0]!.cases[4]!;
   assert.deepEqual([row.status, row.file], ["needs-human", "tests/dev/e2e/shop.e2e.ts"]);
+  assert.match(await readFile(join(project, "tests", "coverage.md"), "utf8"), /\n\s*- ✗ `shop-5` A guest sees the shop title — needs a human · P2 · dev · [^\n]* · why: prove the title with an assert\n/);
   assert.match(r.stdout, /\nwritten 0, needs a human 1, failed 0; [^\n]+\n1 needs a human: omniqa chat explains them \(the reasons are in omniqa status, the whole run in \.omniqa\/runs\/[^\n]+-write\.jsonl\)\ncoverage: /, "the summary points at the chat when a case needs a human or failed");
   const state = (await readState(project)).tests;
   assert.deepEqual([state?.written, state?.needsHuman], [2, 1]);
