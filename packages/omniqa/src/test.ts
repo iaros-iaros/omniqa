@@ -253,8 +253,8 @@ async function openContext(s: Scope): Promise<ContextLike> {
 }
 
 /**
- * A wait that is not the test's time (a letter on its way, a result an assert was given time for): the test's deadline is lifted
- * past the `ms` the wait may take, and the test has its whole time again after.
+ * A wait that is not the test's time (a letter on its way, a result an assert was given time for, a page that is still working):
+ * the test's deadline is lifted past the `ms` the wait may take, and the test has its whole time again after.
  */
 async function offTheClock<T>(ms: number, work: () => Promise<T>): Promise<T> {
   const store = current.getStore();
@@ -509,6 +509,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       deny: environment.deny,
       mutations: environment.mutations,
       stepBudget: omniqa.stepBudget,
+      waiting: offTheClock,
       report: (message) => {
         note(info, message);
         // omniqa test --persist reads the heals and the steps explored on production back after the run: they become the commit message or the pull request body.

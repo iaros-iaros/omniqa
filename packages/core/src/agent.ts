@@ -205,6 +205,12 @@ export interface AgentOptions {
   missTimeout?: number;
   /** How long the screenshot a model is shown is taken again for until two in a row are the same picture, in ms. Default 1.5 s on the web; a native app's is taken once. */
   settleTimeout?: number;
+  /** How long one `wait` of the executor's stays for the page to change and come to rest, in ms. Default a minute. */
+  waitTimeout?: number;
+  /** How long a step waits for a page that is still working, in ms: its `wait`s together. Default WORK_WAIT. */
+  workTimeout?: number;
+  /** Runs a wait for a page that is still working, `ms` at most: a test lifts its deadline around it. */
+  waiting?: <T>(ms: number, work: () => Promise<T>) => Promise<T>;
   report?: (message: string) => void;
   /** The knowledge index. Without it the executor has no search verb and ask() fails. */
   search?: Search;
@@ -251,12 +257,15 @@ export interface Agent {
 
 export const DEFAULT_STEP_BUDGET = 25;
 
+/** How long a page that is still working (a result it is making, an answer it has not got) is waited for, in ms. The wait is not the test's time. */
+export const WORK_WAIT = 180_000;
+
 /** Appended to a click an overlay intercepted, in the executor's prompt and in the step's failure: the fix is a seed, not a step. */
 export const OVERLAY_HINT = " (an overlay is in the way: a cookie banner or a modal the product hides behind a cookie or a localStorage item is seeded through cookies: or localStorage: of the environment in product.yaml)";
 
 export const EXECUTOR_SYSTEM = `You operate a web page through a test runner to complete one step of an end-to-end test.
 You see a screenshot of the page as it is on screen, a numbered table of its interactive elements and its visible text. Reply with exactly one JSON action.
-Verbs: click (ref) | fill (ref, value = text to type, replacing the field) | select (ref, value = option label) | check (ref; value "off" to uncheck) | press (value = key such as Enter; ref optional) | upload (ref, value = file path) | navigate (value = url) | scroll (value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page) | wait (the page is still loading) | done (the step is fully completed) | blocked (reason = why it cannot be completed on this page).
+Verbs: click (ref) | fill (ref, value = text to type, replacing the field) | select (ref, value = option label) | check (ref; value "off" to uncheck) | press (value = key such as Enter; ref optional) | upload (ref, value = file path) | navigate (value = url) | scroll (value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page) | wait (the page is still working: you are asked again once it has changed and come to rest, a minute at most) | done (the step is fully completed) | blocked (reason = why it cannot be completed on this page).
 Points: the table has no positions; the screenshot shows where things are. An action on an element (click, fill, select, check, upload, and press with a ref) also answers x and y, the centre of that element as you see it in the screenshot, in the screenshot's pixels from its top-left corner: it runs only when a click there lands on that element. Every other action answers x = -1 and y = -1. An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point.
 Rules: use refs from the table only. One action per reply. Take the most direct route. Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there. Say done as soon as the step's intent is satisfied, not before. Say blocked instead of guessing when nothing on the page serves the intent. Do not repeat an action from the taken list unless the page changed. When the control a step names changed nothing on the page, do not reach the step's goal another way (another control, a scroll to where it would have led, a navigate to its address): answer blocked. A row marked disabled cannot be acted on. While the page is still working (it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did), answer wait, again if it still is, never blocked and never another control. Where the control is disabled because the page needs something first (a field to fill, a box to tick), do that.`;
 
@@ -611,6 +620,9 @@ export function createAgent(o: AgentOptions): Agent {
   // ponytail: a native app's screen is read once. A read is slow there and a clock in the status bar changes the picture; the
   // same wait belongs here once a transition is seen to fool a model on a device.
   const settleTimeout = o.platform === undefined ? (o.settleTimeout ?? 1_500) : 0;
+  const waitTimeout = o.waitTimeout ?? 60_000;
+  const workTimeout = o.workTimeout ?? WORK_WAIT;
+  const waiting = o.waiting ?? (<T>(_ms: number, work: () => Promise<T>): Promise<T> => work());
   const redact = o.redact ?? ((text: string) => text);
   // Every line the agent reports (annotations, stdout, the heal log a --persist commit quotes) is redacted too: a reasoning may quote what the page showed.
   const say = o.report ?? ((m: string) => console.log(m));
@@ -713,6 +725,26 @@ export function createAgent(o: AgentOptions): Agent {
     return "none";
   }
 
+  /**
+   * The executor's `wait`, after the engine's own, which is over once the network is idle: a page that worked for a minute took a
+   * step's whole budget in seconds. Looks at the page, with no model call, until it differs from `before`, the page the wait was
+   * decided on, and then until two looks in a row are the same, `ms` at most. `gap` is the time between two looks.
+   * ponytail: a change is what `reactionOf` compares, so a picture that comes without a word is none, and a page that never stands
+   * still (a clock, a player) never comes to rest: either costs the whole time. A comparison of the screenshots if that bites.
+   */
+  async function stay(before: Snapshot, ms: number, gap: number): Promise<void> {
+    const until = Date.now() + ms;
+    for (let last = before, changed = false; ; ) {
+      const now = await engine.snapshot();
+      if (changed && reactionOf(last, now) === "none") return;
+      changed ||= reactionOf(before, now) !== "none";
+      const left = until - Date.now();
+      if (left <= 0) return;
+      last = now;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(gap, left)));
+    }
+  }
+
   async function plan(intent: string, taken: Action[], recorded: Action[] = []): Promise<Outcome> {
     const actions = [...taken];
     /** The recorded actions a fresh one is held to, in order, scrolls and waits aside: as a plan is compared with its recording. */
@@ -723,6 +755,13 @@ export function createAgent(o: AgentOptions): Agent {
     /** The actions of this plan the page answered, as the executor named them, with what the page did; and the ones it was asked about (below). */
     const answered = new Map<string, Exclude<Reaction, "none">>();
     const asked = new Set<string>();
+    /**
+     * How long the waits of this step have stayed, and how far apart the next one looks at the page: a second at first, and twice as
+     * far each time. A page that says every few seconds what it is doing now stands still in between: the waits after the first
+     * stay through that, where a fixed second would end each of them, and the step's budget, at the next line it says.
+     */
+    let waited = 0;
+    let gap = waitTimeout / 60;
     for (let i = 0; i < budget; i++) {
       let snapshot = await engine.snapshot();
       // A picture that moved while it was waited for is newer than what was read of the page: the elements are read again.
@@ -787,6 +826,10 @@ export function createAgent(o: AgentOptions): Agent {
           continue;
         }
       }
+      if (decision.verb === "wait" && waited >= workTimeout) {
+        lastError = "wait was not done: this step has waited for the page as long as it may. Answer blocked, and say what the page is still doing";
+        continue;
+      }
       const at = pointed ? { x: decision.x / shot.scale, y: decision.y / shot.scale } : { x: -1, y: -1 };
       let action: Action;
       try {
@@ -803,6 +846,13 @@ export function createAgent(o: AgentOptions): Agent {
         const was = held[actions.filter((a) => !PASSIVE.has(a.verb)).length];
         action = { ...action, reaction: await reacted(action, snapshot, was !== undefined && sameAction(was, action) ? was.reaction : undefined) };
         if (action.reaction !== undefined && action.reaction !== "none") answered.set(same, action.reaction);
+      }
+      if (action.verb === "wait") {
+        const since = Date.now();
+        const ms = Math.min(waitTimeout, workTimeout - waited);
+        await waiting(ms, () => stay(snapshot, ms, gap));
+        waited += Date.now() - since;
+        gap *= 2;
       }
       actions.push(action);
       // The plan has repeated its recording, each action answered as it was when recorded: the step is done as it was done before,

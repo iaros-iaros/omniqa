@@ -6,7 +6,7 @@ import type { Models, ModelRequest } from "../src/model.ts";
 import { stepKey, type Action, type DoEntry, type Entry, type Reaction, type RecordingStore, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
-import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFIER_SYSTEM, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
+import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFIER_SYSTEM, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
 import { pngWithMarkers } from "./png.ts";
 
 const el = (ref: string, role: string, name: string, extra: Partial<SnapshotElement> = {}): SnapshotElement => ({ ref, role, name, ...extra });
@@ -80,13 +80,13 @@ const recorded = (name: string, reaction: Reaction | null = "screen"): Record<st
   t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, ...(reaction === null ? {} : { reaction }) }] } },
 });
 
-function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean }) {
+function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; waitTimeout?: number; workTimeout?: number; waiting?: AgentOptions["waiting"]; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean }) {
   const { engine, performed, replayed, edges } = opts.engine === undefined ? fakeEngine(opts.pages, opts.scale) : { engine: opts.engine, performed: [], replayed: [], edges: [] };
   const { models, calls } = fakeModels(opts.script ?? {});
   const { store, data } = memoryStore(opts.data);
   if (opts.owns === false) store.owns = () => false;
   const reports: string[] = [];
-  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge });
+  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, waitTimeout: opts.waitTimeout, workTimeout: opts.workTimeout, waiting: opts.waiting, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge });
   return { agent, performed, replayed, calls, data, reports, edges };
 }
 
@@ -1301,12 +1301,90 @@ test("an action on a disabled row never reaches the engine: the next prompt name
 });
 
 test("a control the step has clicked already, disabled on the page the click led to, is held back as done before it is called disabled: one click is what the step asked for", async () => {
-  const wizard = (name: string, enabled?: false) => page([el("e1", "button", "Next", enabled === undefined ? {} : { enabled })], name);
-  const a = agentWith({ pages: [wizard("Step 1"), wizard("Step 2", false)], script: { executor: [d("click", "e1"), d("click", "e1"), d("click", "e1"), d("done")] } });
+  const a = agentWith({ pages: [page([el("e1", "button", "Next")], "Step 1"), page([el("e1", "button", "Next", { enabled: false })], "Step 2")], script: { executor: [d("click", "e1"), d("click", "e1"), d("click", "e1"), d("done")] } });
   await a.agent.do("click the Next button");
   assert.equal(a.performed.length, 1);
   assert.match(a.calls[2]!.request.prompt, /^Last attempt failed: click "Next" was held back: this step has done it already/m);
   assert.match(a.calls[3]!.request.prompt, /^Last attempt failed: click "Next" was not done: e1 is disabled\. /m);
+});
+
+/** An engine on a page that works by itself: each look at it is the next of `shown`, the last one from then on, and what is performed changes nothing. `looks` is when each was taken, `performed` how many were taken before each action. */
+function workingEngine(shown: Snapshot[]) {
+  const looks: number[] = [];
+  const performed: number[] = [];
+  const engine: Engine = {
+    async snapshot() {
+      looks.push(performance.now());
+      return shown[Math.min(looks.length, shown.length) - 1] as Snapshot;
+    },
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    async perform(decision) {
+      performed.push(looks.length);
+      return { verb: decision.verb as Verb };
+    },
+    replay: () => Promise.reject(new Error("unused")),
+  };
+  return { engine, looks, performed };
+}
+
+test("a wait stays until the page has changed and come to rest: the model is asked again on the finished page, not at every step of its progress", async () => {
+  const making = (text: string) => page([el("e1", "button", "Continue", { enabled: false })], text);
+  const ready = page([el("e1", "button", "Continue")], "Your picture is ready");
+  // The decision, then the looks of the wait: as it was, three steps of its progress, and the result, seen twice.
+  const working = workingEngine([making("Making your picture"), making("Making your picture"), making("Making your picture: 20%"), making("Making your picture: 60%"), ready, ready]);
+  const a = agentWith({ pages: [], engine: working.engine, waitTimeout: 600, script: { executor: [d("wait"), d("done")] } });
+  await a.agent.do("wait for the picture");
+  assert.equal(a.calls.length, 2);
+  assert.match(a.calls[1]!.request.prompt, /^Last action: the address stayed and what is on screen changed$/m);
+  assert.match(a.calls[1]!.request.prompt, /^Your picture is ready$/m);
+  assert.equal(working.looks.length, 7, "one for the first decision, five for the wait, one for the decision after it");
+  // A page that finished while the model was asked has changed already: it is at rest as soon as a second look says the same.
+  const quick = workingEngine([making("Making your picture"), ready]);
+  const b = agentWith({ pages: [], engine: quick.engine, waitTimeout: 600, script: { executor: [d("wait"), d("done")] } });
+  await b.agent.do("wait for the picture");
+  assert.equal(quick.looks.length, 4);
+});
+
+test("a wait on a page that never changes ends with its time, and the executor is told that nothing changed", async () => {
+  const still = workingEngine([page([], "Making your picture")]);
+  const a = agentWith({ pages: [], engine: still.engine, waitTimeout: 120, script: { executor: [d("wait"), d("blocked", "", "", "it never came")] } });
+  const started = performance.now();
+  await assert.rejects(a.agent.do(INTENT), /^Error: blocked at step 1 [^\n]*: it never came$/);
+  assert.ok(performance.now() - started >= 118, "the whole of its time");
+  assert.match(a.calls[1]!.request.prompt, /^Last action: nothing on the page changed$/m);
+});
+
+test("the waits of one step stay for so long together, each looking at the page less often than the one before; after that a wait is refused, and the executor is told to answer blocked", async () => {
+  // A page that says something else each time it is looked at, for good: a result that never comes.
+  const endless = workingEngine(Array.from({ length: 2_000 }, (_, i) => page([], `Making your picture, part ${i}`)));
+  const a = agentWith({ pages: [], engine: endless.engine, waitTimeout: 600, workTimeout: 1_500, script: { executor: [d("wait"), d("wait"), d("wait"), d("wait"), d("blocked", "", "", "the picture never came")] } });
+  await assert.rejects(a.agent.do(INTENT), /^Error: blocked at step 1 [^\n]*: the picture never came$/);
+  assert.equal(endless.performed.length, 3, "600 ms, 600 ms and the 300 that are left");
+  assert.match(a.calls[4]!.request.prompt, /^Last attempt failed: wait was not done: this step has waited for the page as long as it may\. Answer blocked, and say what the page is still doing$/m);
+  // A sixtieth of the first wait's time between its looks, and twice as long with each wait after it. A slow machine makes a gap longer, never shorter.
+  const gaps = endless.performed.map((from) => Math.min(...[1, 2].map((i) => (endless.looks[from + i] as number) - (endless.looks[from + i - 1] as number))));
+  assert.ok((gaps[0] as number) >= 9 && (gaps[1] as number) >= 19 && (gaps[2] as number) >= 39, gaps.join(" ms, "));
+});
+
+test("only the time a wait stays for is handed to the test's clock, with the most it may take", async () => {
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item"), page([], "Cart: 1 item, saved")], waitTimeout: 60, workTimeout: 90, waiting, script: { executor: [d("click", "e1"), d("wait"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(lifted, [60]);
+  // Replayed, a recorded wait is the engine's own alone: no look at the page, and nothing to lift the clock for.
+  const recordedWait = { t: { [KEY]: { intent: INTENT, actions: [{ verb: "wait" } as Action] } } };
+  let looked = 0;
+  const replayed = agentWith({ pages: [], engine: { ...fakeEngine([cartPage]).engine, async snapshot() { looked++; return cartPage; } }, data: recordedWait, waiting });
+  await replayed.agent.do(INTENT);
+  assert.deepEqual([lifted, looked], [[60], 0]);
+});
+
+test("the executor is told what a wait does", () => {
+  assert.match(EXECUTOR_SYSTEM, /\| wait \(the page is still working: you are asked again once it has changed and come to rest, a minute at most\) \|/);
 });
 
 test("a cached run fails the step where a recorded action no longer gets its reaction: no model is asked, the memory keeps a note and the recording stays", async () => {

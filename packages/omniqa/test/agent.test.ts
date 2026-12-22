@@ -23,7 +23,7 @@ const SHOP = `<!doctype html><title>Shop</title>
   </script>
 </main>`;
 
-/** A model stand-in: picks the table row sharing the most words with the quoted label and reads its point off the screenshot's marker when the schema asks for one, quotes page text as evidence, judges re-plans by their outcome. Logs every call. */
+/** A model stand-in: picks the table row sharing the most words with the quoted label and reads its point off the screenshot's marker when the schema asks for one, waits while that row is disabled, quotes page text as evidence, judges re-plans by their outcome. Logs every call. */
 const FAKE_MODELS = `import { appendFileSync } from "node:fs";
 import { markerPoint } from ${JSON.stringify(join(pkgDir, "..", "core", "test", "png.ts"))};
 const LOG = new URL("../model-calls.log", import.meta.url);
@@ -54,13 +54,14 @@ export const models = {
     const taken = p.slice(p.indexOf("Actions taken so far in this step:"), p.indexOf("\\nPage: "));
     const acted = [...taken.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     if (acted.some((n) => words(n).some((w) => want.includes(w)))) return pointed(request, { verb: "done", ref: "", value: "", reason: "did it" });
-    const rows = [...p.matchAll(/^(e\\d+) \\| \\w+ \\| ([^|\\n]+)/gm)].map((m) => ({ ref: m[1], name: m[2].trim() }));
+    const rows = [...p.matchAll(/^(e\\d+) \\| \\w+ \\| ([^|\\n]+)(.*)/gm)].map((m) => ({ ref: m[1], name: m[2].trim(), disabled: m[3].includes("| disabled") }));
     const best = rows.map((r) => ({ r, score: words(r.name).filter((w) => want.includes(w)).length })).filter((x) => x.score > 0).sort((a, b) => b.score - a.score)[0];
     if (best === undefined) {
       const menu = rows.find((r) => r.name === "Menu");
       if (menu && !taken.includes('"Menu"')) return pointed(request, { verb: "click", ref: menu.ref, value: "", reason: "open the menu" });
       return pointed(request, { verb: "blocked", ref: "", value: "", reason: "nothing on the page matches " + label });
     }
+    if (best.r.disabled) return pointed(request, { verb: "wait", ref: "", value: "", reason: label + " is disabled" });
     return pointed(request, { verb, ref: best.r.ref, value: value ?? "", reason: "best match" });
   },
 };
@@ -126,6 +127,31 @@ test("the studio shows its result", async ({ page, agent }) => {
 });
 `;
 
+/** A wizard whose last button is on screen and disabled while the page works: eight seconds, more than its test has. */
+const WIZARD = `<!doctype html><title>Studio</title>
+<main>
+  <h1>Studio</h1>
+  <p id="state">One question left</p>
+  <button id="next">Next</button> <button id="on" disabled>Continue</button>
+  <script>
+    const state = document.getElementById("state"), on = document.getElementById("on");
+    document.getElementById("next").onclick = () => { state.textContent = "Making your picture"; setTimeout(() => { state.textContent = "Your picture is ready"; on.disabled = false; }, 8000); };
+    on.onclick = () => { state.textContent = "The gallery is open"; };
+  </script>
+</main>`;
+const WIZARD_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("the wizard goes on once its picture is made", async ({ page, agent }) => {
+  await page.goto("/wizard");
+  await agent.do('click "Next"');
+  await agent.do('click "Continue"');
+  await agent.assert("the gallery is open");
+});
+`;
+
 let server: Server;
 let html = SHOP;
 /** Pages served once each to the next requests of "/", before html: a page that differs on one load. */
@@ -136,7 +162,7 @@ let dir: string;
 before(async () => {
   server = createServer(withMarkers((req, res) => {
     res.setHeader("content-type", "text/html");
-    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? SLOW : (req.url === "/" ? once.shift() : undefined) ?? html);
+    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? SLOW : req.url === "/wizard" ? WIZARD : (req.url === "/" ? once.shift() : undefined) ?? html);
   }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -537,5 +563,18 @@ test("an assert with a timeout waits for a result the product is still making, a
   } finally {
     await rm(join(dir, "tests", "slow.e2e.ts"), { force: true });
     await rm(join(dir, "tests", "__recordings__", "slow.json"), { force: true });
+  }
+});
+
+test("a step whose control is disabled while the page works waits for it, and the wait is not the test's time", async () => {
+  await writeFile(join(dir, "tests", "wizard.e2e.ts"), WIZARD_SPEC);
+  try {
+    const first = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/wizard.e2e.ts");
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const rec = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "wizard.json"), "utf8")) as Record<string, Record<string, { actions?: { verb: string }[] }>>;
+    assert.deepEqual(Object.values(rec["the wizard goes on once its picture is made"]!).map((step) => step.actions?.map((a) => a.verb)), [["click"], ["wait", "click"], undefined], "one wait, not one for every look at the page");
+  } finally {
+    await rm(join(dir, "tests", "wizard.e2e.ts"), { force: true });
+    await rm(join(dir, "tests", "__recordings__", "wizard.json"), { force: true });
   }
 });
