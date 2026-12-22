@@ -1,5 +1,21 @@
 # omniqa
 
+## 0.38.0
+
+### Minor Changes
+
+- d985c08: An e2e test can have the product's admin act between a user's steps: `await admin("add subscription", { tier: "pro" })` runs an action of the project's `.omniqa/admin.ts` through the admin API, on the account the test signed up, and `logIn(member)` signs that account in again. The writer walks and writes these steps, the planner plans the flows an action allows, and where the team's tests have an admin helper the plan stage offers to port it to `.omniqa/admin.ts`, a draft to read before a test runs it.
+
+### Patch Changes
+
+- 870ea96: On GitHub, the plan stage writes OmniQA's own workflows again when a variable reached the project after `omniqa init` (a test account's, the mailbox's), so their jobs read it: each job gets the `NAME: ${{ secrets.NAME }}` line, and the one step left is the secret under Settings → Secrets and variables → Actions. A workflow changed since OmniQA wrote it is left as it is, with the lines to paste.
+- @omniqa/browser@0.38.0
+  - @omniqa/core@0.38.0
+  - @omniqa/device@0.38.0
+  - @omniqa/github@0.38.0
+  - @omniqa/gitlab@0.38.0
+  - @omniqa/web@0.38.0
+
 ## 0.37.0
 
 ### Minor Changes
