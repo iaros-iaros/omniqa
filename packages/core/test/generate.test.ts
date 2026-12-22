@@ -253,6 +253,11 @@ test("renderFile gives a test with a login step the logIn fixture", () => {
   assert.match(rendered, /test\("guest can add to cart", async \(\{ page, agent \}\) => \{/);
 });
 
+test("renderFile writes an assert's timeout as the test passes it: in milliseconds, the thousands apart", () => {
+  const slow: GeneratedTest = { file: "x", title: "the image comes", steps: [{ kind: "goto", value: "/" }, { kind: "assert", value: "the image is shown", timeout: 180_000 }, { kind: "assert", value: "its caption says \"done\"", timeout: 900 }] };
+  assert.match(renderFile([slow], "x", new Date(0)), /\n  await agent\.assert\("the image is shown", \{ timeout: 180_000 \}\);\n  await agent\.assert\("its caption says \\"done\\"", \{ timeout: 900 \}\);\n/);
+});
+
 test("pruneRecording drops one title and removes the file once it is empty", async () => {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-prune-"));
   const file = join(dir, "r.json");

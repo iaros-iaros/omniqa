@@ -107,6 +107,19 @@ test("renderE2eTest renders the password flows (a wrong-password login expecting
   assert.equal(readOnlyViolation([{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }], new Map()), `step 2 ("sign up") creates an account: ${rule}`);
 });
 
+test("an assert step takes a timeout, the time its claim may take to come true: rendered as agent.assert's option, and checked as a whole number of milliseconds, five minutes at most, on an assert alone", () => {
+  const member = makePlan().suites[0]!.cases[1]!;
+  const goto = { kind: "goto", value: "/" };
+  const steps = [goto, { kind: "do", value: "click Generate" }, { kind: "assert", value: "the generated image is displayed", timeout: 180_000 }, { kind: "assert", value: "its caption is shown" }];
+  assert.deepEqual(renderE2eTest(member, steps as TestStep[]).split("\n").slice(3, 5), ['  await agent.assert("the generated image is displayed", { timeout: 180_000 });', '  await agent.assert("its caption is shown");']);
+  assert.deepEqual(checkSteps(steps, []), steps);
+  // 0 is none: a model fills a field it does not need.
+  assert.deepEqual(checkSteps([goto, { kind: "assert", value: "a", timeout: 0 }], []), [goto, { kind: "assert", value: "a" }]);
+  assert.throws(() => checkSteps([goto, { kind: "do", value: "click Generate", timeout: 5_000 }, { kind: "assert", value: "a" }], []), /^Error: refused: step 2: only an assert takes a timeout$/);
+  assert.throws(() => checkSteps([goto, { kind: "assert", value: "a", timeout: 300_001 }], []), /^Error: refused: step 2: an assert waits 300000 ms \(five minutes\) at most, not 300001$/);
+  for (const timeout of [-5, 1.5, "90000"]) assert.throws(() => checkSteps([goto, { kind: "assert", value: "a", timeout }], []), /^Error: refused: step 2: timeout is a whole number of milliseconds \(180000 for three minutes\), not /);
+});
+
 test("renderE2eTest renders an admin step and the sign-in of the account the test signed up; checkSteps takes an admin step where .omniqa/admin.ts has its action, with the arguments the action names; readOnlyViolation names them", () => {
   const member = makePlan().suites[0]!.cases[1]!;
   const goto = { kind: "goto", value: "/" };

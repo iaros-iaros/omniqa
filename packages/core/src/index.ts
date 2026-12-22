@@ -15,7 +15,7 @@ export type { ModelRequest, ModelClient, Models, Usage } from "./model.ts";
 export { VERBS, RECORDINGS_DIR, GAP, stepKey, normalizeText, fingerprintHolds, gapped, gapPattern, matchesAround, sameTarget, describeTarget, describeAction, targetName, recordingPath, openRecording, mergeRecordings } from "./recording.ts";
 export type { Verb, Target, Fingerprint, Action, Reaction, DoEntry, AssertEntry, Entry, StoredDoEntry, StoredAssertEntry, StoredEntry, Recording, RecordingProject, RecordingStore } from "./recording.ts";
 export { createAgent, pngSize, PointRefused, refusePoint, deviceNote, deniedBy, actionTexts, mutates, actionMutates, sameAction, divergence, reactionOf, READ_ONLY_VERBS, READ_ONLY_SYSTEM, OVERLAY_HINT, executorPrompt, reviewerPrompt, verifierPrompt, askPrompt, renderHits, elementLine, ReplayMiss, DECISION_SCHEMA, VERDICT_SCHEMA, VERIFICATION_SCHEMA, ANSWER_SCHEMA, EXECUTOR_SYSTEM, SEARCH_VERB, REVIEWER_SYSTEM, VERIFIER_SYSTEM, ASK_SYSTEM, DEFAULT_STEP_BUDGET } from "./agent.ts";
-export type { SnapshotElement, Snapshot, Screenshot, Picture, Act, Film, Decision, Verdict, Verification, Answer, Engine, AgentOptions, Agent } from "./agent.ts";
+export type { SnapshotElement, Snapshot, Screenshot, Picture, Act, Film, Decision, Verdict, Verification, Answer, Engine, AgentOptions, Agent, AssertOptions } from "./agent.ts";
 export { KNOWLEDGE_DIR, INDEX_FILE, chunkMarkdown, ftsQuery, buildIndex, openIndex } from "./search.ts";
 export type { Chunk, Hit, Search } from "./search.ts";
 export { createMemory } from "./memory.ts";
@@ -33,7 +33,7 @@ export { git, parseRemote, remoteUrl, branchFromEnv, currentBranch, defaultBranc
 export type { CommitOptions, MarkerPush, Synced, Waiting } from "./git.ts";
 export { persist, slugify } from "./persist.ts";
 export type { PersistOptions, PersistResult } from "./persist.ts";
-export { GENERATION_SCHEMA, GENERATOR_SYSTEM, readCrawl, routeTests, crawlPrompt, ticketPrompt, scenarioPrompt, parseTicket, originOf, planTests, renderFile, writeSuite, pruneRecording } from "./generate.ts";
+export { GENERATION_SCHEMA, GENERATOR_SYSTEM, readCrawl, routeTests, crawlPrompt, ticketPrompt, scenarioPrompt, parseTicket, originOf, planTests, renderFile, assertLine, writeSuite, pruneRecording } from "./generate.ts";
 export type { TicketSpec, GeneratedStep, GeneratedTest, CrawlPage, GenerateFrom, GenerateOptions } from "./generate.ts";
 export { JOBS_FILE, openQueue, runWorkers } from "./queue.ts";
 export type { Job, JobState, Queue, JobHandler, WorkerOptions } from "./queue.ts";

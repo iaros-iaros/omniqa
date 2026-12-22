@@ -235,9 +235,9 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
     },
     {
       name: "omniqa_assert",
-      description: "Verify a claim about the visible page through the verifier model (agent.assert). Returns the verdict and the quoted evidence; a claim the page does not prove is an error.",
-      inputSchema: object({ claim: str('One claim about the visible page, e.g. "the cart shows exactly one item"') }, ["claim"]),
-      run: (a) => open().assert(String(a.claim)),
+      description: "Verify a claim about the visible page through the verifier model (agent.assert). Returns the verdict and the quoted evidence; a claim the page does not prove is an error. With timeout, for a result the product is still making: the page is looked at again until the claim holds or the time is up, and the spec's assert keeps the timeout.",
+      inputSchema: object({ claim: str('One claim about the visible page, e.g. "the cart shows exactly one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes); leave it out for a claim the page proves now") }, ["claim"]),
+      run: (a) => open().assert(String(a.claim), a.timeout === undefined || a.timeout === null ? undefined : Number(a.timeout)),
     },
     {
       name: "omniqa_snapshot",

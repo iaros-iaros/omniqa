@@ -229,9 +229,19 @@ export interface AgentOptions {
   maxImageEdge?: number;
 }
 
+/** What an assert may be given beside its claim. */
+export interface AssertOptions {
+  /**
+   * How long the claim may take to come true, in ms: a result the product is still making (a generated image, an export). The
+   * page is looked at again until the claim holds or the time is up, and a replay waits that long for its recorded evidence.
+   * Without it the page is looked at once.
+   */
+  timeout?: number;
+}
+
 export interface Agent {
   do(intent: string): Promise<void>;
-  assert(claim: string): Promise<void>;
+  assert(claim: string, options?: AssertOptions): Promise<void>;
   /** Answer a ticket-style question from the knowledge index. The hits and the answer appear in the trace. */
   ask(question: string): Promise<string>;
 }
@@ -911,8 +921,12 @@ export function createAgent(o: AgentOptions): Agent {
       }
     },
 
-    async assert(claim) {
+    async assert(claim, options = {}) {
+      // Counted first: a step that fails is a step, whatever it fails on (a session numbers its calls alike).
       const index = step++;
+      const wait = options.timeout ?? 0;
+      if (typeof wait !== "number" || !Number.isFinite(wait) || wait < 0) throw new Error(`omniqa: agent.assert takes its timeout in milliseconds, not ${typeof wait === "string" ? JSON.stringify(wait) : String(wait)}`);
+      const until = Date.now() + wait;
       const n = index + 1;
       const key = stepKey(index, claim);
       calls = 0;
@@ -922,7 +936,9 @@ export function createAgent(o: AgentOptions): Agent {
       // Replay off: the verifier judges every run; waiting for the recorded evidence first lets a late page settle.
       let shown = false;
       if (recorded !== undefined) {
-        const deadline = Date.now() + missTimeout;
+        // A replay has the assert's whole time for its evidence. Where the verifier judges anyway, the evidence has the miss timeout
+        // as ever: one that comes no more (a result worded anew every run) would take the whole time on every run.
+        const deadline = replayOn ? Math.max(Date.now() + missTimeout, until) : Date.now() + missTimeout;
         // The haystack is the page as the verifier saw it, so whatever line it quoted (url — title, a table row, visible text) is found.
         // A quoted table row is matched by its role and name only: refs drift when elements are added before them (seen on the mobile
         // dogfood, e13 became e15) and hrefs carry per-visit ids (seen in the dogfood: a userId query on a header link); the
@@ -943,10 +959,20 @@ export function createAgent(o: AgentOptions): Agent {
       } else if (!o.explore) {
         throw new Error(`no recording for ${where(n, claim)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
       }
-      // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
-      const shot = await screenshot();
-      if (shot.moved) snapshot = await engine.snapshot();
-      const v = await models.complete<Verification>("executor", { system: withProduct(`${VERIFIER_SYSTEM}${platformLine}`), prompt: verifierPrompt(claim, snapshot), schema: VERIFICATION_SCHEMA, images: [shot.png] });
+      // A claim with a timeout is looked at again until it holds or its time is up: about ten looks whatever the time, close
+      // together at first (a result that is nearly there) and a sixth of the time apart at most. A model call each: a replay,
+      // which waited for the recorded evidence above, pays none of them.
+      let v: Verification;
+      for (let gap = wait / 90; ; gap = Math.min(gap * 2, wait / 6)) {
+        // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
+        const shot = await screenshot();
+        if (shot.moved) snapshot = await engine.snapshot();
+        v = await models.complete<Verification>("executor", { system: withProduct(`${VERIFIER_SYSTEM}${platformLine}`), prompt: verifierPrompt(claim, snapshot), schema: VERIFICATION_SCHEMA, images: [shot.png] });
+        const left = until - Date.now();
+        if (v.holds || left <= 0) break;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(gap, left)));
+        snapshot = await engine.snapshot();
+      }
       // A recorded claim whose evidence is gone and that no longer holds is the assert's "behavior changed": the changelog sync hands it to the fixer.
       // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
       if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} is gone and the claim no longer holds: ${v.reasoning}`));

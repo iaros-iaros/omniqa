@@ -252,6 +252,22 @@ async function openContext(s: Scope): Promise<ContextLike> {
   return context;
 }
 
+/**
+ * A wait that is not the test's time (a letter on its way, a result an assert was given time for): the test's deadline is lifted
+ * past the `ms` the wait may take, and the test has its whole time again after.
+ */
+async function offTheClock<T>(ms: number, work: () => Promise<T>): Promise<T> {
+  const store = current.getStore();
+  const timeout = uses.timeout ?? options().timeout;
+  if (store === undefined || timeout === 0) return work();
+  store.deadline.arm(ms + timeout);
+  try {
+    return await work();
+  } finally {
+    store.deadline.arm(timeout);
+  }
+}
+
 const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> = {
   omniqa: async () => options().omniqa,
   models: async () => uses.models,
@@ -402,24 +418,12 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       if (box === undefined) throw new Error(`omniqa: mail needs a mailbox in .omniqa/product.yaml: ${MAILBOX_SHAPE}`);
       return box;
     };
-    /** The wait for a letter is not the test's time: its deadline is lifted past the wait, and the test has its whole time again after. */
-    const waiting = async <T>(work: () => Promise<T>): Promise<T> => {
-      const store = current.getStore();
-      const timeout = uses.timeout ?? options().timeout;
-      if (store === undefined || timeout === 0) return work();
-      store.deadline.arm(MAIL_WAIT + timeout);
-      try {
-        return await work();
-      } finally {
-        store.deadline.arm(timeout);
-      }
-    };
     const page = async (): Promise<MailPage> => {
       const p = await s.get<PageLike>("page");
       return { goto: (url) => p.goto(url), fillEmail: (address) => fillWho(p, "email", address), fillCode: (code) => fillCode(p, code) };
     };
     // The project's folder: omniqa test runs its tests there.
-    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, page, waiting });
+    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, page, waiting: (work) => offTheClock(MAIL_WAIT, work) });
   },
   api: async (s, info) => {
     const omniqa = options().omniqa;
@@ -538,7 +542,9 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       if (counted.calls() > 0) info.annotations.push({ type: "omniqa-calls", description: String(counted.calls()) });
       if (memory !== undefined && info.retry > 0 && info.status === "passed") await memory.remember("flaky", `${title} passed on retry ${info.retry}`, `${info.file}\n${fullTitle}`);
     });
-    return made === undefined ? agent : made.film.agent(agent);
+    // An assert's own wait for a slow result is not the test's time, as the wait for a letter is not.
+    const patient: Agent = { ...agent, assert: (claim, given) => (given?.timeout === undefined ? agent.assert(claim, given) : offTheClock(given.timeout, () => agent.assert(claim, given))) };
+    return made === undefined ? patient : made.film.agent(patient);
   },
 };
 

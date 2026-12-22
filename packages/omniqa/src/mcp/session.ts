@@ -39,7 +39,8 @@ export interface Session {
   /** What was opened: environment, url, project, account, title, the flags, then the page. */
   banner: string;
   do(intent: string): Promise<string>;
-  assert(claim: string): Promise<string>;
+  /** `timeout`: how long the claim may take to come true, in ms (agent.assert's option), which the spec's step then carries. */
+  assert(claim: string, timeout?: number): Promise<string>;
   snapshot(): Promise<string>;
   /** A mail step on the session's address, as write_test writes it: what it did, and the page after it. */
   mail(step: { kind: string; subject?: string; value: string }): Promise<string>;
@@ -250,11 +251,11 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         const actions = entry !== undefined && "actions" in entry ? entry.actions.map((a, i) => `${i + 1}. ${describeAction(a)}`) : [];
         return [...lines, ...actions, await where()].join("\n");
       },
-      async assert(claim) {
+      async assert(claim, timeout) {
         const key = stepKey(calls++, claim);
         lines.length = 0;
-        await agent.assert(claim);
-        steps.push({ kind: "assert", value: claim });
+        await agent.assert(claim, timeout === undefined ? {} : { timeout });
+        steps.push({ kind: "assert", value: claim, ...(timeout === undefined ? {} : { timeout }) });
         keys.push(key);
         const entry = store.get(title, key);
         return [...lines, `holds: ${entry !== undefined && "evidence" in entry ? JSON.stringify(entry.evidence) : "yes"}`].join("\n");

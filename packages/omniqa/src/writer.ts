@@ -4,7 +4,7 @@ import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { ADMIN_FILE, adminLine, loadAdmin } from "./admin.ts";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -33,6 +33,8 @@ export interface TestStep {
   subject?: string;
   /** admin: the action's arguments, where it is given any. */
   args?: Record<string, string | number | boolean>;
+  /** assert: how long its claim may take to come true, in ms, where the result is one the product is still making. */
+  timeout?: number;
 }
 
 export interface CaseFilter {
@@ -120,7 +122,7 @@ function stepLine(s: TestStep, captures = false, named = false): string {
     case "do":
       return `await agent.do(${q(s.value)});`;
     case "assert":
-      return `await agent.assert(${q(s.value)});`;
+      return assertLine(s.value, s.timeout);
     case "expectUrl":
       // a bare / is the site's root, not "any url": its path, read as such
       return `await expect(page).toHaveURL(${s.value === "/" ? '(url) => url.pathname === "/"' : regexOf(s.value)});`;
@@ -798,6 +800,7 @@ export const STEPS_SCHEMA: JsonSchema = {
           value: { type: "string" },
           subject: { type: "string", description: "mailOpen, mailExpect, mailCode: words of the letter's subject as it shows them; leave it out for every other kind" },
           args: { type: "string", description: 'admin: the action\'s arguments as a JSON object, e.g. {"plan": "pro"}; leave it out for an action that takes none and for every other kind' },
+          timeout: { type: "integer", description: "assert: how long the claim may take to come true, in milliseconds (180000 for three minutes), as the session's assert was given it: only where the product is still making the result when the step runs (a generated image, an export); leave it out for every other assert and every other kind" },
         },
         required: ["kind", "value"],
         additionalProperties: false,
@@ -857,6 +860,17 @@ export function argsOf(raw: unknown, at: string): TestStep["args"] {
   return Object.keys(args).length === 0 ? undefined : (args as TestStep["args"]);
 }
 
+/** The longest an assert the writer walks or writes may wait for its claim. ponytail: five minutes for every product; a setting if a product's results take longer. */
+export const ASSERT_WAIT_MAX = 300_000;
+
+/** An assert's timeout, where it is given one; 0 is none, as a model fills a field it does not need. A tool's schema has refused what is no whole number before this is asked. */
+export function timeoutOf(ms: unknown, at: string): number | undefined {
+  if (ms === undefined) return undefined;
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0) throw new Error(`refused: ${at}: timeout is a whole number of milliseconds (180000 for three minutes), not ${JSON.stringify(ms)}`);
+  if (ms > ASSERT_WAIT_MAX) throw new Error(`refused: ${at}: an assert waits ${ASSERT_WAIT_MAX} ms (five minutes) at most, not ${ms}`);
+  return ms === 0 ? undefined : ms;
+}
+
 /**
  * `mailbox`: product.yaml has one, so the mail steps can read the test's letters. `admin`: the actions of `.omniqa/admin.ts`,
  * each with the arguments it names, where the project has the file.
@@ -870,8 +884,10 @@ export function checkSteps(raw: unknown, accounts: string[], secrets: string[] =
     const subject = subjectOf(s);
     if (typeof s.value !== "string" || (s.value.trim() === "" && !BARE.includes(s.kind))) throw new Error(`refused: ${at} has an empty value`);
     const args = argsOf(s.args, at);
-    checked.push({ kind: s.kind, value: s.value.trim(), ...(subject === undefined ? {} : { subject }), ...(args === undefined ? {} : { args }) });
+    const timeout = timeoutOf(s.timeout, at);
+    checked.push({ kind: s.kind, value: s.value.trim(), ...(subject === undefined ? {} : { subject }), ...(args === undefined ? {} : { args }), ...(timeout === undefined ? {} : { timeout }) });
     if (args !== undefined && s.kind !== "admin") throw new Error(`refused: ${at}: only an admin step takes args`);
+    if (timeout !== undefined && s.kind !== "assert") throw new Error(`refused: ${at}: only an assert takes a timeout`);
     // ponytail: a substring like the transcript's redactor; a word-boundary match if an account value that is a common word gets in the way.
     if ((s.kind !== "login" && s.kind !== "wrongPassword" && carries(s.value, secrets)) || carries(subject ?? "", secrets) || carries(Object.values(args ?? {}).join("\n"), secrets)) throw new Error(`refused: ${at}: it carries an account value or a secret (an account field of product.yaml or an env value the config names): describe it instead ("the header shows the signed-in member's email"), never quote it`);
     if (s.kind === "goto" && !sitePath(s.value)) throw new Error(`refused: ${at}: goto takes a path of the product starting with /, not ${JSON.stringify(s.value)}`);
@@ -1428,7 +1444,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       },
     },
     { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: (a) => openOrFail().do(String(a.intent)) },
-    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence quoted; a claim the page does not prove is an error.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"') }, ["claim"]), run: (a) => openOrFail().assert(String(a.claim)) },
+    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence quoted; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing): the page is looked at again until the claim holds or the time is up, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result that is still on its way; leave it out otherwise") }, ["claim"]), run: (a) => openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert")) },
     { name: "snapshot", description: "The open session's page as the executor sees it: url, title, numbered elements, visible text.", schema: object({}), run: () => openOrFail().snapshot() },
     ...(product.mailbox === undefined
       ? []

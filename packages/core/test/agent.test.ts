@@ -486,6 +486,62 @@ test("assert replay waits for late evidence before judging it stale", async () =
   assert.equal(snapshots, 3);
 });
 
+/** A page whose result takes `ms` to come, and a verifier that says what the page shows; `asked` are its looks. */
+function slowResult(ms: number, opts: { data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean } = {}) {
+  const started = Date.now();
+  const engine: Engine = { async snapshot() { return page([], Date.now() - started < ms ? "Generating image... 25%" : "Your image is ready"); }, screenshot: async () => ({ png: SHOT, scale: 1 }), perform: () => Promise.reject(new Error("unused")), replay: () => Promise.reject(new Error("unused")) };
+  const asked: string[] = [];
+  const models: Models = {
+    async complete<T>(_role: Role, request: ModelRequest): Promise<T> {
+      asked.push(request.prompt);
+      const shown = request.prompt.includes("Your image is ready");
+      return { holds: shown, evidence: shown ? "Your image is ready" : "", reasoning: shown ? "shown" : "the image is still being generated" } as T;
+    },
+  };
+  const { store, data } = memoryStore(opts.data);
+  const reports: string[] = [];
+  const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: opts.explore ?? true, ...(opts.replay === undefined ? {} : { replay: opts.replay }), missTimeout: 0, settleTimeout: 0, report: (m) => reports.push(m) });
+  return { agent, asked, data, reports };
+}
+
+test("an assert with a timeout looks at the page again until the claim holds or its time is up; without one it looks once", async () => {
+  const IMAGE = "the generated image is displayed";
+  const once = slowResult(60);
+  await assert.rejects(once.agent.assert(IMAGE), /^Error: assertion failed at step 1 \("the generated image is displayed"\): the image is still being generated$/);
+  assert.equal(once.asked.length, 1);
+  const waited = slowResult(60);
+  await waited.agent.assert(IMAGE, { timeout: 3_000 });
+  assert.ok(waited.asked.length >= 2 && waited.asked.length <= 6, `looked again, close together at first: ${waited.asked.length} looks`);
+  assert.deepEqual(waited.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Your image is ready" });
+  assert.match(waited.reports[0]!, /^omniqa: verified step 1 \("the generated image is displayed"\): "Your image is ready" \(\d model calls\)$/);
+  // A result that never comes fails when the time is up, after about ten looks whatever the time.
+  const never = slowResult(60_000);
+  const started = Date.now();
+  await assert.rejects(never.agent.assert(IMAGE, { timeout: 180 }), /^Error: assertion failed at step 1 .*: the image is still being generated$/);
+  assert.ok(Date.now() - started >= 180, "not before its time");
+  assert.ok(never.asked.length >= 3 && never.asked.length <= 11, `${never.asked.length} looks`);
+  for (const [timeout, said] of [[-1, "-1"], [Number.NaN, "NaN"], ["3 minutes" as unknown as number, '"3 minutes"']] as const) await assert.rejects(slowResult(0).agent.assert(IMAGE, { timeout }), { message: `omniqa: agent.assert takes its timeout in milliseconds, not ${said}` });
+});
+
+test("an assert with a timeout and a recording waits that long for its recorded evidence, and asks no model", async () => {
+  const IMAGE = "the generated image is displayed";
+  const data = () => ({ t: { [stepKey(0, IMAGE)]: { claim: IMAGE, evidence: "Your image is ready" } } });
+  const replay = slowResult(120, { data: data(), explore: false });
+  await replay.agent.assert(IMAGE, { timeout: 3_000 });
+  assert.equal(replay.asked.length, 0);
+  const short = slowResult(120, { data: data(), explore: false });
+  await assert.rejects(short.agent.assert(IMAGE), /recording stale at step 1/, "without a timeout the evidence has the miss timeout, as before");
+  const gone = slowResult(60_000, { data: data() });
+  await assert.rejects(gone.agent.assert(IMAGE, { timeout: 100 }), /^Error: behavior changed at step 1 .*: evidence "Your image is ready" is gone and the claim no longer holds: the image is still being generated$/);
+  assert.equal(gone.asked.length, 1, "the time went to the wait for the evidence: one look when it is up");
+  // With replay off the verifier judges every run, so evidence that comes no more (a result worded anew every time) does not take the whole time.
+  const anew = slowResult(60, { data: { t: { [stepKey(0, IMAGE)]: { claim: IMAGE, evidence: "Image 14:15 is ready" } } }, replay: false });
+  const started = Date.now();
+  await anew.agent.assert(IMAGE, { timeout: 3_000 });
+  assert.ok(Date.now() - started < 1_500, `passed when the result came, not when the time was up: ${Date.now() - started} ms`);
+  assert.deepEqual(anew.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Your image is ready" });
+});
+
 test("assert re-verifies on a miss when exploration is allowed and fails as stale when it is not", async () => {
   const data = { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } };
   const healed = agentWith({ pages: [page([], "Basket: 1 item")], data: structuredClone(data), script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }] } });

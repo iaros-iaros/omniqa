@@ -123,3 +123,13 @@ test("a secret written into a step's own words is in no step and no caption of t
   assert.deepEqual(steps.map((s) => s.sentence), ['fill "Password" with [redacted]', "the page does not show [redacted]"]);
   assert.deepEqual(frames.map((f) => f.caption), ["✓ The page does not show [redacted]"]);
 });
+
+test("an assert's timeout goes through the film to the agent", async () => {
+  const film = createFilm({ redact, calls: () => 0, snap: async () => picture("end") });
+  const got: unknown[] = [];
+  const agent = film.agent({ do: async () => undefined, assert: async (claim, options) => void got.push(claim, options), ask: async () => "" });
+  await agent.assert("the generated image is displayed", { timeout: 180_000 });
+  await agent.assert("its caption is shown");
+  assert.deepEqual(got, ["the generated image is displayed", { timeout: 180_000 }, "its caption is shown", undefined]);
+  assert.deepEqual(film.film().steps.map((s) => [s.kind, s.sentence]), [["assert", "the generated image is displayed"], ["assert", "its caption is shown"]]);
+});

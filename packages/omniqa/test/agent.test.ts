@@ -108,6 +108,24 @@ test("buyer can check out", async ({ page, agent }) => {
 });
 `;
 
+/** A page whose result takes eight seconds to come. */
+const SLOW = `<!doctype html><title>Studio</title>
+<main>
+  <h1>Studio</h1>
+  <p id="state">Working on it: 25%</p>
+  <script>setTimeout(() => { document.getElementById("state").textContent = "Your result is ready"; }, 8000);</script>
+</main>`;
+const SLOW_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("the studio shows its result", async ({ page, agent }) => {
+  await page.goto("/slow");
+  await agent.assert("the result is ready", { timeout: 20_000 });
+});
+`;
+
 let server: Server;
 let html = SHOP;
 /** Pages served once each to the next requests of "/", before html: a page that differs on one load. */
@@ -118,7 +136,7 @@ let dir: string;
 before(async () => {
   server = createServer(withMarkers((req, res) => {
     res.setHeader("content-type", "text/html");
-    res.end(req.url === "/nav" ? navHtml : (req.url === "/" ? once.shift() : undefined) ?? html);
+    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? SLOW : (req.url === "/" ? once.shift() : undefined) ?? html);
   }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -499,5 +517,25 @@ test("the sample shop on the mobile project (the emulation tier): desktop record
     await rm(join(dir, "tests", "sample.e2e.ts"), { force: true });
     await rm(join(dir, "tests", "__recordings__", "sample.json"), { force: true });
     shop.close();
+  }
+});
+
+test("an assert with a timeout waits for a result the product is still making, and the wait is not the test's time: a first run looks again until the result is there, a replay waits for its recorded evidence without a model call", async () => {
+  await writeFile(join(dir, "tests", "slow.e2e.ts"), SLOW_SPEC);
+  try {
+    const n = (await calls()).length;
+    // The test has six seconds, which a slow machine's browser start fits in, and the result takes eight.
+    const first = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/slow.e2e.ts");
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const looks = (await calls()).length - n;
+    assert.ok(looks >= 2 && looks <= 10, `${looks} looks`);
+    const rec = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "slow.json"), "utf8")) as Record<string, Record<string, { evidence?: string }>>;
+    assert.deepEqual(Object.values(rec["the studio shows its result"]!).map((step) => step.evidence), ["Your result is ready"]);
+    const replay = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/slow.e2e.ts");
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.equal((await calls()).length - n, looks, "the replay made no model call");
+  } finally {
+    await rm(join(dir, "tests", "slow.e2e.ts"), { force: true });
+    await rm(join(dir, "tests", "__recordings__", "slow.json"), { force: true });
   }
 });
