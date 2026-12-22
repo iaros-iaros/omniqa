@@ -205,7 +205,7 @@ test("the planner writes the plan through write_plan, a mutating production case
     assert.deepEqual([models.calls.filter((r) => r === "planner").length, models.calls.filter((r) => r === "review-plan").length], [12, 2]);
     const lines = (await readFile(transcript.file, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
     const errors = lines.filter((l) => l.tool === "write_plan" && l.error !== undefined).map((l) => String(l.error));
-    assert.equal(errors[0], 'write_plan failed: case "A guest buys" of suite shop has no tag: give it one to three', "a case of the planner's carries its tags: the groups a user runs by");
+    assert.equal(errors[0], 'write_plan failed: case "A guest buys" of suite shop has no tag: give it one, the area of the product it belongs to most', "a case of the planner's carries its tag: the groups a user runs by");
     assert.match(errors[1]!, /^write_plan failed: case shop-1 mutates on the production tier, whose environments are read-only/);
     assert.match(errors[2]!, /^write_plan failed: case shop-1: knowledge file crawl\/nope\.md does not exist under \.omniqa\/knowledge/);
     assert.match(errors[3]!, /^write_plan failed: case shop-1: crawl\/index\.md is the crawl's bookkeeping, not a section; cite the page file \(crawl\/<route>\.md\) instead/);
@@ -1042,6 +1042,42 @@ test("a plan too long for one answer is written in parts: add_suites adds to wha
     const steps = (await readFile(transcript.file, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { tool?: string; result?: string; error?: string }).filter((l) => l.tool === "add_suites");
     assert.equal(steps[0]!.error, "add_suites failed: no plan written in this round yet: write_plan takes the first suites, add_suites the rest");
     assert.match(String(steps[1]!.result), /^plan written: 2 suites, 3 cases /);
+  } finally {
+    planner.close();
+  }
+});
+
+/** A draft of the shop's suite: a case for each title, all with these tags. */
+const shopCases = (tags: string[], ...titles: string[]) => ({ suites: [{ slug: "shop", title: "Shop", cases: titles.map((title) => ({ ...goodCase, title, tags })) }] });
+const hasTwoTags = (title: string): string => `case "${title}" of suite shop has 2 tags: give it one, the area of the product it belongs to most`;
+
+test("a case of the planner's carries one tag: over an older plan whose cases carry several, write_plan and add_suites refuse a case with two until it has one, and a case that has its test keeps the tags of its row, which its file carries", async () => {
+  const own = await fakeProject(site.url, models);
+  await writeFile(join(own, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true }\n`);
+  await mkdir(join(own, ".omniqa", "knowledge", "crawl"), { recursive: true });
+  await writeFile(join(own, ".omniqa", "knowledge", "crawl", "home.md"), "# / — Shop\n\n### Page\n\n- route: /\n");
+  const [sees, empties, reads] = ["A guest sees the shop", "A guest empties the cart", "A guest reads the about page"] as const;
+  const older = buildPlan(shopCases(["@shop", "@cart"], sees, empties) as Parameters<typeof buildPlan>[0], { product: "Shop", date: "2026-10-22" });
+  Object.assign(older.suites[0]!.cases[0]!, { status: "written", file: "tests/dev/e2e/shop.e2e.ts" });
+  await writePlan(join(own, "tests", "plan.md"), older);
+  models.script("planner", [
+    decide("write_plan", shopCases(["@shop", "@cart"], sees, empties)),
+    decide("write_plan", shopCases(["@shop"], sees, empties)),
+    decide("add_suites", shopCases(["@shop", "@cart"], reads)),
+    decide("add_suites", shopCases(["@shop"], reads)),
+    done("w"),
+  ]);
+  const config = await loadConfig(own);
+  const transcript = await openTranscript(join(own, ".omniqa", "runs"), "plan-one-tag.jsonl");
+  const planner = await createPlanner({ cwd: own, env, config, product: await loadProduct(own, env), models: createModels(config.models, { env }), transcript });
+  try {
+    const plan = await planner.draft("add the about page", older);
+    assert.match(models.lastPrompt("planner"), /\n\| shop-2 \| A guest empties the cart \|[^\n]*\| @shop @cart \|/, "the plan it revises is shown to it as it is");
+    const errors = (await readFile(transcript.file, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { error?: string }).flatMap((l) => l.error ?? []);
+    assert.deepEqual(errors, [`write_plan failed: ${hasTwoTags(sees)}; ${hasTwoTags(empties)}`, `add_suites failed: ${hasTwoTags(reads)}`]);
+    const want = [["shop-1", "written", ["@shop", "@cart"]], ["shop-2", "planned", ["@shop"]], ["shop-3", "planned", ["@shop"]]];
+    assert.deepEqual(plan.suites[0]!.cases.map((c) => [c.id, c.status, c.tags]), want);
+    assert.deepEqual(parsePlan(await readFile(join(own, "tests", "plan.md"), "utf8")).suites[0]!.cases.map((c) => [c.id, c.status, c.tags]), want);
   } finally {
     planner.close();
   }

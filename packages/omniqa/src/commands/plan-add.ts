@@ -14,7 +14,8 @@ const USAGE = `omniqa plan add "<suite-slug>: <title>" [...] [--type e2e|api] [-
 
   --type       e2e (default) or api
   --tier       dev (default) or prod: the one tier the case runs on. A prod case is read-only
-  --tag        A group the case joins, e.g. @auth (repeat for more); default: the tags every case of its suite carries
+  --tag        The case's tag, which is its group, e.g. @auth (where several are given, the first is the group); default:
+               the tag every case of its suite carries
   --device     A device the test of an e2e case runs on, by the name of its project in omniqa.config.ts, e.g. mobile (repeat
                for more); default: the devices the plan's e2e cases run on
   --priority   P0, P1 (default) or P2

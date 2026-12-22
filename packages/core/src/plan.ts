@@ -27,7 +27,7 @@ export interface PlanCase {
    * plan of that time may still name two (checkPlan says so, omniqa write refuses the case); a `tier` field once no such plan is read.
    */
   tiers: Tier[];
-  /** The groups the case belongs to (`@auth`): what its test is written with. Absent: none. */
+  /** The case's tag, which is its group (`@auth`): what its test is written with. A list, since a row of an older plan, or one a hand wrote, may carry several: the first is its group. Absent: none. */
   tags?: string[];
   /** The devices the test of an e2e case runs on, by the names of omniqa.config.ts's projects (`desktop`, `mobile`): what its test is marked with (`*desktop`). Absent: no mark, and its test runs on every device; an api case has none. */
   devices?: string[];
@@ -60,7 +60,7 @@ export interface Plan {
   suites: PlanSuite[];
 }
 
-/** What a case of the planner's is before it has an id: one tier, and its tags. */
+/** What a case of the planner's is before it has an id: one tier, and one tag (`draftProblems`) as the list a row holds. */
 export type DraftCase = Omit<PlanCase, "id" | "status" | "tiers" | "file" | "tags" | "devices"> & { tier: Tier; tags: string[] };
 
 /** What the planner's `write_plan` tool takes: ids and statuses are assigned by `buildPlan`, and a suite's tiers are its cases'. */
@@ -136,12 +136,15 @@ function fail(message: string): never {
 export const TAG = /^@[a-z0-9][a-z0-9-]*$/;
 const tagProblem = (tag: string): string => `the tag ${JSON.stringify(tag)} must be @ and lowercase letters, digits and dashes (@auth, @check-out)`;
 
-/** What a draft's cases break before they are a plan: a case of the planner's carries one to three tags of the form. */
+/**
+ * What a draft's cases break before they are a plan: a case of the planner's carries one tag, of the form. With more, the
+ * tests that carry a tag and the tests of its group were not the same ones (half of a real plan's cases had two or three).
+ */
 export function draftProblems(draft: Pick<PlanDraft, "suites">): string[] {
   return draft.suites.flatMap((s) => s.cases.flatMap((c) => {
     const at = `case ${JSON.stringify(c.title)} of suite ${s.slug}`;
     const tags = c.tags ?? [];
-    return [...(tags.length === 0 ? [`${at} has no tag: give it one to three`] : tags.length > 3 ? [`${at} has ${tags.length} tags: give it one to three`] : []), ...tags.filter((t) => !TAG.test(t)).map((t) => `${at}: ${tagProblem(t)}`)];
+    return [...(tags.length === 1 ? [] : [`${at} has ${tags.length === 0 ? "no tag" : `${tags.length} tags`}: give it one, the area of the product it belongs to most`]), ...tags.filter((t) => !TAG.test(t)).map((t) => `${at}: ${tagProblem(t)}`)];
   }));
 }
 
@@ -163,7 +166,7 @@ export const PLAN_SCHEMA: JsonSchema = {
             type: { type: "string", enum: CASE_TYPES, description: "e2e: an agentic browser or device test; api: a deterministic request test (only when scope.api is on)" },
             priority: { type: "string", enum: PRIORITIES, description: "P0: a critical journey; P1: important; P2: nice to have" },
             tier: { type: "string", enum: TIERS, description: "The tier the case runs on, dev or prod. One: a journey wanted on both tiers is two cases, each planned from what that tier shows" },
-            tags: list({ type: "string" }, "One to three tags, each @ and a lowercase word (@auth, @checkout, @cart): the area of the product the case exercises, the same tag for the same area in every suite, kind and tier"),
+            tags: list({ type: "string" }, "One tag, @ and a lowercase word (@auth, @checkout, @cart): the area of the product the case belongs to most, the same tag for the same area in every suite, kind and tier"),
             mutating: { type: "boolean", description: "true when the case changes product data (signs up, posts, buys); a mutating case cannot run on a read-only production tier" },
             preconditions: str("Account role and data the case needs, e.g. account free (member); empty when none"),
             knowledge: list({ type: "string" }, "Knowledge sections the case depends on, as search_knowledge names them: crawl/cart.md › Forms, repos/web/map.md › Routes"),
@@ -701,7 +704,7 @@ export interface CaseAddition {
   type?: CaseType;
   /** The one tier the case runs on, as a list of one. Default dev. */
   tiers?: Tier[];
-  /** Default: the tags every case of the suite carries. */
+  /** The user's own, several too where they typed several. Default: the tag every case of the suite carries. */
   tags?: string[];
   /** An e2e case's devices. Default: the ones the plan's e2e cases run on (`planDevices`). */
   devices?: string[];
@@ -749,10 +752,10 @@ export function addCases(plan: Plan, additions: CaseAddition[], taken: string[] 
       suites.push(suite);
     }
     if (suite.cases.some((c) => titleKey(c.title) === titleKey(title) && c.tiers.includes(caseTiers[0] as Tier))) throw new PlanError(`plan.md: suite ${slug} already has a case titled ${JSON.stringify(title)} on the ${caseTiers[0]} tier`);
-    // Without tags of its own a case joins the groups its whole suite is in.
+    // Without a tag of its own a case takes the one its whole suite carries: the first, where an older plan's cases share several.
     const others = suite.cases.filter((c) => c.status !== "skipped");
-    const shared = others.length === 0 ? [] : (others[0]?.tags ?? []).filter((t) => others.every((c) => (c.tags ?? []).includes(t)));
-    const tags = a.tags ?? shared;
+    const shared = others[0]?.tags?.find((t) => others.every((c) => (c.tags ?? []).includes(t)));
+    const tags = a.tags ?? (shared === undefined ? [] : [shared]);
     const widened = suite.tiers;
     suite.tiers = TIERS.filter((t) => widened.includes(t) || caseTiers.includes(t));
     // ponytail: mutating follows the tiers (production read-only, dev may click); a --mutating flag is the upgrade if a read-only dev case matters.

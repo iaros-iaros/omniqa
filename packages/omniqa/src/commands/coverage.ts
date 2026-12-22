@@ -58,7 +58,7 @@ export async function startCoverageServer(cwd: string, env: NodeJS.ProcessEnv, o
       "/add": async (body) => {
         const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
         if (typeof b.suite !== "string" || typeof b.title !== "string" || b.title.trim() === "") return { status: 400, body: { message: "expected { suite, title, type?, tier?, tags?, priority?, note? }" } };
-        // The form stands in a group: its tier (dev where it sends none), its kind and its tag are the case's; without a tag the case takes the ones its suite shares.
+        // The form stands in a group: its tier (dev where it sends none), its kind and its tag are the case's; without a tag the case takes the one its suite shares.
         const tier = tierOf(b.tier);
         if (b.tags !== undefined && (!Array.isArray(b.tags) || b.tags.some((t) => typeof t !== "string" || !TAG.test(t)))) return { status: 400, body: { message: "tags must be tags: @ and lowercase letters, digits and dashes (@auth, @check-out)" } };
         const addition: CaseAddition = { suite: b.suite, title: b.title, ...(CASE_TYPES.includes(b.type as CaseType) ? { type: b.type as CaseType } : {}), ...(tier === undefined ? {} : { tiers: [tier] }), ...(b.tags === undefined ? {} : { tags: b.tags as string[] }), ...(PRIORITIES.includes(b.priority as Priority) ? { priority: b.priority as Priority } : {}), ...(typeof b.note === "string" ? { note: b.note } : {}) };

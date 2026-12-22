@@ -331,7 +331,7 @@ test("a case that names two tiers is a problem of the plan", () => {
   assert.deepEqual(checkPlan(plan, ctx), ["case auth-1 names two tiers: a case runs on one, and a journey wanted on both is two cases"]);
 });
 
-test("the tags column goes to the file and back, and a plan without it has no tags", () => {
+test("the tags column goes to the file and back, the several tags of a row of an older plan with it, and a plan without it has no tags", () => {
   const plan = buildPlan(tagged([{ title: "A member signs in", tier: "dev", tags: ["@auth", "@paywall", "@auth"] }]), header);
   assert.deepEqual(plan.suites[0]?.cases[0]?.tags, ["@auth", "@paywall"]);
   const text = renderPlan(plan);
@@ -343,14 +343,17 @@ test("the tags column goes to the file and back, and a plan without it has no ta
   assert.equal(parsePlan(before).suites[0]?.cases[0]?.title, "A member signs in");
 });
 
-test("a tag is @ and lowercase letters, digits and dashes", () => {
-  assert.deepEqual(draftProblems(tagged([{ title: "A", tier: "dev", tags: [] }, { title: "B", tier: "dev", tags: ["@a", "@b", "@c", "@d"] }, { title: "C", tier: "dev", tags: ["auth"] }, { title: "D", tier: "dev", tags: ["@Check Out"] }])), [
-    'case "A" of suite auth has no tag: give it one to three',
-    'case "B" of suite auth has 4 tags: give it one to three',
+test("a case of the planner's carries one tag, @ and lowercase letters, digits and dashes: none and several are problems of its draft, and its tags are a list still, as the plan's file has them", () => {
+  assert.deepEqual(draftProblems(tagged([{ title: "A", tier: "dev", tags: [] }, { title: "B", tier: "dev", tags: ["@auth", "@paywall"] }, { title: "C", tier: "dev", tags: ["auth"] }, { title: "D", tier: "dev", tags: ["@Check Out"] }])), [
+    'case "A" of suite auth has no tag: give it one, the area of the product it belongs to most',
+    'case "B" of suite auth has 2 tags: give it one, the area of the product it belongs to most',
     'case "C" of suite auth: the tag "auth" must be @ and lowercase letters, digits and dashes (@auth, @check-out)',
     'case "D" of suite auth: the tag "@Check Out" must be @ and lowercase letters, digits and dashes (@auth, @check-out)',
   ]);
   assert.deepEqual(draftProblems(tagged([{ title: "A", tier: "dev" }])), []);
+  const said = PLAN_SCHEMA.properties!.suites!.items!.properties!.cases!.items!.properties!.tags!;
+  assert.deepEqual([said.type, said.items], ["array", { type: "string" }]);
+  assert.match(said.description!, /^One tag, /);
   assert.throws(() => parsePlan(renderPlan(buildPlan(tagged([{ title: "A", tier: "dev" }]), header)).replace("| @auth |", "| auth |")), /suite "auth", row 1: the tag "auth" must be @ and lowercase/);
 });
 
@@ -370,15 +373,21 @@ test("a re-plan tells two cases of one title by their tier, and a written case k
   Object.assign(previous.suites[0]!.cases[1]!, { status: "written", file: "tests/prod/e2e/auth.e2e.ts", tags: ["@login"] });
   const next = carryStatuses(buildPlan(tagged([{ title: "A member signs in", tier: "prod", tags: ["@auth"] }, { title: "A member signs in", tier: "dev", tags: ["@auth"] }]), header), previous);
   assert.deepEqual(next.suites[0]?.cases.map((c) => [c.id, c.tiers[0], c.status, c.tags]), [["auth-2", "prod", "written", ["@login"]], ["auth-1", "dev", "planned", ["@auth"]]]);
+  // An older plan's rows with several tags: the written case keeps them all, as its test carries them; the planned one has no test yet and takes the planner's one.
+  for (const c of previous.suites[0]!.cases) c.tags = ["@login", "@paywall"];
+  const revised = carryStatuses(buildPlan(tagged([{ title: "A member signs in", tier: "prod", tags: ["@login"] }, { title: "A member signs in", tier: "dev", tags: ["@login"] }]), header), previous);
+  assert.deepEqual(revised.suites[0]?.cases.map((c) => [c.id, c.status, c.tags]), [["auth-2", "written", ["@login", "@paywall"]], ["auth-1", "planned", ["@login"]]]);
 });
 
-test("an added case runs on one tier, may share its title with the other tier's, and takes the tags its suite shares", () => {
+test("an added case runs on one tier, may share its title with the other tier's, and takes the tag its suite shares, one also where an older plan's cases share several; the tags its user names are the user's, however many", () => {
   const plan = buildPlan(tagged([{ title: "A member signs in", tier: "dev" }, { title: "A member signs out", tier: "dev", tags: ["@auth", "@account"] }]), header);
   const { added } = addCases(plan, [{ suite: "auth", title: "A member signs in", tiers: ["prod"] }, { suite: "auth", title: "A member resets a password", tags: ["@recovery"] }, { suite: "cart", title: "A guest empties the cart" }]);
   assert.deepEqual(added.map((c) => [c.id, c.tiers, c.tags]), [["auth-3", ["prod"], ["@auth"]], ["auth-4", ["dev"], ["@recovery"]], ["cart-1", ["dev"], undefined]]);
   assert.throws(() => addCases(plan, [{ suite: "auth", title: "A member signs in" }]), /suite auth already has a case titled "A member signs in" on the dev tier/);
   assert.throws(() => addCases(plan, [{ suite: "auth", title: "Both", tiers: ["dev", "prod"] }]), /a case runs on one tier/);
   assert.throws(() => addCases(plan, [{ suite: "auth", title: "Bad", tags: ["auth"] }]), /the tag "auth" must be @ and lowercase/);
+  const older = buildPlan(tagged([{ title: "A member signs in", tier: "dev", tags: ["@auth", "@account"] }, { title: "A member signs out", tier: "dev", tags: ["@auth", "@menu", "@account"] }]), header);
+  assert.deepEqual(addCases(older, [{ suite: "auth", title: "A member resets a password" }, { suite: "auth", title: "A member closes the account", tags: ["@account", "@mail"] }]).added.map((c) => c.tags), [["@auth"], ["@account", "@mail"]]);
 });
 
 test("a skipped case a re-plan dropped comes back on its own tier, though its suite's other cases are now of the other", () => {

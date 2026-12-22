@@ -150,11 +150,12 @@ test("a reviewer that never approves ends the fix as needs-human after three rou
 test("proposeCases plans the cases a change added from its hunks: each case stands on its own, ten at most are kept, and where the change is live decides their tier", async () => {
   models.script("planner", [
     { cases: [
-      answered("A guest saves a widget to the wishlist and finds it there", { knowledge: ["repos/shop/map.md \\u203a Routes"], routes: ["/wishlist"] }),
+      answered("A guest saves a widget to the wishlist and finds it there", { tags: ["@wishlist", "@shop"], knowledge: ["repos/shop/map.md \\u203a Routes"], routes: ["/wishlist"] }),
       answered("A guest GET /api/wishlist gets the saved widgets", { suite: "api-wishlist", suiteTitle: "Wishlist API", type: "api", knowledge: ["repos/shop/map.md > Routes"], routes: [] }),
       answered("A guest opens the cart", { routes: ["/cart"] }),
       answered("A guest sorts the widgets by price", { knowledge: ["crawl/nope.md › Page"] }),
       answered("A guest checks out a widget"),
+      answered("A guest shares the wishlist", { tags: [], routes: ["/wishlist"] }),
     ] },
     { cases: [] },
     { cases: Array.from({ length: 12 }, (_, i) => answered(`A guest adds widget ${i + 1} to the cart and sees it counted`)) },
@@ -170,7 +171,9 @@ test("proposeCases plans the cases a change added from its hunks: each case stan
     "A guest opens the cart: it cites none of the routes the change touches or added (/, /wishlist, GET /api/wishlist)",
     "A guest sorts the widgets by price: knowledge file crawl/nope.md does not exist under .omniqa/knowledge",
     "A guest checks out a widget: suite shop already has a case with this title on the dev tier",
+    "A guest shares the wishlist: it has no tag: give it one, the area of the product it belongs to most",
   ], "a refused case is dropped with its reason and the others stay");
+  assert.deepEqual(r.added.map((x) => x.tags), [["@wishlist"], ["@shop"]], "one tag a case: a sync asks once, so an answer of several is not lost over them, and its first is the case's group");
   assert.deepEqual(r.leftOut, []);
   let plan = await planOnDisk();
   assert.deepEqual(plan.suites.map((s) => [s.slug, s.title, s.cases.length]), [["shop", "Shop", 6], ["api-wishlist", "Wishlist API", 1]]);
