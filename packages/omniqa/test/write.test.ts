@@ -735,12 +735,15 @@ test("a prod case on a read-only production is walked there, where the executor 
     const refused = await runCli(["write", "--case", "shop-3"], project);
     assert.equal(refused.code, 0, `a case its writer gave up on needs a human, and that fails no run: ${refused.stdout}${refused.stderr}`);
     assert.match(refused.stdout, /^write: 1 case on prod \(desktop\); budget 400 model calls\n/, "a prod case is walked on prod, never on dev");
-    assert.match(refused.stdout, /\nshop-3: needs a human: the writer finished without writing a test \(done\): gave up \(no test, \d+ model calls, [\d.]+ s\)\nwritten 0, needs a human 1, failed 0; /);
+    // The reason is the writer's own word and, beside it, the step the product did not take.
+    const blocked = 'blocked at step 1 ("click \\"Add to cart\\"") on desktop: click "Add to cart" would change environment "prod", which is read-only (mutations: false in product.yaml)';
+    assert.ok(refused.stdout.includes(`\nshop-3: needs a human: the writer finished without writing a test (done): gave up; its last failed step: ${blocked} (no test, `), refused.stdout);
+    assert.match(refused.stdout, /\nwritten 0, needs a human 1, failed 0; /);
     // The writer's own answer about the case: the row leaves the planned ones, so a later omniqa write spends nothing on it until --case names it.
     const gaveUp = (await planOnDisk()).suites[0]!.cases[2]!;
     assert.deepEqual([gaveUp.status, gaveUp.file], ["needs-human", undefined]);
     const kept = (await readState(project)).tests?.cases?.["shop-3"];
-    assert.deepEqual(kept, { status: "needs-human", reason: "the writer finished without writing a test (done): gave up", at: kept?.at });
+    assert.deepEqual(kept, { status: "needs-human", reason: `the writer finished without writing a test (done): gave up; its last failed step: ${blocked}`, at: kept?.at });
     assert.doesNotMatch((await runCli(["write", "--dry-run"], project)).stdout, /\n {2}shop-3 /, "no run takes it up on its own");
     assert.match(String((await transcriptLines()).find((l) => l.tool === "do")!.error), /read-only/, "the executor presses no button where the environment takes no change");
     assert.match(String((await transcriptLines()).find((l) => l.tool === "write_test")!.error), /^write_test failed: refused: step 2 \("click \\"Add to cart\\""\) [^\n]*a case on the read-only production tier may only follow links and read|^write_test failed: refused: step 2 \("click \\"Add to cart\\""\) has no recorded actions: walk the flow in a session first so the actions are known to be read-only/);
@@ -1323,9 +1326,9 @@ test("a path that names another host is refused by write_auth, write_signup and 
 test("write_api_test refuses a status that contradicts the observation, a mutating request on a read-only case, and a mutating request on a read-only environment; a mutating dev case is written", async () => {
   models.script("write-tests", [decide("write_api_test", { method: "GET", path: "/api/me", actor: "guest", status: 200 }), decide("write_api_test", { method: "POST", path: "/api/cart", actor: "guest", body: '{"item": 1}' }), done("gave up")]);
   const r = await runCli(["write", "--case", "shop-api-4"], project);
-  // Two failed steps in a row are no answer about the case (a product that is not running ends a writer the same way): it failed, and stays planned for the next run.
+  // Two calls in a row the writer got wrong are no answer about the case: it failed, and stays planned for the next run.
   assert.equal(r.code, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /\nshop-api-4: failed: the writer stopped after two failed steps in a row and wrote no test; the last: write_api_test failed: refused: POST \/api\/cart mutates but the case is read-only in the plan\nwritten 0, needs a human 0, failed 1; /, "the reason says that two steps failed, and that the one it quotes is the last of them");
+  assert.match(r.stdout, /\nshop-api-4: failed: the writer stopped after two failed calls in a row and wrote no test; the last: write_api_test failed: refused: POST \/api\/cart mutates but the case is read-only in the plan\nwritten 0, needs a human 0, failed 1; /, "the reason says that two steps failed, and that the one it quotes is the last of them");
   assert.equal((await planOnDisk()).suites.flatMap((s) => s.cases).find((row) => row.id === "shop-api-4")?.status, "planned");
   const errors = (await transcriptLines()).filter((l) => l.tool === "write_api_test").map((l) => l.error);
   assert.deepEqual(errors, ['write_api_test failed: refused: GET /api/me as guest answered 401 application/json (keys: error), not 200; the answer: {"error":"login required"}; use the observed status or change the request', "write_api_test failed: refused: POST /api/cart mutates but the case is read-only in the plan"]);
@@ -1422,10 +1425,50 @@ test("the writer's session bounds a looping executor at 8 actions per step, so o
   models.script("executor", Array.from({ length: 12 }, () => click));
   models.script("write-tests", [decide("open_session", {}), decide("do", { intent: "add a widget twelve times" }), done("gave up")]);
   const from = models.calls.length;
-  await writeGivingUp(["--case", "shop-3"]);
-  assert.equal((await transcriptLines()).find((l) => l.tool === "do")!.error, 'do failed: step budget of 8 exhausted at step 1 ("add a widget twelve times") on desktop');
+  const r = await writeGivingUp(["--case", "shop-3"]);
+  // The second of the same click is held back once, so seven of the eight answers were clicks the page took.
+  assert.match(String((await transcriptLines()).find((l) => l.tool === "do")!.error), /^do failed: step budget of 8 exhausted at step 1 \("add a widget twelve times"\) on desktop\nThe step failed after these actions, which stay done on the page and are not recorded:\n(\d\. click role button "Add to cart"\n){7}Page: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
   assert.equal(count("executor", from), 8);
+  // A writer that ends without a test says why in its own words; the step that failed last is named beside them.
+  assert.match(r.stdout, /\nshop-3: needs a human: the writer finished without writing a test \(done\): gave up; its last failed step: step budget of 8 exhausted at step 1 \("add a widget twelve times"\) on desktop \(no test, /);
   models.script("executor", []);
+});
+
+test("a step the product did not take is the writer's to read and no end of its round: after two failed steps in a row it walks the flow again and the test is written; a failed step says what it did to the page", async () => {
+  const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A guest adds a widget on the second walk", tiers: ["dev"], priority: "P2" }]);
+  await writePlan(join(project, "tests", "plan.md"), next);
+  const id = added[0]!.id;
+  // The first step clicks, then finds nothing more to do it with; the second tries what the browser refuses (text into a button); the third finds nothing at all.
+  models.script("executor", [{ verb: "click", ref: "e2", value: "", reason: "the button" }, { verb: "blocked", ref: "", value: "", reason: "there is no Checkout on the page" }, { verb: "fill", ref: "e2", value: "x", reason: "the button" }, { verb: "blocked", ref: "", value: "", reason: "the button takes no text" }]);
+  const unproven = decide("assert", { claim: "a price filter is offered" });
+  models.script("write-tests", [decide("open_session", {}), decide("do", { intent: "check out" }), decide("do", { intent: "fill x into the button" }), decide("do", { intent: 'click "Nonexistent"' }), unproven, unproven, decide("login_again", {}), decide("login_again", {}), decide("close", {}), ...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("written")]);
+  models.script("review-tests", [approve]);
+  const r = await runCli(["write", "--case", id], project);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`\\n  ${id} round 1: writer 15 calls, session 10 calls → tests/dev/e2e/shop\\.e2e\\.ts \\(4 steps, 2 recorded\\); first run passed \\(0 model calls\\); reviewer approve — fine\\n${id}: written `));
+  const errors = (await transcriptLines()).filter((l) => l.error !== undefined);
+  assert.deepEqual(errors.filter((l) => l.tool !== "do").map((l) => l.error), [...Array.from({ length: 2 }, () => 'assert failed: assertion failed at step 4 ("a price filter is offered") on desktop: nothing on the page mentions it'), ...Array.from({ length: 2 }, () => "login_again failed: the session signed no account up: open_session with signUp first")].map((e, i) => e.replace("step 4", `step ${i + 4}`)));
+  const failed = errors.filter((l) => l.tool === "do").map((l) => String(l.error));
+  assert.equal(failed.length, 3);
+  assert.match(failed[0]!, /^do failed: blocked at step 1 \("check out"\) on desktop: there is no Checkout on the page\nThe step failed after these actions, which stay done on the page and are not recorded:\n1\. click role button "Add to cart"\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  // An action that failed in the browser may have come to nothing after it acted (a click whose page did not settle): the page is not said to be as it was.
+  assert.match(failed[1]!, /^do failed: blocked at step 2 \("fill x into the button"\) on desktop: the button takes no text\nThe step completed no action; one it tried failed and may still have acted: read the page before the next step\.\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  assert.match(failed[2]!, /^do failed: blocked at step 3 \("click \\"Nonexistent\\""\) on desktop: nothing on the page matches Nonexistent\nThe step failed before any action: the page is as it was\.\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  // Each failed step is one line of the run's progress.
+  assert.match(r.stderr, new RegExp(`\\nomniqa write: ${id}: do failed: blocked at step 1 \\("check out"\\) on desktop: there is no Checkout on the page\\n(omniqa write: ${id}: [^\\n]+\\n)*omniqa write: ${id}: do failed: blocked at step 2 `));
+});
+
+test("a round in which no session opened is no answer about its case: the case failed and stays planned, as a product that is not running leaves it", async () => {
+  const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A guest reads a page that does not open", tiers: ["dev"], priority: "P2" }]);
+  await writePlan(join(project, "tests", "plan.md"), next);
+  const id = added[0]!.id;
+  const open = decide("open_session", { path: "https://elsewhere.test/" });
+  models.script("write-tests", [open, open, open, done("the product does not open")]);
+  const from = models.calls.length;
+  const r = await runCli(["write", "--case", id], project);
+  assert.equal(count("write-tests", from), 4, "a session that did not open is a result too: the writer tried three times and ended on its own");
+  assert.match(r.stdout, new RegExp(`\\n${id}: failed: the writer opened no session and wrote no test; the last: open_session failed: path must be a path on the environment starting with /, not "https://elsewhere\\.test/"\\nwritten 0, needs a human 0, failed 1; `));
+  assert.equal((await planOnDisk()).suites[0]!.cases.find((one) => one.id === id)!.status, "planned");
 });
 
 test("the logIn fixture takes a wrong password, expects the failure and returns the error the page shows", async () => {
@@ -1517,15 +1560,18 @@ test("the writer walks a mail flow: its session signs up at an address of the ma
   await writePlan(join(project, "tests", "plan.md"), next);
   const id = added[0]!.id;
   const steps = [{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }, { kind: "mailExpect", subject: "Confirm your email", value: "welcome aboard" }, { kind: "mailOpen", subject: "Confirm your email", value: "Confirm email" }, { kind: "expectTitle", value: "Login" }];
-  models.script("write-tests", [decide("open_session", { signUp: true }), decide("mail", { kind: "mailExpect", subject: "Confirm your email", value: "" }), decide("mail", { kind: "mailOpen", subject: "Confirm your email", value: "Confirm email" }), decide("close", {}), decide("write_test", { steps }), done("written")]);
+  // Two mail steps in a row that fail (a letter named by no subject) are the writer's to read, as a failed do is.
+  const unnamed = decide("mail", { kind: "mailExpect" });
+  models.script("write-tests", [decide("open_session", { signUp: true }), unnamed, unnamed, decide("mail", { kind: "mailExpect", subject: "Confirm your email", value: "" }), decide("mail", { kind: "mailOpen", subject: "Confirm your email", value: "Confirm email" }), decide("close", {}), decide("write_test", { steps }), done("written")]);
   models.script("review-tests", [approve]);
   const earlier = [...site.accounts.values()];
   const r = await runCli(["write", "--case", id], project, { MAILPIT_BASE_URL: box.url, MAILPIT_PASS: "m4il-pass" });
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, new RegExp(`\\n  ${id} round 1: writer 6 calls, session 0 calls → tests/dev/e2e/shop\\.e2e\\.ts \\(5 steps, 0 recorded\\); first run passed`));
+  assert.match(r.stdout, new RegExp(`\\n  ${id} round 1: writer 8 calls, session 0 calls → tests/dev/e2e/shop\\.e2e\\.ts \\(5 steps, 0 recorded\\); first run passed`));
   const lines = await transcriptLines();
   assert.match(String(lines.find((l) => l.tool === "open_session")!.result), /; mail to shop_[a-z0-9]+@mail\.test/, "the banner names the session's address");
-  const [read, opened] = lines.filter((l) => l.tool === "mail").map((l) => String(l.result));
+  const [noSubject, again, read, opened] = lines.filter((l) => l.tool === "mail").map((l) => String(l.result ?? l.error));
+  assert.deepEqual([noSubject, again], Array.from({ length: 2 }, () => "mail failed: mailExpect names its letter by a part of its subject"));
   assert.match(read!, /^the letter "Confirm your email" to shop_[a-z0-9]+@mail\.test came: Confirm your email\. Welcome aboard!/, "an empty value reads the letter out, for the writer to quote it");
   assert.equal(opened, `opened the link captioned /Confirm email/i of the letter "Confirm your email"\nPage: ${site.url}/login — Login`);
   const file = await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8");
@@ -1571,15 +1617,18 @@ test("the writer walks an admin flow: its session signs an account up, runs acti
   await writePlan(join(project, "tests", "plan.md"), next);
   const id = added[0]!.id;
   const steps = [{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }, { kind: "admin", value: "give plan", args: '{"plan": "team"}' }, { kind: "assert", value: "the page says Plan: team" }, { kind: "admin", value: "delete member", args: "" }, { kind: "loginRefused", value: "" }, { kind: "loginError", value: "Wrong email or password" }];
-  models.script("write-tests", [decide("open_session", { signUp: true }), decide("admin", { action: "give plan", args: '{"plan": "team"}' }), decide("assert", { claim: "the page says Plan: team" }), decide("admin", { action: "give plan", args: '{"plan": "gold"}' }), decide("admin", { action: "delete member" }), decide("login_again", {}), decide("login_again", { refused: true }), decide("close", {}), decide("write_test", { steps }), done("written")]);
+  // Two admin steps in a row that fail (an action the file has not) are the writer's to read, as a failed do is.
+  const unknown = decide("admin", { action: "refund" });
+  models.script("write-tests", [decide("open_session", { signUp: true }), unknown, unknown, decide("admin", { action: "give plan", args: '{"plan": "team"}' }), decide("assert", { claim: "the page says Plan: team" }), decide("admin", { action: "give plan", args: '{"plan": "gold"}' }), decide("admin", { action: "delete member" }), decide("login_again", {}), decide("login_again", { refused: true }), decide("close", {}), decide("write_test", { steps }), done("written")]);
   models.script("review-tests", [approve]);
   const asked = site.requests.length;
   const earlier = new Set(site.accounts.keys());
   const r = await runCli(["write", "--case", id], project, boss);
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, new RegExp(`\\n  ${id} round 1: writer 10 calls, session 1 call → tests/dev/e2e/shop\\.e2e\\.ts \\(7 steps, 1 recorded\\); first run passed \\(0 model calls\\); reviewer approve — fine\\n`));
+  assert.match(r.stdout, new RegExp(`\\n  ${id} round 1: writer 12 calls, session 1 call → tests/dev/e2e/shop\\.e2e\\.ts \\(7 steps, 1 recorded\\); first run passed \\(0 model calls\\); reviewer approve — fine\\n`));
   const lines = await transcriptLines();
-  const [gave, refused, deleted] = lines.filter((l) => l.tool === "admin");
+  const [noAction, noActionAgain, gave, refused, deleted] = lines.filter((l) => l.tool === "admin");
+  assert.deepEqual([noAction?.error, noActionAgain?.error], Array.from({ length: 2 }, () => 'admin failed: omniqa: admin: no action "refund" in .omniqa/admin.ts; its actions: give plan, delete member'));
   assert.match(String(gave!.result), new RegExp(`^admin "give plan": POST /api/admin/users/\\d+/plan answered HTTP 200\\nPage: ${site.url}/ — Shop$`), "what the admin API answered, and the page read again");
   assert.match(String(refused!.error), /^admin failed: omniqa: admin "give plan": POST \/api\/admin\/users\/\d+\/plan answered HTTP 422: \{"error":"no plan \\"gold\\""\}$/, "an answer that is not ok is the step's failure, with what the admin API said");
   assert.match(String(deleted!.result), /^admin "delete member": DELETE \/api\/admin\/users\/\d+ answered HTTP 200\nPage: /);

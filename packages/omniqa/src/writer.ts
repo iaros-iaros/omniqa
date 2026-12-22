@@ -4,7 +4,7 @@ import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { ADMIN_FILE, adminLine, loadAdmin } from "./admin.ts";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -1084,6 +1084,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     explored.push(line);
     out(`  ${line}`);
   };
+  /** The last step of the current round's sessions that the product did not take, for the reason of a round that ends without a test. */
+  let failedStep: string | undefined;
   /** The login or sign-up helpers written during the current case, shown to the reviewer. */
   let helpersWritten: { label: string; check: string; source: string }[] = [];
   const endpoints = parseEndpoints(await readFile(join(knowledgeDir, "api", "endpoints.md"), "utf8").catch(() => ""));
@@ -1112,6 +1114,18 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     if (session === undefined) throw new Error("no session is open; call open_session first");
     return session;
   };
+  /**
+   * A session that does not open and a step the product does not take are the writer's to read, whole, and to go on from:
+   * two of them in a row are no end of its round, as two calls it got wrong are. What stops the case passes as it is.
+   * ponytail: only the round's decisions and the case's cap bound a writer that words a dead step again and again; count a
+   * page's failed steps here if a run shows one that does.
+   */
+  const walked = <T>(step: Promise<T>): Promise<T> =>
+    step.catch((err: unknown) => {
+      if (err instanceof GaveUp || err instanceof BudgetExceeded || providerStops(err)) throw err;
+      failedStep = firstLine((err as Error).message);
+      throw new ToolFailure((err as Error).message);
+    });
   const closeSession = async (): Promise<void> => {
     const s = session;
     session = undefined;
@@ -1439,12 +1453,12 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       schema: object({ path: str("The starting page the test's goto will open, e.g. /categories/widgets (default /)"), account: str("A product.yaml account to log in as first, when the preconditions name one (default: a guest)"), wrongPassword: str("With account: log in with this wrong password instead and expect the failure; the banner carries the error the page showed (a case about a wrong password)"), signUp: { type: "boolean", description: "Sign a throwaway account up first through the sign-up spec of tests/api/_auth.ts (write_signup) and continue as it: a case that needs a new account; not where mutations are off" } }),
       run: async (a) => {
         if (session !== undefined) throw new Error("a session is already open; call close first");
-        session = await openSession({ cwd, env: o.envName, project, ...(a.path === undefined ? {} : { path: String(a.path) }), account: a.account === undefined ? undefined : String(a.account), wrongPassword: a.wrongPassword === undefined ? undefined : String(a.wrongPassword), signUp: a.signUp === true, title: testTitle(current.case), allowExplore: o.envName, models: sessionModels, stepBudget: SESSION_STEP_BUDGET, log: sessionLog });
+        session = await walked(openSession({ cwd, env: o.envName, project, ...(a.path === undefined ? {} : { path: String(a.path) }), account: a.account === undefined ? undefined : String(a.account), wrongPassword: a.wrongPassword === undefined ? undefined : String(a.wrongPassword), signUp: a.signUp === true, title: testTitle(current.case), allowExplore: o.envName, models: sessionModels, stepBudget: SESSION_STEP_BUDGET, log: sessionLog }));
         return session.banner;
       },
     },
-    { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: (a) => openOrFail().do(String(a.intent)) },
-    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence quoted; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing): the page is looked at again until the claim holds or the time is up, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result that is still on its way; leave it out otherwise") }, ["claim"]), run: (a) => openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert")) },
+    { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page; a step that fails says why, what it did before it failed (it stays done, and none of it is recorded) and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: (a) => walked(openOrFail().do(String(a.intent))) },
+    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence quoted; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing): the page is looked at again until the claim holds or the time is up, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result that is still on its way; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
     { name: "snapshot", description: "The open session's page as the executor sees it: url, title, numbered elements, visible text.", schema: object({}), run: () => openOrFail().snapshot() },
     ...(product.mailbox === undefined
       ? []
@@ -1453,7 +1467,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
             name: "mail",
             description: "A mail step on the open session, as write_test will have it, on the session's own address (the banner names it; open_session's signUp signs up at it): mailFill types the address into the page's email field; mailOpen opens the link captioned value of the letter whose subject has subject; mailExpect checks that the letter whose subject has subject came and says value (value empty: answers with what it says); mailCode types the letter's 6-digit code into the page's field for it and presses Enter. Each waits up to two minutes for its letter.",
             schema: object({ kind: { type: "string", enum: MAIL_KINDS }, subject: str("Words of the letter's subject as it shows them (mailOpen, mailCode: leave it out for the newest letter with such a link or a code)"), value: str("mailOpen: words of the link's caption; mailExpect: words the letter says") }, ["kind"]),
-            run: (a: Record<string, unknown>) => openOrFail().mail({ kind: String(a.kind), ...(a.subject === undefined ? {} : { subject: String(a.subject) }), value: a.value === undefined ? "" : String(a.value) }),
+            run: (a: Record<string, unknown>) => walked(openOrFail().mail({ kind: String(a.kind), ...(a.subject === undefined ? {} : { subject: String(a.subject) }), value: a.value === undefined ? "" : String(a.value) })),
           },
         ]),
     ...(adminFile === undefined
@@ -1463,14 +1477,14 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
             name: "admin",
             description: `An admin step on the open session, as write_test will have it: an action of ${ADMIN_FILE}, run through the product's admin API, then the page read again. "The member" of an action is the account the session signed up (open_session with signUp). Returns what the admin API answered and the page; an answer that is not ok is an error.`,
             schema: object({ action: str("The action's name, as the case prompt lists it"), args: str('The action\'s arguments as a JSON object, e.g. {"plan": "pro"}; leave it out for an action that takes none') }, ["action"]),
-            run: (a: Record<string, unknown>) => openOrFail().admin(String(a.action), argsOf(a.args, "admin")),
+            run: (a: Record<string, unknown>) => walked(openOrFail().admin(String(a.action), argsOf(a.args, "admin"))),
           },
         ]),
     {
       name: "login_again",
       description: "Sign the account the session signed up (open_session with signUp) in again through the login page, as a loginAgain step will. With refused: expecting the product to refuse it (an account its admin deleted or blocked), as a loginRefused step will; the answer carries the error the page showed, for a loginError step.",
       schema: object({ refused: { type: "boolean", description: "Expect the product to refuse the sign-in" } }),
-      run: (a) => openOrFail().logInAgain(a.refused === true),
+      run: (a) => walked(openOrFail().logInAgain(a.refused === true)),
     },
     {
       name: "close",
@@ -1660,6 +1674,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
             round++;
             draft = undefined;
             explored = [];
+            failedStep = undefined;
             const used0 = budget.used;
             const s0 = sessionCalls;
             let run: AgentRun | undefined;
@@ -1674,11 +1689,17 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
             const spent = `writer ${plural(budget.used - used0 - (sessionCalls - s0), "call")}, session ${plural(sessionCalls - s0, "call")}`;
             const written = draft as Draft | undefined;
             if (written === undefined) {
-              // Two failed steps in a row end an agent's run, and its output is the second one's error alone: said so, or the reason reads as one click that broke a test.
-              const why = run.status === "error" ? `the writer stopped after two failed steps in a row and wrote no test; the last: ${run.output}` : `the writer finished without writing a test (${run.status}): ${run.output || "no output"}`;
+              const sessions = run.steps.filter((step) => step.tool === "open_session");
+              const unopened = sessions.length > 0 && sessions.every((step) => step.error !== undefined);
+              // Two calls in a row the writer got wrong end its run, and its output is the second one's error alone: said so, or the reason reads as one refusal that broke a test.
+              const why = run.status === "error"
+                ? `the writer stopped after two failed calls in a row and wrote no test; the last: ${run.output}`
+                : unopened
+                  ? `the writer opened no session and wrote no test; the last: ${firstLine(sessions.at(-1)?.error ?? "")}`
+                  : `the writer finished without writing a test (${run.status}): ${run.output || "no output"}${failedStep === undefined ? "" : `; its last failed step: ${failedStep}`}`;
               out(`  ${c.id} round ${round}: ${spent}, no test written: ${why}`);
-              // ponytail: that stop is also what a product that is not running looks like (open_session fails twice), so it is no answer about the case and the case stays planned; a writer that ends on its own after one such failure still marks it, and telling a product out of reach apart in the session is the upgrade.
-              throw run.status === "error" ? new Error(why) : new GaveUp(why);
+              // Neither that stop nor a round in which no session opened (a product that is not running) is an answer about the case: the case stays planned.
+              throw run.status === "error" || unopened ? new Error(why) : new GaveUp(why);
             }
             roundLine = `${spent} → ${written.rel} (${written.note})`;
             previous = written;
@@ -1729,7 +1750,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           log(`${c.id}: the draft of ${relative(cwd, own)} and its recording were restored (the writer gave up before an approval)`);
         }
         // The writer's own end without a test (it says so, its decisions ran out, the case's cap) is its answer about the case, and the next run would spend the same calls
-        // for the same answer: the row says needs-human, with no file, until `--case` names it. Any other failure (two failed steps in a row among them) is no answer, and the case stays planned.
+        // for the same answer: the row says needs-human, with no file, until `--case` names it. Any other failure (two failed calls in a row and a round in which no session opened among them) is no answer, and the case stays planned.
         // A case that has its test (written before, named again by `--case`) keeps that test and its row.
         if (err instanceof GaveUp && existing === undefined) {
           await setStatus(c.id, "needs-human");

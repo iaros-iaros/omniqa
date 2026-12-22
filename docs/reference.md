@@ -552,8 +552,16 @@ its comment saying why the rounds ended and what the reviewer asked (the file an
 them; `omniqa write --case <id>` writes the case again). A case whose writer ends before any review (it wrote no test, or the
 case's cap was reached) leaves no draft and is `needs-human` too, its row without a file: the writer has answered that the case
 cannot be written as it stands, so `omniqa write` takes it up again only when `--case` names it, after the case or the product
-changed (a written case named again by `--case` keeps its test and its row when its writer ends without one: it failed). Where two of the writer's steps fail in a row its run ends, and the reason says so and quotes the last of them
-(`the writer stopped after two failed steps in a row and wrote no test; the last: …`). Each written case updates
+changed (a written case named again by `--case` keeps its test and its row when its writer ends without one: it failed). A step of the
+session that the product does not take (a `do`, an `assert`, a mail or an admin step, a sign-in, a session that does not open)
+does not end the writer's run: the writer reads why it failed, and after a `do` what the step did on the page before it failed
+and where that left the page, and goes on; nothing of a failed step is recorded. A writer that then ends without a test has the
+last such step beside its own words in the reason (`…; its last failed step: …`). A round in which no session opened is no
+answer about the case, as a product that is not running leaves it: the case failed and stays planned
+(`the writer opened no session and wrote no test; the last: …`). So it does where two calls in a row that the writer got wrong
+(a `write_test` that was refused, arguments a tool does not take) end its run, and the reason quotes the last of them
+(`the writer stopped after two failed calls in a row and wrote no test; the last: …`). After a round the reviewer judged, either
+end keeps that draft, as above. Each written case updates
 `tests/plan.md` (`status`, `file`) and `tests` in `state.json` (written, needs-human,
 model calls, time; every draft's first run is counted per case, so `omniqa status` shows the first-run success rate under
 `Writer:` and `--json` carries `tests.firstRunRate`). One model call budget covers the writer's decisions, the session's executor
