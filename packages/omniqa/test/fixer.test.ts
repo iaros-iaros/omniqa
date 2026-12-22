@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { budgeted, buildPlan, createModels, loadConfig, loadProduct, openTranscript, parsePlan, readState, writePlan, type ChangeSet, type Plan, type PlanCase } from "@omniqa/core";
-import { createFixer, parseSteps } from "../src/fixer.ts";
+import { createFixer, listed, parseSteps } from "../src/fixer.ts";
 import { MAX_PROPOSALS, proposeCases } from "../src/planner.ts";
 import { renderApiTest, renderE2eTest, upsertTest, type TestStep } from "../src/writer.ts";
 import { cleanEnv, fakeModelServer, fakeProject, shopSite, type FakeModelServer } from "./helpers.ts";
@@ -77,6 +77,11 @@ test("parseSteps reads back the writer's own lines, a fixme block included, and 
   const flow: TestStep[] = [{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }, { kind: "admin", value: "give plan", args: { plan: "team", "valid until": "2030-01-01", months: 3, trial: true, note: 'a "gift", for: you' } }, { kind: "admin", value: 'close "it"' }, { kind: "loginAgain", value: "" }, { kind: "loginRefused", value: "" }, { kind: "loginError", value: "Wrong email or password" }];
   assert.deepEqual(parseSteps(renderE2eTest(c, flow)), flow);
   assert.deepEqual(parseSteps(renderE2eTest(c, flow.slice(0, -1))), flow.slice(0, -1), "a refused sign-in whose error no step checks");
+  // An assert's timeout, as the writer wrote it and as a person types it; a claim that quotes one stays a claim.
+  const slow: TestStep[] = [{ kind: "goto", value: "/" }, { kind: "assert", value: "the image is shown", timeout: 180_000 }, { kind: "assert", value: 'the hint says "x", { timeout: 5 }' }];
+  assert.deepEqual(parseSteps(renderE2eTest(c, slow)), slow);
+  assert.deepEqual(parseSteps(renderE2eTest(c, slow).replace("180_000", "180000")), slow);
+  assert.deepEqual(listed(slow), ['- goto "/"', '- assert "the image is shown" timeout 180000', '- assert "the hint says \\"x\\", { timeout: 5 }"'], "and the fixer's model reads it with the step, to keep it in a rewrite");
   assert.equal(parseSteps('test("s-1: x", async ({ page }) => {\n  await page.goto("/");\n  await page.click("button");\n});'), undefined);
   assert.equal(parseSteps(""), undefined);
   assert.deepEqual(parseSteps('test("s-1: x", async ({ page }) => {\n  await page.goto("/");\n  await expect(page).toHaveURL(/^https?:\\/\\/[^/]+\\/?([?#]|$)/);\n});'), [{ kind: "goto", value: "/" }, { kind: "expectUrl", value: "/" }], "the root regex of earlier tests reads back as the root, so a rewrite renders it as a path check");

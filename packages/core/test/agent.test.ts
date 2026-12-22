@@ -486,6 +486,62 @@ test("assert replay waits for late evidence before judging it stale", async () =
   assert.equal(snapshots, 3);
 });
 
+/** A page whose result takes `ms` to come, and a verifier that says what the page shows; `asked` are its looks. */
+function slowResult(ms: number, opts: { data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean } = {}) {
+  const started = Date.now();
+  const engine: Engine = { async snapshot() { return page([], Date.now() - started < ms ? "Generating image... 25%" : "Your image is ready"); }, screenshot: async () => ({ png: SHOT, scale: 1 }), perform: () => Promise.reject(new Error("unused")), replay: () => Promise.reject(new Error("unused")) };
+  const asked: string[] = [];
+  const models: Models = {
+    async complete<T>(_role: Role, request: ModelRequest): Promise<T> {
+      asked.push(request.prompt);
+      const shown = request.prompt.includes("Your image is ready");
+      return { holds: shown, evidence: shown ? "Your image is ready" : "", reasoning: shown ? "shown" : "the image is still being generated" } as T;
+    },
+  };
+  const { store, data } = memoryStore(opts.data);
+  const reports: string[] = [];
+  const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: opts.explore ?? true, ...(opts.replay === undefined ? {} : { replay: opts.replay }), missTimeout: 0, settleTimeout: 0, report: (m) => reports.push(m) });
+  return { agent, asked, data, reports };
+}
+
+test("an assert with a timeout looks at the page again until the claim holds or its time is up; without one it looks once", async () => {
+  const IMAGE = "the generated image is displayed";
+  const once = slowResult(60);
+  await assert.rejects(once.agent.assert(IMAGE), /^Error: assertion failed at step 1 \("the generated image is displayed"\): the image is still being generated$/);
+  assert.equal(once.asked.length, 1);
+  const waited = slowResult(60);
+  await waited.agent.assert(IMAGE, { timeout: 3_000 });
+  assert.ok(waited.asked.length >= 2 && waited.asked.length <= 6, `looked again, close together at first: ${waited.asked.length} looks`);
+  assert.deepEqual(waited.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Your image is ready" });
+  assert.match(waited.reports[0]!, /^omniqa: verified step 1 \("the generated image is displayed"\): "Your image is ready" \(\d model calls\)$/);
+  // A result that never comes fails when the time is up, after about ten looks whatever the time.
+  const never = slowResult(60_000);
+  const started = Date.now();
+  await assert.rejects(never.agent.assert(IMAGE, { timeout: 180 }), /^Error: assertion failed at step 1 .*: the image is still being generated$/);
+  assert.ok(Date.now() - started >= 180, "not before its time");
+  assert.ok(never.asked.length >= 3 && never.asked.length <= 11, `${never.asked.length} looks`);
+  for (const [timeout, said] of [[-1, "-1"], [Number.NaN, "NaN"], ["3 minutes" as unknown as number, '"3 minutes"']] as const) await assert.rejects(slowResult(0).agent.assert(IMAGE, { timeout }), { message: `omniqa: agent.assert takes its timeout in milliseconds, not ${said}` });
+});
+
+test("an assert with a timeout and a recording waits that long for its recorded evidence, and asks no model", async () => {
+  const IMAGE = "the generated image is displayed";
+  const data = () => ({ t: { [stepKey(0, IMAGE)]: { claim: IMAGE, evidence: "Your image is ready" } } });
+  const replay = slowResult(120, { data: data(), explore: false });
+  await replay.agent.assert(IMAGE, { timeout: 3_000 });
+  assert.equal(replay.asked.length, 0);
+  const short = slowResult(120, { data: data(), explore: false });
+  await assert.rejects(short.agent.assert(IMAGE), /recording stale at step 1/, "without a timeout the evidence has the miss timeout, as before");
+  const gone = slowResult(60_000, { data: data() });
+  await assert.rejects(gone.agent.assert(IMAGE, { timeout: 100 }), /^Error: behavior changed at step 1 .*: evidence "Your image is ready" is gone and the claim no longer holds: the image is still being generated$/);
+  assert.equal(gone.asked.length, 1, "the time went to the wait for the evidence: one look when it is up");
+  // With replay off the verifier judges every run, so evidence that comes no more (a result worded anew every time) does not take the whole time.
+  const anew = slowResult(60, { data: { t: { [stepKey(0, IMAGE)]: { claim: IMAGE, evidence: "Image 14:15 is ready" } } }, replay: false });
+  const started = Date.now();
+  await anew.agent.assert(IMAGE, { timeout: 3_000 });
+  assert.ok(Date.now() - started < 1_500, `passed when the result came, not when the time was up: ${Date.now() - started} ms`);
+  assert.deepEqual(anew.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Your image is ready" });
+});
+
 test("assert re-verifies on a miss when exploration is allowed and fails as stale when it is not", async () => {
   const data = { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } };
   const healed = agentWith({ pages: [page([], "Basket: 1 item")], data: structuredClone(data), script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }] } });
@@ -512,6 +568,39 @@ test("plan shows the executor the page before and after its last action", async 
   await a.agent.do(INTENT);
   assert.doesNotMatch(a.calls[0]!.request.prompt, /Last action/);
   assert.match(a.calls[1]!.request.prompt, /Last action: the page went from http:\/\/app\/ to http:\/\/app\/cart\n/);
+});
+
+test("an action the page already answered, answered again, is held back once: one click is what \"click the Next button\" asks for on a wizard whose every page has a Next", async () => {
+  const wizard = (text: string) => page([el("e1", "button", "Next")], text);
+  const pages = () => [wizard("Choose a style"), wizard("Choose an age"), wizard("Choose a voice"), wizard("Choose a name")];
+  // Asked after its click, a real executor took the Next of each new page for the step's own until the step's budget ran out.
+  const once = agentWith({ pages: pages(), script: { executor: [d("click", "e1"), d("click", "e1"), d("done")] } });
+  await once.agent.do("click the Next button");
+  assert.equal(once.performed.length, 1, "the Next of the second page was not clicked");
+  assert.match(once.calls[2]!.request.prompt, /^Last attempt failed: click "Next" was held back: this step has done it already, and it changed what is on screen\. A control of the same name on the page now belongs to the page that action led to\. Answer done if the step is complete; answer the action again only if the step's words ask for it more than once\.$/m);
+  assert.equal((once.data.t![stepKey(0, "click the Next button")] as DoEntry).actions.length, 1, "and the test repeats one click");
+  // An executor that answers it again means it, and is not asked a second time.
+  const thrice = agentWith({ pages: pages(), script: { executor: [d("click", "e1"), d("click", "e1"), d("click", "e1"), d("click", "e1"), d("done")] } });
+  await thrice.agent.do("click the Next button three times");
+  assert.deepEqual([thrice.performed.length, thrice.calls.length], [3, 5], "one more call for a step that asks for the action more than once");
+  // An address the action changed is an answer too; another control, or the same one with another value, is another action.
+  const routed = agentWith({ pages: [wizard("Choose a style"), { ...wizard("Choose an age"), url: "http://app/2" }], script: { executor: [d("click", "e1"), d("click", "e1"), d("done")] } });
+  await routed.agent.do("click the Next button");
+  assert.match(routed.calls[2]!.request.prompt, /^Last attempt failed: click "Next" was held back: this step has done it already, and it changed the page's address\. /m);
+  const fields = page([el("e1", "textbox", "Guest"), el("e2", "button", "Add")]);
+  const other = agentWith({ pages: [fields, { ...fields, text: "Ada" }, { ...fields, text: "Ada, Grace" }, { ...fields, text: "Ada, Grace, +1" }], script: { executor: [d("fill", "e1", "Ada"), d("fill", "e1", "Grace"), d("click", "e2"), d("done")] } });
+  await other.agent.do("add Ada and Grace to the guests");
+  assert.deepEqual([other.performed.length, other.calls.length], [3, 4]);
+  // A control that changed nothing was not answered: the executor's own rules speak of it, and nothing is held back.
+  const dead = agentWith({ pages: [cartPage], script: { executor: [d("click", "e1"), d("click", "e1"), d("done")] } });
+  await dead.agent.do(INTENT);
+  assert.equal(dead.performed.length, 2);
+  // A recording that holds the repeat is the reference: a fresh plan of it is asked nothing more.
+  const next: Action = { verb: "click", targets: [{ kind: "text", value: "Next" }], fingerprint: { tag: "button", text: "Next" }, reaction: "screen" };
+  const TWICE = "click the Next button twice";
+  const kept = agentWith({ pages: pages(), replay: false, data: { t: { [stepKey(0, TWICE)]: { intent: TWICE, actions: [next, next] } } }, script: { executor: [d("click", "e1"), d("click", "e1")] } });
+  await kept.agent.do(TWICE);
+  assert.deepEqual([kept.performed.length, kept.calls.length], [2, 2]);
 });
 
 const CHIPS_HIT: Hit = { file: "crawl/chips.md", heading: "Elements", snippet: "[Buy] for $9.99", body: "e4 | button | Buy for $9.99" };
@@ -899,6 +988,7 @@ test("mutates and actionMutates: reading verbs and link clicks pass, everything 
   assert.equal(mutates(d("scroll", "", "down"), undefined), false);
   assert.equal(mutates(d("click", "e1"), el("e1", "link", "Home")), false);
   assert.equal(mutates(d("click", "e1"), el("e1", "button", "Buy")), true);
+  assert.equal(mutates(d("click", "e1"), el("e1", "clickable", "Blue widget")), true, "what a plain element with the hand cursor does is not known: no click for a read-only environment");
   assert.equal(mutates(d("check", "e1"), el("e1", "checkbox", "Terms")), true);
   assert.equal(actionMutates({ verb: "click", fingerprint: { tag: "a", text: "Home" } }), false);
   assert.equal(actionMutates({ verb: "click", targets: [{ kind: "text", value: "Buy" }], fingerprint: { tag: "button", text: "Buy" } }), true);

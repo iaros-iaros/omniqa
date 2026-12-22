@@ -12,7 +12,12 @@ import type { Search } from "./search.ts";
 export interface GeneratedStep {
   kind: "goto" | "login" | "do" | "assert" | "loads" | "opens";
   value: string;
+  /** assert: how long the claim may take to come true, in ms (the timeout agent.assert takes). */
+  timeout?: number;
 }
+
+/** An assert as a test file has it, with its timeout where it has one: in ms, the thousands apart (`{ timeout: 180_000 }`). */
+export const assertLine = (claim: string, timeout?: number): string => `await agent.assert(${JSON.stringify(claim)}${timeout === undefined ? "" : `, { timeout: ${String(timeout).replace(/\B(?=(\d{3})+$)/g, "_")} }`});`;
 
 export interface GeneratedTest {
   /** Kebab-case path under the test directory without the extension, e.g. `smoke/flows`. */
@@ -297,7 +302,7 @@ function stepLine(s: GeneratedStep): string {
     case "do":
       return `await agent.do(${JSON.stringify(s.value)});`;
     case "assert":
-      return `await agent.assert(${JSON.stringify(s.value)});`;
+      return assertLine(s.value, s.timeout);
     default:
       return `await ${s.kind}(page, ${JSON.stringify(s.value)});`;
   }

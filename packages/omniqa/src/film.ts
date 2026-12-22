@@ -151,7 +151,7 @@ export function createFilm(o: FilmOptions): {
     frame(act) {
       keep(frames, { ...(running === undefined ? {} : { step: running.n }), caption: o.redact(caption(act)), ...(act.point === undefined ? {} : { point: act.point }), ...(act.picture === undefined ? {} : { picture: act.picture }), ...(act.refused === undefined ? {} : { failed: true as const }) }, FRAMES);
     },
-    agent: (agent) => ({ do: step("do", (words) => agent.do(words)), assert: step("assert", (words) => agent.assert(words)), ask: (question) => agent.ask(question) }),
+    agent: (agent) => ({ do: step("do", (words) => agent.do(words)), assert: (claim, options) => step("assert", (words) => agent.assert(words, options))(claim), ask: (question) => agent.ask(question) }),
     noted(message) {
       const verb = STEP.exec(message)?.[1];
       // A step whose recording only gained its reactions was still replayed.

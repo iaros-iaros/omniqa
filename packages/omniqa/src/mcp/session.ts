@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { accountOn, createAgent, createMemory, createModels, describeAction, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PRODUCT_FILE, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
+import { accountOn, createAgent, createMemory, createModels, describeAction, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PointRefused, PRODUCT_FILE, providerStops, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
 import { createBrowserSession, hostPatterns, linkedPatterns, type SessionPage } from "@omniqa/web";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient } from "@omniqa/device";
 import { createAdmin } from "../admin.ts";
@@ -39,7 +39,8 @@ export interface Session {
   /** What was opened: environment, url, project, account, title, the flags, then the page. */
   banner: string;
   do(intent: string): Promise<string>;
-  assert(claim: string): Promise<string>;
+  /** `timeout`: how long the claim may take to come true, in ms (agent.assert's option), which the spec's step then carries. */
+  assert(claim: string, timeout?: number): Promise<string>;
   snapshot(): Promise<string>;
   /** A mail step on the session's address, as write_test writes it: what it did, and the page after it. */
   mail(step: { kind: string; subject?: string; value: string }): Promise<string>;
@@ -184,8 +185,25 @@ export async function openSession(o: SessionOptions): Promise<Session> {
     }
     const store = await openRecording(recordingFile, { project, defaultProject: names[0] as string });
     const lines: string[] = [];
+    // What the session records is carried into tests/__recordings__, and what it says goes to a model: no account value or secret goes along.
+    const redact = redactor([...secretValues(config, env), ...productSecrets(product)]);
+    /** What the step in hand has done on the page. A step that fails records nothing, and its actions stay done: its failure says them. */
+    const performed: string[] = [];
+    /** An action of the step in hand failed where it may have acted before it did (a click whose page did not settle); a refused point touched nothing. */
+    let tried = false;
+    const engine: Engine = {
+      ...target.engine,
+      async perform(decision, snapshot) {
+        const action = await target.engine.perform(decision, snapshot).catch((err: unknown) => {
+          tried ||= !(err instanceof PointRefused);
+          throw err;
+        });
+        performed.push(redact(describeAction(action)));
+        return action;
+      },
+    };
     const agent = createAgent({
-      engine: target.engine,
+      engine,
       models: o.models ?? createModels(config.models, { env }),
       store,
       title,
@@ -207,13 +225,12 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       platform: target.platform,
       unsupported: target.unsupported,
       browser: target.browser,
-      // The evidence the session records is carried into tests/__recordings__: no account value or secret goes along.
-      redact: redactor([...secretValues(config, env), ...productSecrets(product)]),
+      redact,
       maxImageEdge: modelFor(config.models, "executor").maxImageEdge,
     });
     const page = target.page;
     const mailPage: MailPage | undefined = page;
-    const mail = mailbox === undefined || mailPage === undefined ? undefined : createMail({ mailbox: () => mailbox, cwd: o.cwd, url: () => baseUrl, page: async () => mailPage, ...(address === undefined ? {} : { address }) });
+    const mail = mailbox === undefined || mailPage === undefined ? undefined : createMail({ mailbox: () => mailbox, cwd: o.cwd, url: () => baseUrl, linkedHosts: switchedOn(await readHosts(o.cwd)), page: async () => mailPage, ...(address === undefined ? {} : { address }) });
     // ponytail: a browser's page only, as the admin fixture is: a device project's app would be read again its own way.
     const admin = page === undefined ? undefined : createAdmin({
       cwd: o.cwd,
@@ -227,7 +244,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       member: () => target.member,
       url: async () => (await target.engine.snapshot()).url,
       reload: () => page.reload(),
-      redact: redactor([...secretValues(config, env), ...productSecrets(product)]),
+      redact,
     });
     const steps: GeneratedStep[] = [{ kind: "goto", value: "/" }, ...(o.account === undefined ? [] : [{ kind: "login" as const, value: o.account }])];
     const keys: string[] = [];
@@ -243,18 +260,31 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       async do(intent) {
         const key = stepKey(calls++, intent);
         lines.length = 0;
-        await agent.do(intent);
+        performed.length = 0;
+        tried = false;
+        try {
+          await agent.do(intent);
+        } catch (err) {
+          // Whoever walks the flow reads what the failed step left on the page before the next step. A provider's stop is no step's failure.
+          if (err instanceof Error && !providerStops(err)) {
+            const did = performed.length === 0
+              ? [tried ? "The step completed no action; one it tried failed and may still have acted: read the page before the next step." : "The step failed before any action: the page is as it was."]
+              : ["The step failed after these actions, which stay done on the page and are not recorded:", ...performed.map((a, i) => `${i + 1}. ${a}`), ...(tried ? ["One more that it tried failed, and may have acted too."] : [])];
+            err.message = [err.message, ...did, await where().catch(() => "Page: not read")].join("\n");
+          }
+          throw err;
+        }
         steps.push({ kind: "do", value: intent });
         keys.push(key);
         const entry = store.get(title, key);
         const actions = entry !== undefined && "actions" in entry ? entry.actions.map((a, i) => `${i + 1}. ${describeAction(a)}`) : [];
         return [...lines, ...actions, await where()].join("\n");
       },
-      async assert(claim) {
+      async assert(claim, timeout) {
         const key = stepKey(calls++, claim);
         lines.length = 0;
-        await agent.assert(claim);
-        steps.push({ kind: "assert", value: claim });
+        await agent.assert(claim, timeout === undefined ? {} : { timeout });
+        steps.push({ kind: "assert", value: claim, ...(timeout === undefined ? {} : { timeout }) });
         keys.push(key);
         const entry = store.get(title, key);
         return [...lines, `holds: ${entry !== undefined && "evidence" in entry ? JSON.stringify(entry.evidence) : "yes"}`].join("\n");

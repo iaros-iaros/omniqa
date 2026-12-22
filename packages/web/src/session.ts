@@ -32,6 +32,8 @@ export interface SessionPage {
   /** The request API over the page's own fetch (its cookies, Origin and Referer): what a sign-up or an API call from the session goes through. */
   api: APIRequestContext;
   goto(path: string): Promise<void>;
+  /** Where the page is now. */
+  url(): string;
   /** Log in as a product.yaml account, or with the fields of an account the session signed up, through the crawl's login heuristic; with `expect: "failure"` (a wrong password, an account the product refuses) the error the page shows is returned. */
   logIn(account: string | Record<string, string>, o?: LoginOptions): Promise<string>;
   /** Reads the page again: what changed outside it (an admin's action) shows. */
@@ -76,6 +78,7 @@ export function createBrowserSession(browser: BrowserLike, o: SessionOptions): B
         async goto(path) {
           await page.goto(path);
         },
+        url: () => page.url(),
         async logIn(account, options = {}) {
           const fields = typeof account === "string" ? o.accounts[account] : account;
           if (fields === undefined) throw new Error(`account ${JSON.stringify(account)} is not in product.yaml`);

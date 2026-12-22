@@ -522,3 +522,21 @@ test("on a phone-sized page without a viewport meta, a point read off the zoomed
     await phone.close();
   }
 });
+
+/** A list of cards built from plain elements, under whatever the page puts before it. */
+const cards = (banner: string) => `<!doctype html><title>Shop</title><style>.card { cursor: pointer; padding: 12px }</style>
+<main>${banner}<div class="card" onclick="out.textContent = 'opened the blue widget'"><span>Blue widget</span></div><p id="out"></p></main>`;
+
+test("a plain element with the hand cursor is clicked through its row, and its recording replays by its words where the page has moved it", async () => {
+  await page.setContent(cards(""));
+  const snap = (await takeSnapshot(page)) as WebSnapshot;
+  const row = snap.elements.find((e) => e.name === "Blue widget");
+  assert.equal(row?.role, "clickable");
+  const action = await engine.perform(decide("click", row.ref, "", await centre(snap, row.ref)), snap);
+  assert.equal(await page.locator("#out").textContent(), "opened the blue widget");
+  assert.deepEqual(action.targets?.map((t) => t.kind), ["text", "css"]);
+  await page.setContent(cards("<div>Two new widgets this week</div>"));
+  await engine.replay(action);
+  assert.equal(await page.locator("#out").textContent(), "opened the blue widget");
+});
+

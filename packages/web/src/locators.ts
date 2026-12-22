@@ -175,7 +175,8 @@ export async function describeElement(frame: FrameLike, node: number, role: stri
   const aria = (await ariaOf(frame.locator(css))) ?? { role, name };
   const all: Target[] = [];
   if (hints.testid) all.push({ kind: "testid", value: hints.testid });
-  all.push({ kind: "role", ...aria });
+  // "clickable" is the snapshot's word for a control that has no role: nothing finds one by it.
+  if (aria.role !== "clickable") all.push({ kind: "role", ...aria });
   if (hints.isField && hints.label) all.push({ kind: "label", value: hints.label });
   if (hints.placeholder) all.push({ kind: "placeholder", value: hints.placeholder });
   if (!hints.isField && fingerprint.text) all.push({ kind: "text", value: fingerprint.text });
@@ -186,6 +187,16 @@ export async function describeElement(frame: FrameLike, node: number, role: stri
     if ((await locator.count()) !== 1) continue;
     if (!(await locator.evaluate((el, id) => el === window.__omniqa?.nodes.get(id), node))) continue;
     targets.push(target);
+  }
+  // A clickable that only its place in the page finds (its words are an element's inside it, and words find the innermost
+  // element that shows them): where one element alone shows them, the action is that element's. A click on it is a click
+  // on the control, and its words find it wherever the control moves.
+  // ponytail: a clickable whose words another element shows too keeps its place alone, and a replay misses once the page moves it; a test id on the control is what holds then.
+  if (role === "clickable" && fingerprint.text !== "" && targets.every((target) => target.kind === "css")) {
+    const words = frame.getByText(fingerprint.text, { exact: true });
+    if ((await words.count()) === 1 && (await words.evaluate((el, id) => window.__omniqa?.nodes.get(id)?.contains(el) === true, node))) {
+      return { targets: [{ kind: "text", value: fingerprint.text }, { kind: "css", value: await words.evaluate(cssPathOf) }], fingerprint: await words.evaluate(fingerprintOf) };
+    }
   }
   return { targets, fingerprint };
 }

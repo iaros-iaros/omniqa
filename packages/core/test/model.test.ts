@@ -387,6 +387,35 @@ const completion = (model: string, content = DONE) => ({ model, choices: [{ fini
 /** A decline that comes as an answer, as OpenRouter's documentation shows it: no error, the model's words apart from its content. */
 const declined = (model: string) => ({ model, choices: [{ finish_reason: "content_filter", native_finish_reason: "refusal", message: { role: "assistant", content: null, refusal: "I can't help with exploiting GET /api/orders." } }] });
 
+/** An answer that ended at the output limit with nothing written: a model's reasoning counts against the limit, and on a hard page it takes all of it. */
+const cut = (model: string) => ({ model, choices: [{ finish_reason: "length", message: { role: "assistant", content: null } }] });
+
+test("an answer cut off at the output limit is asked for once more with twice the room; a second cut-off is the call's failure, and a request that sent no limit has none to raise", async () => {
+  const once = scripted([{ body: cut("deepseek/deepseek-flash") }, { body: completion("deepseek/deepseek-flash") }]);
+  const usage: number[] = [];
+  assert.deepEqual(await openAiModels(openRouter("deepseek/deepseek-flash", { effort: "high" }), once.fetch).complete("executor", { ...request, onAnswer: () => usage.push(once.calls.length) }), { verb: "done" });
+  assert.deepEqual(once.calls.map((c) => c.body.max_completion_tokens), [4096, 8192]);
+  assert.deepEqual(usage, [2], "the caller hears one answer, the second");
+  const own = scripted([{ body: cut("m") }, { body: completion("m") }]);
+  await openAiModels(openRouter("m"), own.fetch).complete("writer", { ...request, maxTokens: 8000 });
+  assert.deepEqual(own.calls.map((c) => c.body.max_completion_tokens), [8000, 16000], "the request's own limit is the one that is doubled");
+  const still = scripted([{ body: cut("m") }]);
+  await assert.rejects(openAiModels(openRouter("m"), still.fetch).complete("executor", request), unusable(/^m was cut off at the output limit of 8192 tokens/));
+  assert.equal(still.calls.length, 2, "asked again once, not until it fits");
+  const lifted = scripted([{ body: cut("m") }]);
+  await assert.rejects(openAiModels(openRouter("m"), lifted.fetch).complete("visual", { ...request, maxTokens: null }), unusable(/^m was cut off at the output limit, its reasoning/));
+  assert.equal(lifted.calls.length, 1);
+  const small = scripted([{ body: cut("m") }, { body: { error: { message: "max_tokens is too large: 8192. This model supports at most 8000 completion tokens" } }, status: 400 }]);
+  await assert.rejects(openAiModels(openRouter("m"), small.fetch).complete("executor", request), unusable(/^m was cut off at the output limit of 4096 tokens/), "a model that has no such room refuses the second ask: the call's failure stays the cut-off");
+  const a = scripted([{ body: message("{", "max_tokens") }, { body: message(DONE) }]);
+  assert.deepEqual(await anthropicModels(ref("m"), a.fetch).complete("executor", request), { verb: "done" });
+  assert.deepEqual(a.calls.map((c) => c.body.max_tokens), [4096, 8192]);
+  // A client that refuses the room itself, before a request is sent (Anthropic's SDK takes no answer of over 21,333 tokens in one piece): the failure stays the cut-off, which a run goes on from.
+  const long = scripted([{ body: message("{", "max_tokens") }]);
+  await assert.rejects(anthropicModels(ref("m"), long.fetch).complete("writer", { ...request, maxTokens: 16_000 }), unusable(/^m was cut off at the output limit of 16000 tokens/));
+  assert.equal(long.calls.length, 1);
+});
+
 test("a decline through an OpenAI-compatible API is a ModelDeclined, as an answer or as the provider's error, without the model's words; the model is not asked again", async () => {
   const answer = scripted([{ body: declined("moonshotai/kimi-k3.1-pro") }]);
   await assert.rejects(openAiCompatibleClient(answer.fetch, { delayMs: 1 }).complete(openRouter("moonshotai/kimi-k3.1-pro"), request, "k"), (e) => e instanceof ModelDeclined && e.model === "moonshotai/kimi-k3.1-pro" && e.message === "moonshotai/kimi-k3.1-pro declined the request");

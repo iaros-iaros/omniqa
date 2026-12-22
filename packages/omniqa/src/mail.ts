@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { importFile, MAILBOX_FILE, type Mailbox, type MailService } from "@omniqa/core";
+import { hostPatterns, linkedPatterns } from "@omniqa/web";
 
 /** A letter as a test reads it: its subject, who sent it, to whom, and its two parts. */
 export interface Letter {
@@ -398,24 +399,37 @@ export function codeOf(letter: Letter): string {
   return codes[0] as string;
 }
 
+/** How long a letter's link has to reach the product once the page it leads to has loaded: a tracker's page hands the browser on by its script. */
+const LINK_WAIT = 5_000;
+
+/** A link carries what it was sent for (a one-time token): a failure names its host, never the address. */
+const hostOf = (url: string): string => URL.parse(url)?.host || url.split(":")[0] || "nowhere";
+
 /**
- * Where a letter's link lands on the product. A link goes through trackers first: each is asked with a plain request, no
- * cookies, for where it redirects, up to six hops, and the first url on the environment's host is returned unasked, so a
- * one-time link is spent by the page that opens it. A link that ends anywhere else is refused: the page stays on the product.
+ * Opens a letter's link in the page, as a click on it in the letter does: the browser follows it through its trackers
+ * (their redirects, and a page of theirs whose script hands it on), so a one-time link is spent once, by the page, and a
+ * product that answers a browser alone is reached. The link must end on the product: its own hosts, or a host it links to
+ * that `.omniqa/approved-hosts.yaml` says `tests: true` for. One that ends anywhere else, or does not open, fails the
+ * step, and the page is put back where it was.
+ * ponytail: a tracker on the product's own domain that hands on by script counts as arrived at once; wait for the address to stand still if a product has one.
  */
-export async function landing(link: string, environmentUrl: string): Promise<string> {
-  const host = new URL(environmentUrl).host;
-  let current = URL.parse(link);
-  if (current === null || !/^https?:$/.test(current.protocol)) throw new Error(`the letter's link is no web address: ${link}`);
-  for (let hop = 0; hop <= 6; hop++) {
-    if (current.host === host) return current.href;
-    if (hop === 6) break;
-    const response = await fetch(current, { redirect: "manual" });
-    const location = response.headers.get("location");
-    if (location === null) throw new Error(`the letter's link leads to ${current.href}, off the product (${host})`);
-    current = new URL(location, current);
+async function follow(page: MailPage, link: string, environmentUrl: string, linkedHosts: string[]): Promise<void> {
+  if (!/^https?:$/.test(URL.parse(link)?.protocol ?? "")) throw new Error(`the letter's link is no web address: ${link}`);
+  const own = [...hostPatterns(environmentUrl), ...linkedPatterns(linkedHosts)].map((pattern) => new RegExp(pattern));
+  const arrived = (): boolean => {
+    const at = URL.parse(page.url());
+    return at !== null && own.some((host) => host.test(`${at.hostname}:${at.port || (at.protocol === "https:" ? "443" : "80")}`));
+  };
+  const from = page.url();
+  const unopened = await page.goto(link).then(() => undefined, (err: Error) => (err.message.split("\n")[0] ?? "").replace(/\bhttps?:\/\/\S+/g, hostOf));
+  if (unopened === undefined) {
+    for (const deadline = Date.now() + LINK_WAIT; !arrived() && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (arrived()) return;
   }
-  throw new Error(`the letter's link still redirects after 6 hops: ${link}`);
+  const led = hostOf(page.url());
+  await page.goto(from).catch(() => undefined);
+  if (unopened !== undefined) throw new Error(`the letter's link did not open (${hostOf(link)}): ${unopened}`);
+  throw new Error(`the letter's link leads to ${led}, off the product (${[new URL(environmentUrl).hostname, ...linkedHosts].join(", ")}); a host the product links to is opened where .omniqa/approved-hosts.yaml says tests: true for it`);
 }
 
 /** A subject or a caption as a step names it: its words, case aside (the writer's `/…/i`). */
@@ -424,6 +438,8 @@ export const pattern = (text: string): RegExp => new RegExp(text.replace(/[.*+?^
 /** What a mail step does to a page: a test's page, or the writer's session's. */
 export interface MailPage {
   goto(url: string): Promise<unknown>;
+  /** Where the page is now. */
+  url(): string;
   fillEmail(address: string): Promise<void>;
   fillCode(code: string): Promise<void>;
 }
@@ -437,7 +453,7 @@ export interface Mail {
   address(): string;
   /** Types the test's address into the page's email field. */
   fill(): Promise<string>;
-  /** Opens, in the page, the link captioned `link` of the letter whose subject matches `subject` (where its subject is not known: of the newest letter with such a link), followed to the product through its trackers. */
+  /** Opens, in the page, the link captioned `link` of the letter whose subject matches `subject` (where its subject is not known: of the newest letter with such a link): the page follows it through its trackers, and it must end on the product. */
   open(subject: RegExp | undefined, link: RegExp): Promise<string>;
   /** Checks that a letter whose subject matches came, and that it says each text (case aside). */
   expect(subject: RegExp, ...texts: string[]): Promise<string>;
@@ -450,8 +466,10 @@ export interface MailOptions {
   mailbox(): Mailbox;
   /** The project's folder, where a custom mailbox's `.omniqa/mailbox.ts` is. */
   cwd: string;
-  /** The environment's url: a letter's link is followed to its host. */
+  /** The environment's url: a letter's link must end on the product's hosts. */
   url(): string;
+  /** The hosts the product links to that its owner switched on for tests (`.omniqa/approved-hosts.yaml`): a letter's link may end there too. */
+  linkedHosts?: string[];
   page(): Promise<MailPage>;
   /** The address, where it was made before the steps. */
   address?: string;
@@ -494,8 +512,7 @@ export function createMail(o: MailOptions): Mail {
     open: (subject, link) =>
       failing("open", async () => {
         const found = await letter(subject, (l) => hasLink(l, link), `with a link captioned ${link}`);
-        const to = await landing(linkOf(found, link), o.url());
-        await (await o.page()).goto(to);
+        await follow(await o.page(), linkOf(found, link), o.url(), o.linkedHosts ?? []);
         return `opened the link captioned ${link} of the letter "${found.subject}"`;
       }),
     expect: (subject, ...texts) =>

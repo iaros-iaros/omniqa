@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { normalizeConfig, type Role } from "../src/config.ts";
 import { ModelDeclined, UnusableAnswer, type Models, type ModelRequest } from "../src/model.ts";
 import { parseProduct } from "../src/product.ts";
-import { budgeted, BudgetExceeded, decisionSchema, MAX_RESULT, MAX_TRANSCRIPTS, openTranscript, parseInstructions, productSummary, readInstructions, redactor, REVIEW_SCHEMA, runAgent, secretValues, stateSummary, transcriptName, withReview, type AgentTool, type ReviewVerdict } from "../src/kernel.ts";
+import { budgeted, BudgetExceeded, decisionSchema, MAX_RESULT, MAX_TRANSCRIPTS, openTranscript, parseInstructions, productSummary, readInstructions, redactor, REVIEW_SCHEMA, runAgent, secretValues, stateSummary, ToolFailure, transcriptName, withReview, type AgentTool, type ReviewVerdict } from "../src/kernel.ts";
 
 /** What every fake answer costs. */
 const USAGE = { input: 100, output: 10, cacheRead: 90, cacheWrite: 0 };
@@ -103,6 +103,26 @@ test("a tool error is fed back once, then the loop stops; the budget stops it to
   assert.equal(out.status, "budget");
   assert.equal(out.calls, 3);
   assert.equal(out.steps.length, 3);
+});
+
+test("a tool's failure of what it worked on is the agent's to read whole, and none of the two errors in a row that end a run; a call the agent got wrong still is one", async () => {
+  // A step the product did not take, twice in a row: the run goes on, and the next prompt carries every line of the failure.
+  const step: AgentTool = { ...echo, run: async (a) => {
+    if (a.text === "ok") return "took it";
+    throw new ToolFailure(`the page has no ${String(a.text)}\nthe step clicked Next before it failed`);
+  } };
+  const boom: AgentTool = { name: "boom", description: "Fails", schema: { type: "object", properties: {}, additionalProperties: false }, run: async () => { throw new Error("disk full\nmore"); } };
+  const said: string[] = [];
+  const { models, calls } = fakeModels([decide("echo", { text: "a" }), decide("echo", { text: "b" }), decide("echo", { text: "ok" }), done("walked")]);
+  const run = await runAgent({ role: "chat", skill: "s", tools: [step, boom], input: "x", models, transcript: (await transcript()).t, log: (line) => said.push(line) });
+  assert.deepEqual([run.status, run.output, run.calls], ["done", "walked", 4]);
+  assert.equal(run.steps[1]!.error, "echo failed: the page has no b\nthe step clicked Next before it failed");
+  assert.match(calls[2]!.request.prompt, /\n2\. echo \{"text":"b"\}\necho failed: the page has no b\nthe step clicked Next before it failed\n/);
+  assert.deepEqual(said.slice(0, 2), ["echo failed: the page has no a", "echo failed: the page has no b"], "a line of the run's log is one line");
+  // Between two calls the agent got wrong, such a failure is a call that ran: the two are not in a row, and the next two are.
+  const mixed = fakeModels([decide("boom", {}), decide("echo", { text: "a" }), decide("boom", {}), decide("boom", {}), done("never")]);
+  const ended = await runAgent({ role: "chat", skill: "s", tools: [step, boom], input: "x", models: mixed.models, transcript: (await transcript()).t });
+  assert.deepEqual([ended.status, ended.output, ended.calls], ["error", "boom failed: disk full", 4]);
 });
 
 test("the system prompt carries the product, state, instructions and history; the transcript is redacted", async () => {

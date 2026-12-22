@@ -48,6 +48,8 @@ export function parseSteps(block: string): TestStep[] | undefined {
     const loginError = /^expect\(loginError\)\.toMatch\(\/(.*)\/\);$/.exec(line)?.[1];
     const login = quoted(/^await logIn\((".*")\);$/);
     const intent = quoted(/^await agent\.do\((".*")\);$/);
+    // An assert with its timeout, in ms as the writer writes it (180_000) or as a person types it (180000).
+    const waits = /^await agent\.assert\(("(?:[^"\\]|\\.)*"), \{ timeout: (\d[\d_]*) \}\);$/.exec(line);
     const claim = quoted(/^await agent\.assert\((".*")\);$/);
     const url = /^await expect\(page\)\.toHaveURL\(\/(.*)\/\);$/.exec(line)?.[1];
     const title = /^await expect\(page\)\.toHaveTitle\(\/(.*)\/\);$/.exec(line)?.[1];
@@ -69,6 +71,7 @@ export function parseSteps(block: string): TestStep[] | undefined {
     else if (line === "await logIn(member);") steps.push({ kind: "loginAgain", value: "" });
     else if (/^(?:const loginError = )?await logIn\(member, \{ expect: "failure" \}\);$/.test(line)) steps.push({ kind: "loginRefused", value: "" });
     else if (intent !== undefined) steps.push({ kind: "do", value: intent });
+    else if (waits !== null) steps.push({ kind: "assert", value: JSON.parse(waits[1] as string) as string, timeout: Number((waits[2] as string).replaceAll("_", "")) });
     else if (claim !== undefined) steps.push({ kind: "assert", value: claim });
     else if (line === ROOT_URL || line === OLD_ROOT_URL) steps.push({ kind: "expectUrl", value: "/" });
     else if (url !== undefined) steps.push({ kind: "expectUrl", value: unregex(url) });
@@ -142,7 +145,8 @@ const firstLine = (text: string) => text.split("\n")[0] || "";
  * A test's steps for the fixer, without numbers: a run counts the do and assert steps alone, so a failure's `step 1` is the second
  * line of a list that counts the goto, and the fixer's reasoning, which a person reads under the summary's `Step 1`, said `step 2`.
  */
-const listed = (steps: TestStep[]): string[] => steps.map((s) => `- ${s.kind} ${JSON.stringify(s.value)}${s.args === undefined ? "" : ` args ${JSON.stringify(s.args)}`}`);
+/** A test's steps as the fixer's model reads them: what each has beside its words (an admin step's arguments, an assert's timeout) with it, so a rewrite keeps it. */
+export const listed = (steps: TestStep[]): string[] => steps.map((s) => `- ${s.kind} ${JSON.stringify(s.value)}${s.args === undefined ? "" : ` args ${JSON.stringify(s.args)}`}${s.timeout === undefined ? "" : ` timeout ${s.timeout}`}`);
 
 /** The fixer: the writer role with skills/fix-test.md decides intended, regression or unsure; an intended rewrite is written, re-run with explore allowed and judged by the test reviewer against the case and the change, up to three rounds. */
 export async function createFixer(o: FixerOptions): Promise<Fixer> {

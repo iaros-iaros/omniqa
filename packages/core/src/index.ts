@@ -15,7 +15,7 @@ export type { ModelRequest, ModelClient, Models, Usage } from "./model.ts";
 export { VERBS, RECORDINGS_DIR, GAP, stepKey, normalizeText, fingerprintHolds, gapped, gapPattern, matchesAround, sameTarget, describeTarget, describeAction, targetName, recordingPath, openRecording, mergeRecordings } from "./recording.ts";
 export type { Verb, Target, Fingerprint, Action, Reaction, DoEntry, AssertEntry, Entry, StoredDoEntry, StoredAssertEntry, StoredEntry, Recording, RecordingProject, RecordingStore } from "./recording.ts";
 export { createAgent, pngSize, PointRefused, refusePoint, deviceNote, deniedBy, actionTexts, mutates, actionMutates, sameAction, divergence, reactionOf, READ_ONLY_VERBS, READ_ONLY_SYSTEM, OVERLAY_HINT, executorPrompt, reviewerPrompt, verifierPrompt, askPrompt, renderHits, elementLine, ReplayMiss, DECISION_SCHEMA, VERDICT_SCHEMA, VERIFICATION_SCHEMA, ANSWER_SCHEMA, EXECUTOR_SYSTEM, SEARCH_VERB, REVIEWER_SYSTEM, VERIFIER_SYSTEM, ASK_SYSTEM, DEFAULT_STEP_BUDGET } from "./agent.ts";
-export type { SnapshotElement, Snapshot, Screenshot, Picture, Act, Film, Decision, Verdict, Verification, Answer, Engine, AgentOptions, Agent } from "./agent.ts";
+export type { SnapshotElement, Snapshot, Screenshot, Picture, Act, Film, Decision, Verdict, Verification, Answer, Engine, AgentOptions, Agent, AssertOptions } from "./agent.ts";
 export { KNOWLEDGE_DIR, INDEX_FILE, chunkMarkdown, ftsQuery, buildIndex, openIndex } from "./search.ts";
 export type { Chunk, Hit, Search } from "./search.ts";
 export { createMemory } from "./memory.ts";
@@ -33,7 +33,7 @@ export { git, parseRemote, remoteUrl, branchFromEnv, currentBranch, defaultBranc
 export type { CommitOptions, MarkerPush, Synced, Waiting } from "./git.ts";
 export { persist, slugify } from "./persist.ts";
 export type { PersistOptions, PersistResult } from "./persist.ts";
-export { GENERATION_SCHEMA, GENERATOR_SYSTEM, readCrawl, routeTests, crawlPrompt, ticketPrompt, scenarioPrompt, parseTicket, originOf, planTests, renderFile, writeSuite, pruneRecording } from "./generate.ts";
+export { GENERATION_SCHEMA, GENERATOR_SYSTEM, readCrawl, routeTests, crawlPrompt, ticketPrompt, scenarioPrompt, parseTicket, originOf, planTests, renderFile, assertLine, writeSuite, pruneRecording } from "./generate.ts";
 export type { TicketSpec, GeneratedStep, GeneratedTest, CrawlPage, GenerateFrom, GenerateOptions } from "./generate.ts";
 export { JOBS_FILE, openQueue, runWorkers } from "./queue.ts";
 export type { Job, JobState, Queue, JobHandler, WorkerOptions } from "./queue.ts";
@@ -43,7 +43,7 @@ export { renderProposals, parseProposals, carriedProposals, renderOutcome, SUBMI
 export type { Proposal, ProposalsSection, ParsedProposals, ProposalOutcome } from "./proposals.ts";
 export { STATE_FILE, MAX_RUNS, ONBOARDING_STAGES, readState, writeState, writeWhole, recordPendingChange, removePendingChange, recordRun, recordKnowledge, recordOnboarding, recordPlan, recordTests, recordFirstRun, recordStop, recordSync, recordOwedCrawl, updateSync, recordLastSeen } from "./state.ts";
 export type { State, PendingChange, RunSummary, RunFailure, TestOutcome, KnowledgeState, KnowledgeCounts, SchemeState, OnboardingStage, OnboardingState, PlanState, TestsState, SyncSummary, ChangelogState } from "./state.ts";
-export { RUNS_DIR, MAX_TRANSCRIPTS, INSTRUCTIONS_FILE, DEFAULT_AGENT_BUDGET, DEFAULT_REVIEW_ROUNDS, MAX_RESULT, REVIEW_SCHEMA, BudgetExceeded, budgeted, transcriptName, redactor, secretValues, openTranscript, decisionSchema, productSummary, stateSummary, parseInstructions, readInstructions, runAgent, withReview } from "./kernel.ts";
+export { RUNS_DIR, MAX_TRANSCRIPTS, INSTRUCTIONS_FILE, DEFAULT_AGENT_BUDGET, DEFAULT_REVIEW_ROUNDS, MAX_RESULT, REVIEW_SCHEMA, BudgetExceeded, ToolFailure, budgeted, transcriptName, redactor, secretValues, openTranscript, decisionSchema, productSummary, stateSummary, parseInstructions, readInstructions, runAgent, withReview } from "./kernel.ts";
 export type { AgentTool, AgentDecision, Turn, Transcript, RunAgentOptions, AgentStep, AgentRun, ReviewVerdict, Reviewed, ReviewOptions, Budgeted } from "./kernel.ts";
 export { currentRef, KNOWLEDGE_STAMP, knowledgeStamp, stampKnowledge, readKnowledgeStamp, knowledgeCommit, stampMaps } from "./knowledge.ts";
 export { CASE_TYPES, PRIORITIES, TIERS, CASE_STATUSES, PLAN_SCHEMA, MAX_LEFT_OUT, leftOutLines, caseAccount, planPath, ACCEPTED_FILE, readAccepted, buildPlan, renderPlan, parsePlan, checkPlan, summarizePlan, renderPlanSummary, testTitle, caseTier, UNTAGGED, testGroup, draftProblems, TAG, tagOption, deviceMark, markedDevices, planDevices, setDevices, fileTier, SPEC_FILE, fileKind, suiteFile, carryStatuses, caseNumbering, applyReview, renameTags, USER_ADDED, addCases, readPlan, writePlan } from "./plan.ts";

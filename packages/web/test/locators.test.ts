@@ -210,3 +210,21 @@ test("hitTest names the topmost element at a point that is not on the element, a
   await page.setContent(`<a href="#demo" aria-label="Watch the demo" style="display:block;width:300px"><iframe sandbox style="display:block;width:300px;height:150px;border:0" srcdoc="<body>demo</body>"></iframe></a>`);
   assert.equal(await hitAt("Watch the demo"), "iframe", "an iframe the page cannot look into takes the click itself: the link around it is not followed");
 });
+
+test("a clickable that only its place in the page finds is described by the one element inside it that shows its words; words that two controls show leave the place", async () => {
+  await page.setContent(`<style>.hand { cursor: pointer }</style><main><div class="hand"><span>Blue widget</span></div><div class="hand"><span>Red widget</span> <a href="/details">Details</a></div><div class="hand">All widgets</div><div class="hand"><span>Twin</span></div><div class="hand"><span>Twin</span></div></main>`);
+  // A click on the words is a click on the control, and the words are found wherever the control moves.
+  const one = await describeNamed("Blue widget");
+  assert.deepEqual(one.targets.map((t) => (t.kind === "role" ? t.name : t.value).replace(/^.* > main:nth-child\(\d\)/, "main")), ["Blue widget", "main > div:nth-child(1) > span:nth-child(1)"]);
+  assert.deepEqual(one.targets.map((t) => t.kind), ["text", "css"]);
+  assert.deepEqual(one.fingerprint, { tag: "span", text: "Blue widget" });
+  // A control whose words no element inside it shows alone is found by them itself.
+  const two = await describeNamed("Red widget Details");
+  assert.deepEqual(two.targets.map((t) => (t.kind === "role" ? t.name : t.value).replace(/^.* > main:nth-child\(\d\)/, "main")), ["Red widget Details", "main > div:nth-child(2)"]);
+  assert.deepEqual(two.fingerprint, { tag: "div", text: "Red widget Details" });
+  const own = await describeNamed("All widgets");
+  assert.deepEqual([own.targets.map((t) => t.kind), own.fingerprint], [["text", "css"], { tag: "div", text: "All widgets" }]);
+  const twin = await describeNamed("Twin");
+  assert.deepEqual([twin.targets.map((t) => t.kind), twin.fingerprint], [["css"], { tag: "div", text: "Twin" }]);
+});
+
