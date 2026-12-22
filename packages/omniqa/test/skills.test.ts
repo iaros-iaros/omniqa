@@ -54,10 +54,10 @@ test("the writer, the reviewer and the fixer know the admin steps: an action of 
 
 test("the planner plans a flow that needs what the product's admin does where .omniqa/admin.ts has the action, and leaves it out with the action that would allow it where it has none; the plan reviewer asks the same", async () => {
   const plan = await loadSkill("test-plan");
-  assert.match(plan, /\n- Admin: what the product's admin does [^\n]*is no step a user takes[^\n]*the Admin actions line \(of `read_product`, or of the task\)[^\n]*on a new account it signs up[^\n]*on a tier where mutations are on[^\n]*`a new account, signed up in the test; admin: add subscription`[^\n]*Without the line, or where it lists no action for the flow, the flow is in `leftOut`, with the action `\.omniqa\/admin\.ts` would need\.\n/);
+  assert.match(plan, /\n- Admin: what the product's admin does [^\n]*is no step a user takes[^\n]*the Admin actions line \(of `read_product`, or of the task\)[^\n]*on a new account it signs up[^\n]*on a tier where mutations are on and the account the line names exists[^\n]*`a new account, signed up in the test; admin: add subscription`[^\n]*Where the line says no test can run them yet, each such flow is in `leftOut` with the account it names[^\n]*Without the line, or where it lists no action for the flow, the flow is in `leftOut`, with the action `\.omniqa\/admin\.ts` would need\.\n/);
   assert.match(plan, /an environment the product is not yet tested on, an action in `\.omniqa\/admin\.ts`\. Leave it out/, "what would allow a flow that is left out");
   const review = await loadSkill("review-plan");
-  assert.match(review, /\n- Admin: where the facts carry an Admin actions line, [^\n]*belong in the plan[^\n]*A case that needs an admin action the line does not list, or any such case where the facts carry no line, cannot be written: it leaves the plan\.\n/);
+  assert.match(review, /\n- Admin: where the facts carry an Admin actions line, [^\n]*belong in the plan[^\n]*A case that needs an admin action the line does not list, any such case where the line says no test can run them yet, or where the facts carry no line, cannot be written: it leaves the plan\.\n/);
 });
 
 test("the planner plans the flows a letter proves where the product has a mailbox, on an account signed up in the test, and leaves them out without one; the plan reviewer asks for them", async () => {

@@ -184,7 +184,7 @@ test("proposeCases plans the cases a change added from its hunks: each case stan
   await writeFile(join(project, ".omniqa", "admin.ts"), `export default { account: "boss", signIn: () => undefined, actions: { "give plan": { does: "puts the member on a paid plan", args: { plan: "pro or team" }, run: () => undefined }, "delete member": { does: "deletes the member's account", run: () => undefined } } };\n`);
   assert.deepEqual(await proposeCases(o).then((x) => [x.added, x.leftOut, x.dropped]), [[], [], []], "a change that adds no functionality gets no case");
   await rm(join(project, ".omniqa", "admin.ts"));
-  assert.match(models.lastPrompt("planner"), /\nSign-in: [^\n]+\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\nThe change:\n/);
+  assert.match(models.lastPrompt("planner"), /\nSign-in: [^\n]+\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\. No test can run them yet: they sign in as the account boss, which \.omniqa\/test-accounts\.yaml does not have\nThe change:\n/);
   assert.deepEqual([await readFile(planFile, "utf8"), (await stat(planFile)).mtimeMs], untouched, "and the plan file is not written");
 
   const many = await proposeCases(o);

@@ -374,9 +374,9 @@ test("the planner and its reviewer are told the admin actions of .omniqa/admin.t
   const own = await fakeProject(site.url, models);
   const config = await loadConfig(own);
   /** A planner's facts for its reviewer, and what its read_product answers. */
-  const told = async (name: string): Promise<[string, string]> => {
+  const told = async (name: string, vars: Record<string, string> = {}): Promise<[string, string]> => {
     const transcript = await openTranscript(join(own, ".omniqa", "runs"), `${name}.jsonl`);
-    const planner = await createPlanner({ cwd: own, env, config, product: await loadProduct(own, env), models: createModels(config.models, { env }), transcript });
+    const planner = await createPlanner({ cwd: own, env, config, product: await loadProduct(own, { ...env, ...vars }), models: createModels(config.models, { env }), transcript });
     try {
       models.script("planner", [decide("read_product", {}), done("nothing")]);
       await assert.rejects(planner.draft(), /the planner finished without writing a plan/);
@@ -388,9 +388,17 @@ test("the planner and its reviewer are told the admin actions of .omniqa/admin.t
   };
   for (const text of await told("no-admin")) assert.ok(!text.includes("Admin actions"), text);
   await writeFile(join(own, ".omniqa", "admin.ts"), `export default { account: "boss", signIn: () => undefined, actions: { "give plan": { does: "puts the member on a paid plan", args: { plan: "pro or team" }, run: () => undefined }, "delete member": { does: "deletes the member's account", run: () => undefined } } };\n`);
+  // The account the actions sign in as is not among the project's: the line says so, and no flow is planned on them yet.
+  const missing = String.raw`Admin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\. No test can run them yet: they sign in as the account boss, which \.omniqa\/test-accounts\.yaml does not have`;
   const [facts, product] = await told("admin");
-  assert.match(facts, /\nSign-in: [^\n]+\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\nRoutes from the crawl:\n/);
-  assert.match(product, /\nSign-in: [^\n]+\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\nRepositories: /);
+  assert.match(facts, new RegExp(String.raw`\nSign-in: [^\n]+\n${missing}\nRoutes from the crawl:\n`));
+  assert.match(product, new RegExp(String.raw`\nSign-in: [^\n]+\n${missing}\nRepositories: `));
+  await writeFile(join(own, ".omniqa", "test-accounts.yaml"), "boss: { email: $OMNIQA_BOSS_EMAIL, password: $OMNIQA_BOSS_PASSWORD }   # role admin\n");
+  const withAccount = await told("admin-account", { OMNIQA_BOSS_EMAIL: "admin@shop.test", OMNIQA_BOSS_PASSWORD: "b0ss-pass" });
+  const signedIn = String.raw`Admin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\. They sign in as the account boss, on a tier where it exists`;
+  assert.match(withAccount[0], new RegExp(String.raw`\nSign-in: [^\n]+\n${signedIn}\nRoutes from the crawl:\n`));
+  assert.match(withAccount[1], new RegExp(String.raw`\nSign-in: [^\n]+\n${signedIn}\nRepositories: `));
+  assert.match(withAccount[1], /\nAccounts: boss \(email, password; role admin\)/, "where it exists is the accounts line's to say");
 });
 
 test("signInFacts tells the planner and its reviewer how a test can sign in: as a product.yaml account, by typing where the crawl saw no password field, or not at all where it saw one and no account exists", () => {
