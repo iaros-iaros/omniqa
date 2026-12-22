@@ -28,7 +28,8 @@
 // option labels for the executor table; file inputs are listed with role "file" so the executor can upload;
 // the CDP freshness guards and markers are gone because Playwright checks actionability itself; a visible
 // iframe of another origin is reported as a hole, for the driver to fill with that frame's own snapshot; an element that
-// is no control by its markup and shows the hand cursor (a div with a click handler) is listed with role "clickable".
+// is no control by its markup and shows the hand cursor (a div with a click handler) is listed with role "clickable"; a
+// disabled control is listed too, with `enabled: false`, where the original left it out.
 
 /**
  * Numbered table of visible interactive elements plus the visible text of the page. Runs inside the page.
@@ -36,7 +37,7 @@
  * hosts from the top document down to the element's document, each in its own parent window.
  * @returns {{ url: string, title: string, text: string, canScrollDown: boolean, canScrollUp: boolean,
  *   elements: Array<{ ref: string, node: number, frame: number[], tag: string, role: string, name: string,
- *   value?: string, checked?: boolean, options?: string[] }>,
+ *   value?: string, checked?: boolean, options?: string[], enabled?: false }>,
  *   holes: Array<{ frame: number[], host: number, row: number, text: number }> } | null}
  * `holes` are the visible iframes of another origin, which this script cannot read: the host as a row's `frame` and
  * `node` name it, and where in `elements` and in `text` what the frame shows belongs (snapshot.ts takes it there).
@@ -58,6 +59,9 @@ export function snapshot() {
   };
   const safe = (e) => !['password', 'hidden'].includes(e.type);
   const visible = (e) => !e.closest('[aria-hidden="true"],[inert]') && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  // A user sees a disabled control, and so does the executor in the screenshot: with no row for it, a wizard's button that is
+  // disabled while the page works was a control the table did not know, and the step was given up or went to another one.
+  const disabled = (e) => e.matches(':disabled') || e.closest('[aria-disabled="true"]') !== null;
   const inViewport = (rect, win) => {
     const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
     return rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight;
@@ -103,7 +107,7 @@ export function snapshot() {
   let textLength = 0;
   const consider = (e, frame) => {
     if (elements.length >= MAX_ELEMENTS) return;
-    if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) return;
+    if (!safe(e) || !visible(e)) return;
     if (!inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView)) return;
     const r = role(e);
     if (!r || (r === 'gridcell' && e.querySelector('button,[role="button"]'))) return;
@@ -120,6 +124,7 @@ export function snapshot() {
     } else if (['textbox', 'searchbox', 'spinbutton', 'combobox'].includes(r)) {
       row.value = 'value' in e ? String(e.value) : e.innerText.trim();
     }
+    if (disabled(e)) row.enabled = false;
     elements.push(row);
   };
   // A control that is none by its markup (a div with a click handler) has no row above, and the executor acts on rows alone.
@@ -131,7 +136,7 @@ export function snapshot() {
   const MAX_NAME = 80;
   const clickable = (e, frame) => {
     if (elements.length >= MAX_ELEMENTS) return;
-    if (!visible(e) || e.closest('[aria-disabled="true"]')) return;
+    if (!visible(e)) return;
     // A label is its control, which has a row; where the page hides the control, the label is what a user clicks.
     if (e.tagName === 'LABEL' && e.control && visible(e.control)) return;
     if (!inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView)) return;
@@ -140,7 +145,7 @@ export function snapshot() {
     // name it to the executor, and nothing but its place in the page would find it again.
     const shown = (e.innerText || '').trim();
     const words = (shown || name(e)).replace(/\s+/g, ' ').trim().slice(0, MAX_NAME).trim();
-    if (words) elements.push({ ref: '', node: identity(e), frame, tag: e.tagName.toLowerCase(), role: 'clickable', name: words });
+    if (words) elements.push({ ref: '', node: identity(e), frame, tag: e.tagName.toLowerCase(), role: 'clickable', name: words, ...(disabled(e) && { enabled: false }) });
   };
   const considerText = (node) => {
     if (textLength >= MAX_TEXT) return;

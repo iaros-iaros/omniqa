@@ -16,7 +16,7 @@ export interface SnapshotElement {
   options?: string[];
   /** Links only: the absolute url the element points at. */
   href?: string;
-  /** Device rows: false when the control is disabled; web rows leave it unset. */
+  /** False when the control is disabled: it is on the page and takes no action. A row that is not disabled leaves it unset. */
   enabled?: boolean;
 }
 
