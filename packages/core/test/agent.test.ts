@@ -1464,6 +1464,39 @@ test("an element that has not come when its time after a recorded wait is up is 
   assert.equal(wizard.asked.at(-1), "ready Continue, 180000 ms", "nothing was clicked");
 });
 
+test("an assert that follows a recorded wait gives its evidence the time a page that works has, off the test's clock: the run that recorded it had stayed until the result was there", async () => {
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  const READY = "the picture is ready";
+  const evidence = { [stepKey(1, READY)]: { claim: READY, evidence: "Your picture is ready" } };
+  const shown = [...Array.from({ length: 5 }, () => page([], "Making your picture")), page([], "Your picture is ready")];
+  const step = (...actions: Action[]) => ({ t: { [KEY]: { intent: INTENT, actions }, ...evidence } });
+  const still = () => ({ ...workingEngine(shown).engine, replay: async () => undefined });
+  const a = agentWith({ pages: [], engine: still(), waiting, data: step({ verb: "wait" }) });
+  await a.agent.do(INTENT);
+  await a.agent.assert(READY);
+  assert.deepEqual([a.calls.length, lifted.length, Math.round((lifted[0] ?? 0) / 1000)], [0, 1, 180]);
+  // Without the wait the evidence has the miss timeout, 0 here: the verifier is asked at once.
+  const b = agentWith({ pages: [], engine: still(), waiting, data: step({ verb: "scroll", value: "down" }), script: { executor: [{ holds: false, evidence: "", reasoning: "it is still being made" }] } });
+  await b.agent.do(INTENT);
+  await assert.rejects(b.agent.assert(READY), /^Error: behavior changed at step 2 /);
+  assert.deepEqual([b.calls.length, lifted.length], [1, 1]);
+});
+
+test("with replay off a step whose recording ended in a wait is not done before the executor has been asked again: what comes next meets the page the recording left", async () => {
+  const NEXT = page([], "Making your picture");
+  const data = { t: { [KEY]: { intent: INTENT, actions: [press("Add to cart"), { verb: "wait" } as Action] } } };
+  const waits = agentWith({ pages: [cartPage, NEXT, page([], "Your picture is ready")], replay: false, waitTimeout: 0, data: structuredClone(data), script: { executor: [d("click", "e1"), d("wait"), d("click", "e1")] } });
+  await waits.agent.do(INTENT);
+  assert.deepEqual([waits.performed.map((p) => p.verb), waits.calls.length, waits.data], [["click", "wait"], 2, data], "the wait repeats the recording, and nobody is asked for more");
+  const quick = agentWith({ pages: [cartPage, page([], "Your picture is ready")], replay: false, data: structuredClone(data), script: { executor: [d("click", "e1"), d("done")] } });
+  await quick.agent.do(INTENT);
+  assert.deepEqual([quick.calls.length, quick.data], [2, data], "a page that is done needs no wait, and the recording stays");
+});
+
 test("a cached run fails the step where a recorded action no longer gets its reaction: no model is asked, the memory keeps a note and the recording stays", async () => {
   const { memory, entries } = fakeMemory();
   const dead = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart"), memory, explore: false });

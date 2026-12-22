@@ -764,8 +764,8 @@ export function createAgent(o: AgentOptions): Agent {
 
   /**
    * The page was waited for and no element has been acted on since. A replayed wait is over in seconds, whatever the page does, so
-   * the replay of the next action that has an element gives that element its time (`Engine.ready`). Kept from step to step: the
-   * executor waits at the end of the step that started the work as often as at the start of the next.
+   * the replay of the next action that has an element gives that element its time (`Engine.ready`), and an assert its evidence. Kept
+   * from step to step: the executor waits at the end of the step that started the work as often as at the start of the next.
    */
   let patient = false;
   const acted = (action: Action): void => {
@@ -887,8 +887,10 @@ export function createAgent(o: AgentOptions): Agent {
       // The plan has repeated its recording, each action answered as it was when recorded: the step is done as it was done before,
       // and the executor is not asked for more. Asked, it sometimes went on into the next step or added an action nothing needed,
       // which the comparison then took for a change; and every step cost a call to hear "done". Where the product now needs one
-      // more action here, the next step meets the page as that leaves it, and is healed there.
-      if (held.length > 0 && divergence(held, actions) === undefined) return { status: "done", actions };
+      // more action here, the next step meets the page as that leaves it, and is healed there. A recording that ended in a wait is
+      // repeated with that wait: the executor is asked whether the page still works, or an assert that comes next would look at once
+      // for a result the recorded run had stayed for.
+      if (held.length > 0 && (action.verb === "wait" || recorded.at(-1)?.verb !== "wait") && divergence(held, actions) === undefined) return { status: "done", actions };
       lastError = undefined;
       previous = snapshot;
     }
@@ -1029,9 +1031,12 @@ export function createAgent(o: AgentOptions): Agent {
       // Replay off: the verifier judges every run; waiting for the recorded evidence first lets a late page settle.
       let shown = false;
       if (recorded !== undefined) {
-        // A replay has the assert's whole time for its evidence. Where the verifier judges anyway, the evidence has the miss timeout
-        // as ever: one that comes no more (a result worded anew every run) would take the whole time on every run.
-        const deadline = replayOn ? Math.max(Date.now() + missTimeout, until) : Date.now() + missTimeout;
+        // A replay has the assert's whole time for its evidence, and after a wait the time a page that still works has: the run that
+        // recorded it had stayed until the result was there, and a replayed wait is over in seconds. Where the verifier judges anyway,
+        // the evidence has the miss timeout as ever: one that comes no more (a result worded anew every run) would take the whole time
+        // on every run.
+        const working = replayOn && patient;
+        const deadline = replayOn ? Math.max(Date.now() + (working ? workTimeout : missTimeout), until) : Date.now() + missTimeout;
         // The haystack is the page as the verifier saw it, so whatever line it quoted (url — title, a table row, visible text) is found.
         // A quoted table row is matched by its role and name only: refs drift when elements are added before them (seen on the mobile
         // dogfood, e13 became e15) and hrefs carry per-visit ids (seen in the dogfood: a userId query on a header link); the
@@ -1042,10 +1047,13 @@ export function createAgent(o: AgentOptions): Agent {
           const haystack = normalizeText(pageSection(snapshot).join("\n"));
           return needles.length > 0 && needles.every((needle) => haystack.includes(needle));
         };
-        while (!visible() && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
-          snapshot = await engine.snapshot();
-        }
+        const come = async (): Promise<void> => {
+          while (!visible() && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            snapshot = await engine.snapshot();
+          }
+        };
+        await (working ? waiting(deadline - Date.now(), come) : come());
         shown = visible();
         if (shown && replayOn) return;
         if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} is no longer visible; ${howToExplore}`));

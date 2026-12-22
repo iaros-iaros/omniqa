@@ -566,13 +566,17 @@ test("an assert with a timeout waits for a result the product is still making, a
   }
 });
 
-test("a step whose control is disabled while the page works waits for it, and the wait is not the test's time", async () => {
+test("a step whose control is disabled while the page works waits for it, its replay does so without a model call, and neither wait is the test's time", async () => {
   await writeFile(join(dir, "tests", "wizard.e2e.ts"), WIZARD_SPEC);
   try {
     const first = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/wizard.e2e.ts");
     assert.equal(first.code, 0, first.stdout + first.stderr);
     const rec = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "wizard.json"), "utf8")) as Record<string, Record<string, { actions?: { verb: string }[] }>>;
     assert.deepEqual(Object.values(rec["the wizard goes on once its picture is made"]!).map((step) => step.actions?.map((a) => a.verb)), [["click"], ["wait", "click"], undefined], "one wait, not one for every look at the page");
+    const n = (await calls()).length;
+    const replay = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/wizard.e2e.ts");
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.equal((await calls()).length, n, "the replay made no model call");
   } finally {
     await rm(join(dir, "tests", "wizard.e2e.ts"), { force: true });
     await rm(join(dir, "tests", "__recordings__", "wizard.json"), { force: true });
