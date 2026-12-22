@@ -33,6 +33,7 @@ td.num,td.line{padding-top:13px;font-size:12.5px;color:var(--muted)}
 .status.unplanned::before{box-shadow:inset 0 0 0 1.5px var(--tag)}
 .status small{font-size:11.5px;color:var(--muted)}
 .tag{font-size:12px;color:var(--tag);white-space:nowrap}
+.pre{overflow-wrap:anywhere}
 .pre .tag{margin-right:8px}
 form.add{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 14px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--bg) 45%,var(--panel))}
 form.add .eyebrow{margin-right:4px}
@@ -58,8 +59,8 @@ const WORD: Record<CoverageStatus, string> = { written: "written", planned: "pla
 
 /**
  * One test of a group: its status (with what testFacts adds to it: a draft on disk, a fixme), its id, its title with the tags it
- * carries besides its group's under it, then its priority as a label, its line in the file, its recorded steps and its last run.
- * Its tier, its kind and its first tag are where it stands.
+ * carries besides its group's under it and, whole, why it needs a human, then its priority as a label, its line in the file, its
+ * recorded steps and its last run. Its tier, its kind and its first tag are where it stands.
  */
 const row = (t: CoverageTest, own: string | undefined): string => {
   const extra = (testFacts(t).split(" · ")[0] as string).slice(WORD[t.status].length).trim();
@@ -68,7 +69,7 @@ const row = (t: CoverageTest, own: string | undefined): string => {
     `<tr data-status="${esc(t.status)}">`,
     `<td class="meta"><span class="status ${t.status}">${WORD[t.status]}${extra === "" ? "" : ` <small>${esc(extra)}</small>`}</span></td>`,
     `<td class="id mono">${esc(t.id ?? "")}</td>`,
-    `<td class="case">${esc(t.title)}${also === "" ? "" : `<div class="pre"><b>Also</b>${also}</div>`}</td>`,
+    `<td class="case">${esc(t.title)}${also === "" ? "" : `<div class="pre"><b>Also</b>${also}</div>`}${t.reason === undefined ? "" : `<div class="pre"><b>Why</b>${esc(t.reason)}</div>`}</td>`,
     `<td class="meta">${t.priority === undefined ? "" : `<span class="chip ${t.priority.toLowerCase()}">${t.priority}</span>`}</td>`,
     `<td class="meta line mono">${t.file === undefined ? "" : esc(String(t.line ?? ""))}</td>`,
     `<td class="meta num">${t.recordedSteps}</td>`,

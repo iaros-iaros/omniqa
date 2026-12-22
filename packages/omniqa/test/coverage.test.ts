@@ -316,6 +316,24 @@ test("omniqa coverage says why a case needs a human at the end of its line, cut 
   assert.deepEqual(json.features.flatMap((f) => f.suites.flatMap((s) => s.tests)).filter((x) => x.status === "needs-human").map((x) => [x.id, x.reason]), [["home-2", WHY.join(" ")], ["api-x-1", undefined]]);
 });
 
+test("the coverage page says why a case needs a human under its title, whole however long it is, on a phone too; a case whose writer left no test has its title alone", async (t) => {
+  await leftForHuman(t);
+  const html = renderCoveragePage(await collectProjectCoverage(dir), { interactive: true });
+  assert.ok(html.includes(`<td class="id mono">home-2</td><td class="case">A guest reads about<div class="pre"><b>Why</b>${WHY.join(" ").replace("<dialog>", "&lt;dialog&gt;")}</div></td>`), html.split("\n").find((line) => line.includes(">home-2<")));
+  assert.ok(html.includes('<td class="id mono">api-x-1</td><td class="case">A guest GET /api/items lists the items</td>'));
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  await phone.setContent(html);
+  // Every level open: a row has a place once its tier, its kind and its group are.
+  const ends = await phone.evaluate(() => {
+    for (const el of document.querySelectorAll<HTMLElement>("[data-in]")) el.hidden = false;
+    for (const d of document.querySelectorAll("details")) d.open = true;
+    return [...document.querySelectorAll("td.case .pre")].filter((el) => el.textContent?.startsWith("Why")).map((el) => Math.round(el.getBoundingClientRect().right));
+  });
+  assert.ok(ends.length === 1 && ends[0]! > 0 && ends[0]! <= 390, `an address in the reason breaks, it does not run off the page: it ends at ${ends.join(", ")}px of 390`);
+});
+
 test("in a browser, a status toggle hides its rows, and the Add test form appends the new case as a row with its labels and says what to run", async () => {
   models.script("planner", [decide("anchor_cases", { cases: [{ id: "home-4", knowledge: ["crawl/home.md › Page"], routes: [] }] }), done("ok")]);
   const server = await startCoverageServer(dir, { ...cleanEnv, OPENAI_API_KEY: "fake" }, { out: () => undefined, log: () => undefined, timeoutMs: 60_000 });

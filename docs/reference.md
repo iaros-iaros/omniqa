@@ -452,7 +452,8 @@ they stand, a level at a time as on the plan review page: a card per tier with w
 the tests of files outside both tier folders, which run on every environment), which opens a card per kind, which opens
 the kind's groups, each a panel that folds, shut until clicked: the tag its tests carry first with the features they come
 from, or their feature where they carry no tag. In a panel each test file heads its tests, each a row with its status and priority as labels, the tags it carries
-besides its group's, its line in the file, its recorded steps and its last run. Then the uncovered list. A group of e2e
+besides its group's, its line in the file, its recorded steps and its last run; a case that needs a human says why under
+its title, the whole reason however long. Then the uncovered list. A group of e2e
 or api tests has an Add test line that unfolds a form (title, priority, a note): the case joins the group's suite on the
 tier and with the kind and the tag of where the form stands. Apply appends
 the case to `tests/plan.md` as `planned` with the suite's next id, the note as its precondition and `knowledge:
