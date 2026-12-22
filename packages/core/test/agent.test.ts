@@ -1279,6 +1279,36 @@ test("the executor is told never to reach a step's goal another way when the con
   assert.match(EXECUTOR_SYSTEM, /When the control a step names changed nothing on the page, do not reach the step's goal another way \(another control, a scroll to where it would have led, a navigate to its address\): answer blocked\./);
 });
 
+test("the executor is told what a disabled row asks of it: wait while the page works, never blocked and never another control, else what the page needs first", () => {
+  assert.match(EXECUTOR_SYSTEM, /A row marked disabled cannot be acted on\. While the page is still working \(it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did\), answer wait, again if it still is, never blocked and never another control\. Where the control is disabled because the page needs something first \(a field to fill, a box to tick\), do that\.$/);
+});
+
+test("an action on a disabled row never reaches the engine: the next prompt names the element, that it is disabled and the two ways out", async () => {
+  const form = (enabled?: false) => page([el("e1", "textbox", "Email", { value: "" }), el("e2", "button", "Continue", enabled === undefined ? {} : { enabled })]);
+  const a = agentWith({ pages: [form(false), form(), page([], "Thanks")], script: { executor: [d("click", "e2"), d("fill", "e1", "a@b.test"), d("click", "e2"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(a.performed.map((p) => [p.verb, p.ref]), [["fill", "e1"], ["click", "e2"]]);
+  assert.match(a.calls[1]!.request.prompt, /^Last attempt failed: click "Continue" was not done: e2 is disabled\. Answer wait while the page is still working, or do first what the page needs before it enables it \(a field to fill, a box to tick\)$/m);
+  assert.match(a.calls[1]!.request.prompt, /^e2 \| button \| Continue \| disabled$/m);
+  assert.doesNotMatch(a.calls[2]!.request.prompt, /Last attempt failed/);
+  // What the environment denies is denied, disabled or not: the step ends there, and no way round it is offered.
+  const denied = agentWith({ pages: [form(false)], deny: ["continue"], script: { executor: [d("click", "e2")] } });
+  await assert.rejects(denied.agent.do(INTENT), /^Error: blocked at step 1 [^\n]*click "Continue" matches deny pattern "continue"/);
+  // A native app takes a press as a key, whatever the node it names: nothing is acted on that could be disabled.
+  const ios = agentWith({ pages: [form(false)], platform: "ios", script: { executor: [d("press", "e2", "Enter"), d("done")] } });
+  await ios.agent.do(INTENT);
+  assert.equal(ios.performed.length, 1);
+});
+
+test("a control the step has clicked already, disabled on the page the click led to, is held back as done before it is called disabled: one click is what the step asked for", async () => {
+  const wizard = (name: string, enabled?: false) => page([el("e1", "button", "Next", enabled === undefined ? {} : { enabled })], name);
+  const a = agentWith({ pages: [wizard("Step 1"), wizard("Step 2", false)], script: { executor: [d("click", "e1"), d("click", "e1"), d("click", "e1"), d("done")] } });
+  await a.agent.do("click the Next button");
+  assert.equal(a.performed.length, 1);
+  assert.match(a.calls[2]!.request.prompt, /^Last attempt failed: click "Next" was held back: this step has done it already/m);
+  assert.match(a.calls[3]!.request.prompt, /^Last attempt failed: click "Next" was not done: e1 is disabled\. /m);
+});
+
 test("a cached run fails the step where a recorded action no longer gets its reaction: no model is asked, the memory keeps a note and the recording stays", async () => {
   const { memory, entries } = fakeMemory();
   const dead = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart"), memory, explore: false });
