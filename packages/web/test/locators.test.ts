@@ -124,6 +124,16 @@ test("resolveTarget waits for an element that renders late instead of missing at
   assert.ok(Date.now() - started >= 300, "resolved before the text changed");
 });
 
+test("an element that left once it was counted is a miss: the driver would wait for it to come back, in a test for as long as the test may take", async (t) => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  context.setDefaultTimeout(0);
+  const gone = (await context.newPage()).locator("#gone");
+  const root = { getByText: () => ({ count: async () => 1, evaluate: gone.evaluate.bind(gone) }) } as unknown as PageLike;
+  const late = sleep(10_000, undefined, { ref: false }).then(() => Promise.reject(new Error("still waiting for it")));
+  await assert.rejects(Promise.race([resolveTarget(root, [{ kind: "text", value: "Continue" }], undefined, "data-testid", 300), late]), (e) => e instanceof ReplayMiss && e.message === 'no candidate matched: text "Continue" matched an element that did not stay');
+});
+
 test("a role candidate holds when its accessible name does, whatever the visible text; text and css candidates still need the recorded text", async () => {
   // Desktop recorded an icon-only sidebar entry (innerText ""); mobile shows the same link with its label in a bottom nav.
   await page.setContent(`<nav><a href="/discover" aria-label="Discover"><svg viewBox="0 0 10 10" width="10" height="10"></svg>Discover</a></nav>`);

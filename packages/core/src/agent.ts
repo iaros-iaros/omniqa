@@ -176,6 +176,12 @@ export interface Engine {
   /** Re-execute a recorded action. Throws ReplayMiss when it cannot find the element. */
   replay(action: Action): Promise<void>;
   /**
+   * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action whose
+   * recording waited for the page. Throws ReplayMiss when the element has not come by then; one that is still disabled is left
+   * to `replay`, which says so. An engine without it is not asked, and finds the element in the time it gives any other.
+   */
+  ready?(action: Action, ms: number): Promise<void>;
+  /**
    * What a press of Enter on the element `ref` names (the focused one when it is empty) would send its form by: the words of
    * the form's submit button and the form's address; none when the element is in no form. The deny list reads a form sent by
    * Enter as it reads a click on its button. An engine without it (a native app has no form) is not asked.
@@ -207,7 +213,7 @@ export interface AgentOptions {
   settleTimeout?: number;
   /** How long one `wait` of the executor's stays for the page to change and come to rest, in ms. Default a minute. */
   waitTimeout?: number;
-  /** How long a step waits for a page that is still working, in ms: its `wait`s together. Default WORK_WAIT. */
+  /** How long a step waits for a page that is still working, in ms: its `wait`s together, and in a replay the element that comes after one. Default WORK_WAIT. */
   workTimeout?: number;
   /** Runs a wait for a page that is still working, `ms` at most: a test lifts its deadline around it. */
   waiting?: <T>(ms: number, work: () => Promise<T>) => Promise<T>;
@@ -745,6 +751,17 @@ export function createAgent(o: AgentOptions): Agent {
     }
   }
 
+  /**
+   * The page was waited for and no element has been acted on since. A replayed wait is over in seconds, whatever the page does, so
+   * the replay of the next action that has an element gives that element its time (`Engine.ready`). Kept from step to step: the
+   * executor waits at the end of the step that started the work as often as at the start of the next.
+   */
+  let patient = false;
+  const acted = (action: Action): void => {
+    if (action.verb === "wait") patient = true;
+    else if (action.targets !== undefined) patient = false;
+  };
+
   async function plan(intent: string, taken: Action[], recorded: Action[] = []): Promise<Outcome> {
     const actions = [...taken];
     /** The recorded actions a fresh one is held to, in order, scrolls and waits aside: as a plan is compared with its recording. */
@@ -854,6 +871,7 @@ export function createAgent(o: AgentOptions): Agent {
         waited += Date.now() - since;
         gap *= 2;
       }
+      acted(action);
       actions.push(action);
       // The plan has repeated its recording, each action answered as it was when recorded: the step is done as it was done before,
       // and the executor is not asked for more. Asked, it sometimes went on into the next step or added an action nothing needed,
@@ -878,13 +896,17 @@ export function createAgent(o: AgentOptions): Agent {
   async function replay(actions: Action[]): Promise<{ seen: Action[]; miss?: { missAt: number; message: string } }> {
     const seen: Action[] = [];
     for (const [i, action] of actions.entries()) {
-      const before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
+      let before: Snapshot | undefined;
       try {
+        // Its time comes before the page is read: work that ends meanwhile would pass for the answer to a click that did nothing.
+        if (patient && action.targets !== undefined && engine.ready !== undefined) await waiting(workTimeout, async () => engine.ready?.(action, workTimeout));
+        before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         await engine.replay(action);
       } catch (err) {
         if (err instanceof ReplayMiss) return { seen, miss: { missAt: i, message: err.message } };
         throw err;
       }
+      acted(action);
       seen.push(before === undefined ? action : { ...action, reaction: await reacted(action, before, action.reaction) });
     }
     return { seen };

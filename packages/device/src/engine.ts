@@ -462,6 +462,7 @@ export function createDeviceEngine(o: DeviceEngineOptions): DeviceEngine {
       return action;
     },
 
+    // ponytail: no `ready`, so an element that comes after a recorded wait has the miss timeout like any other. The loop of the web engine's over resolveDeviceNode and the node's `enabled` once an app's slow screen needs it.
     async replay(action: Action): Promise<void> {
       if (action.targets === undefined) {
         await pageAction(action.verb, action.value ?? "");

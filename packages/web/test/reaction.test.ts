@@ -30,14 +30,14 @@ const click = (reaction?: Action["reaction"]): Action => ({
 });
 
 /** A cached run of the one step on a fresh page that shows `html`, from a recording of `recorded`: a model that is asked fails the run. */
-async function run(html: string, recorded: Action) {
+async function run(html: string, recorded: Action | Action[], actionTimeout?: number) {
   const page = await browser.newPage();
   await page.setContent(html);
-  const data: Record<string, Record<string, Entry>> = { t: { [KEY]: { intent: INTENT, actions: [recorded] } } };
+  const data: Record<string, Record<string, Entry>> = { t: { [KEY]: { intent: INTENT, actions: [recorded].flat() } } };
   const store: RecordingStore = { get: (t, k) => data[t]?.[k], async set(t, k, e) { (data[t] ??= {})[k] = e; } };
   const reports: string[] = [];
   const agent = createAgent({
-    engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir, missTimeout: 300 }),
+    engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir, missTimeout: 300, actionTimeout }),
     models: { complete: () => Promise.reject(new Error("a cached run asks no model")) },
     store,
     title: "t",
@@ -59,4 +59,21 @@ test("a recording written before reactions were kept gets the one its first pass
   const filled = await run(shop(' href="#contact"'), click());
   assert.deepEqual(filled.data.t![KEY], { intent: INTENT, actions: [click("address")] });
   assert.deepEqual(filled.reports, ['omniqa: recorded the reactions of step 1 ("click the Contact us link")']);
+});
+
+/** A wizard that works for four seconds once Next is clicked: its Continue is on screen, disabled, and then opens the gallery, or does nothing where it is `dead`. */
+const wizard = (dead = false) => `<!doctype html><title>Studio</title>
+<main><p id="state">One question left</p><button id="next">Next</button> <button id="on" disabled>Continue</button>
+<script>
+const state = document.getElementById("state"), on = document.getElementById("on");
+document.getElementById("next").onclick = () => { state.textContent = "Making your picture"; setTimeout(() => { state.textContent = "Your picture is ready"; on.disabled = false; }, 4000); };
+${dead ? "" : 'on.onclick = () => { state.textContent = "The gallery is open"; };'}
+</script></main>`;
+const press = (name: string): Action => ({ verb: "click", targets: [{ kind: "role", role: "button", name }], fingerprint: { tag: "button", text: name }, reaction: "screen" });
+
+test("a control that is disabled while the page works is clicked once it is enabled, where the recording waited there: without the wait it has the time any control has, and a click on it that does nothing still fails the step", async () => {
+  // Two seconds for an action: less than the page works for, and enough for a click on a slow machine.
+  assert.deepEqual((await run(wizard(), [press("Next"), { verb: "wait" }, press("Continue")], 2_000)).reports, []);
+  await assert.rejects(run(wizard(), [press("Next"), press("Continue")], 2_000), /^TimeoutError: locator\.click: Timeout 2000ms exceeded\. element is not enabled/);
+  await assert.rejects(run(wizard(true), [press("Next"), { verb: "wait" }, press("Continue")], 2_000), /^Error: behavior changed at step 1 \([^)]*\): click role button "Continue" changed nothing on the page; when recorded it changed what is on screen$/);
 });

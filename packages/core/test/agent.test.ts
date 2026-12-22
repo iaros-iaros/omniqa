@@ -1387,6 +1387,83 @@ test("the executor is told what a wait does", () => {
   assert.match(EXECUTOR_SYSTEM, /\| wait \(the page is still working: you are asked again once it has changed and come to rest, a minute at most\) \|/);
 });
 
+const press = (name: string): Action => ({ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, reaction: "screen" });
+
+/** A wizard as a replay meets it. `asked` is what the engine is asked for, in order; every click is answered, but one on `dead`; the page's work ends while the engine waits for an element, or, where `gone` says so, the element never comes. */
+function wizardEngine({ dead, gone = false }: { dead?: string; gone?: boolean } = {}) {
+  const asked: string[] = [];
+  let text = "One question left";
+  const engine: Engine = {
+    async snapshot() {
+      asked.push("look");
+      return page([], text);
+    },
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    perform: () => Promise.reject(new Error("unused")),
+    async ready(action, ms) {
+      asked.push(`ready ${action.fingerprint?.text}, ${ms} ms`);
+      if (gone) throw new ReplayMiss(`no element named ${action.fingerprint?.text}`);
+      text = "Your picture is ready";
+    },
+    async replay(action) {
+      const name = action.fingerprint?.text;
+      asked.push(name ?? action.verb);
+      if (name !== undefined && name !== dead) text = `After ${name}`;
+    },
+  };
+  return { engine, asked };
+}
+
+test("a replay gives the element of the first action after a recorded wait its time, in that step or in the next one, off the test's clock; every other action has the miss timeout as ever", async () => {
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  const within = wizardEngine();
+  const a = agentWith({ pages: [], engine: within.engine, waiting, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }, { verb: "scroll", value: "down" }, press("Continue"), press("Save")] } } } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(within.asked, ["look", "Next", "look", "wait", "scroll", "ready Continue, 180000 ms", "look", "Continue", "look", "look", "Save", "look"], "the page is read for the click's answer once the element has had its time");
+  assert.deepEqual(lifted, [180_000]);
+  // The executor waits at the end of the step that started the work as often as at the start of the next.
+  const across = wizardEngine();
+  const NEXT = "click Continue";
+  const b = agentWith({ pages: [], engine: across.engine, workTimeout: 90, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }] }, [stepKey(1, NEXT)]: { intent: NEXT, actions: [press("Continue")] } } } });
+  await b.agent.do(INTENT);
+  await b.agent.do(NEXT);
+  assert.deepEqual(across.asked.slice(3), ["wait", "ready Continue, 90 ms", "look", "Continue", "look"]);
+  // An engine that cannot wait for an element (a native app's) is not asked, and the clock is left alone.
+  const plain = wizardEngine();
+  delete plain.engine.ready;
+  await agentWith({ pages: [], engine: plain.engine, waiting, data: { t: { [KEY]: { intent: INTENT, actions: [{ verb: "wait" }, press("Continue")] } } } }).agent.do(INTENT);
+  assert.deepEqual([plain.asked, lifted], [["wait", "look", "Continue", "look"], [180_000]]);
+});
+
+test("a wait the executor planned gives the next step's replay the same time", async () => {
+  const NEXT = "click Continue";
+  const pages = [cartPage, page([], "Making your picture"), page([el("e1", "button", "Continue")], "Making your picture"), page([], "Done")];
+  const fake = fakeEngine(pages);
+  const ready: string[] = [];
+  fake.engine.ready = async (action) => void ready.push(String(action.fingerprint?.text));
+  const a = agentWith({ pages: [], engine: fake.engine, waitTimeout: 0, data: { t: { [stepKey(1, NEXT)]: { intent: NEXT, actions: [press("Continue")] } } }, script: { executor: [d("click", "e1"), d("wait"), d("done")] } });
+  await a.agent.do(INTENT);
+  await a.agent.do(NEXT);
+  assert.deepEqual(ready, ["Continue"]);
+});
+
+test("a click that does nothing after a recorded wait fails its step, though the page's work ended while its element was waited for", async () => {
+  const wizard = wizardEngine({ dead: "Continue" });
+  const { agent } = agentWith({ pages: [], engine: wizard.engine, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }, press("Continue")] } } } });
+  await assert.rejects(agent.do(INTENT), /^Error: behavior changed at step 1 \("add the product to the cart"\): click text "Continue" changed nothing on the page; when recorded it changed what is on screen$/);
+});
+
+test("an element that has not come when its time after a recorded wait is up is a miss like any other", async () => {
+  const wizard = wizardEngine({ gone: true });
+  const { agent } = agentWith({ pages: [], engine: wizard.engine, explore: false, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }, press("Continue")] } } } });
+  await assert.rejects(agent.do(INTENT), /^Error: recording stale at step 1 \("add the product to the cart"\): action 3 click text "Continue" did not match \(no element named Continue\); /);
+  assert.equal(wizard.asked.at(-1), "ready Continue, 180000 ms", "nothing was clicked");
+});
+
 test("a cached run fails the step where a recorded action no longer gets its reaction: no model is asked, the memory keeps a note and the recording stays", async () => {
   const { memory, entries } = fakeMemory();
   const dead = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart"), memory, explore: false });

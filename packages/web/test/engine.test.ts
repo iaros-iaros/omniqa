@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { devices } from "@omniqa/browser";
 import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { isFirefox, launchBrowser } from "./helpers.ts";
-import { gapped, PointRefused, pngSize, ReplayMiss, type Act, type Decision, type Engine } from "@omniqa/core";
+import { gapped, PointRefused, pngSize, ReplayMiss, type Act, type Action, type Decision, type Engine } from "@omniqa/core";
 import { createShop } from "../../../examples/shop/shop.js";
 import { createWebEngine, explained, jpegWidth } from "../src/engine.ts";
 import { takeSnapshot, type WebSnapshot } from "../src/snapshot.ts";
@@ -162,6 +162,28 @@ test("replay re-executes recorded actions and misses once the element changed", 
   await page.setContent(APP.replace(">Save<", ">Store<"));
   await engine.replay(actions[0]!);
   await assert.rejects(engine.replay(actions[1]!), (e) => e instanceof ReplayMiss && /Store/.test(e.message));
+});
+
+/** How long `ready` takes, given `ms`, for a recorded click on the button Continue. */
+async function untilReady(ms: number): Promise<number> {
+  const click: Action = { verb: "click", targets: [{ kind: "role", role: "button", name: "Continue" }], fingerprint: { tag: "button", text: "Continue" } };
+  const started = performance.now();
+  await engine.ready?.(click, ms);
+  return performance.now() - started;
+}
+
+test("ready waits until a recorded element is there and enabled; one that has not come is a miss, and one still disabled is left to the action, which says so", async () => {
+  // Not on the page yet, disabled itself, and in a part of the page that is.
+  for (const html of ["<p>Making your picture</p>", "<button disabled>Continue</button>", '<div aria-disabled="true"><button>Continue</button></div>']) {
+    await page.setContent(`<!doctype html><main>${html}</main><script>setTimeout(() => { document.querySelector("main").innerHTML = "<button>Continue</button>"; }, 700);</script>`);
+    assert.ok((await untilReady(20_000)) > 300, html);
+    assert.equal(await page.locator("main > button:enabled").count(), 1, html);
+  }
+  await page.setContent("<main><p>Making your picture</p></main>");
+  await assert.rejects(untilReady(300), (e) => e instanceof ReplayMiss && e.message === 'no candidate matched: role button "Continue" matched 0');
+  await page.setContent("<main><button disabled>Continue</button></main>");
+  const waited = await untilReady(300);
+  assert.ok(waited >= 299 && waited < 5_000, `${waited} ms`);
 });
 
 test("navigate also opens a host the product links to where its owner switched it on (tests: true in .omniqa/approved-hosts.yaml): that host and no other, and the refusal names what is allowed", async (t) => {

@@ -42,7 +42,7 @@ export interface LocatorLike extends QueryRoot {
   boundingBox(options?: { timeout?: number }): Promise<{ x: number; y: number; width: number; height: number } | null>;
   waitFor(options?: { state?: "attached" | "detached" | "visible" | "hidden"; timeout?: number }): Promise<void>;
   getAttribute(name: string, options?: { timeout?: number }): Promise<string | null>;
-  evaluate<R>(fn: (element: any, arg: any) => R, arg?: unknown): Promise<R>;
+  evaluate<R>(fn: (element: any, arg: any) => R, arg?: unknown, options?: { timeout?: number }): Promise<R>;
   evaluateHandle(fn: (element: any, arg: any) => unknown, arg?: unknown): Promise<JSHandleLike>;
   click(options?: { timeout?: number }): Promise<void>;
   fill(value: string, options?: { timeout?: number }): Promise<void>;

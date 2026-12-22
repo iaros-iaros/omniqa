@@ -2,7 +2,7 @@ import { resolve, sep } from "node:path";
 import type { FrameLike, LocatorLike, PageLike } from "./driver.ts";
 import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
-import { cssPathOf, describeElement, frameRoot, hitTest, resolveTarget } from "./locators.ts";
+import { cssPathOf, describeElement, frameRoot, hitTest, isDisabled, readNow, resolveTarget } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
 import { takeSnapshot, type WebSnapshot } from "./snapshot.ts";
 
@@ -316,6 +316,15 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
         await act(locator, action.verb, action.value ?? "");
       }
       await settle();
+    },
+
+    async ready(action: Action, ms: number): Promise<void> {
+      const until = Date.now() + ms;
+      for (;;) {
+        const locator = await resolveTarget(frameRoot(page, action.frame), action.targets ?? [], action.fingerprint, opts.testIdAttribute, until - Date.now());
+        if ((await readNow(locator, isDisabled)) === false || Date.now() >= until) return;
+        await settle();
+      }
     },
   };
 }

@@ -201,6 +201,16 @@ export async function describeElement(frame: FrameLike, node: number, role: stri
   return { targets, fingerprint };
 }
 
+/** In the page: whether the control takes no action now, by the rule that marks its row `disabled` (vendor/snapshot.js). Closure-free for evaluate. */
+export const isDisabled = (el: Element): boolean => el.matches(":disabled") || el.closest('[aria-disabled="true"]') !== null;
+
+/**
+ * `fn` on the one element a locator was just counted to match, or undefined where it did not stay. The driver waits for an element
+ * that left to come back, as long as the context's default timeout says: in a test, for good. A page that swaps a button for the
+ * next one while a replay looks for it every tenth of a second is such a case.
+ */
+export const readNow = <R>(locator: LocatorLike, fn: (el: any) => R): Promise<R | undefined> => locator.evaluate(fn, undefined, { timeout: 2_000 }).catch(() => undefined);
+
 /** The first candidate that matches exactly one element whose fingerprint still holds. Pages render late, so a miss is declared only after `timeout` ms. */
 export async function resolveTarget(root: LocatorRoot, targets: Target[], fingerprint: Fingerprint | undefined, testIdAttribute: string, timeout = 5_000): Promise<LocatorLike> {
   if (targets.length === 0) throw new ReplayMiss("no candidate matched: no candidates recorded");
@@ -216,12 +226,13 @@ export async function resolveTarget(root: LocatorRoot, targets: Target[], finger
       }
       // A match the user cannot see (a link behind a phone's menu, a hidden tab) is a miss within missTimeout, not the action's wait for it to show.
       // ponytail: display and visibility only; an opacity: 0, zero-size, off-screen or covered match still waits out the action timeout (checkVisibility's opacityProperty and a rect check when one shows up).
-      if (!(await locator.evaluate((el) => (el as HTMLElement).checkVisibility({ visibilityProperty: true })))) {
-        tried.push(`${describeTarget(target)} matched a hidden element`);
+      const shown = await readNow(locator, (el) => (el as HTMLElement).checkVisibility({ visibilityProperty: true }));
+      const current = shown === true ? await readNow(locator, fingerprintOf) : undefined;
+      if (current === undefined) {
+        tried.push(`${describeTarget(target)} matched ${shown === false ? "a hidden element" : "an element that did not stay"}`);
         continue;
       }
       if (fingerprint !== undefined) {
-        const current = await locator.evaluate(fingerprintOf);
         // A role candidate matched its accessible name exactly; the visible text changes with the viewport (an icon-only sidebar entry, a short label), so only the tag and the recorded attributes must hold.
         const expected = target.kind === "role" ? { ...fingerprint, text: current.text } : fingerprint;
         if (!fingerprintHolds(expected, current)) {
