@@ -422,7 +422,8 @@ omniqa test
 ```
 
 A run replays the recordings: no model call unless the page changed; on the last run `9 passed` in 2.7 s, zero model calls.
-A step that no longer fits the page is planned again by the model and judged by the reviewer (a heal). `omniqa test` prints
+A step that no longer fits the page is planned again by the model, which is shown how the step was recorded, and judged by the
+reviewer (a heal). `omniqa test` prints
 each test's model calls on its line and the run's in the summary it ends with. `omniqa test --no-replay` makes the run
 agentic instead: it plans each step through the executor and checks each assert with the
 verifier, a model call per action of an `agent.do` step and one per `agent.assert` (about 2 to 4 per e2e test), none for an

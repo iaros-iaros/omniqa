@@ -4,7 +4,7 @@ import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
 import { productForModels } from "./product.ts";
-import { describeAction, describeTarget, fingerprintHolds, gapped, normalizeText, sameTarget, stepKey, VERBS, type Action, type Reaction, type RecordingStore, type Target, type Verb } from "./recording.ts";
+import { describeAction, describeTarget, fingerprintHolds, gapped, normalizeText, sameTarget, stepKey, targetName, VERBS, type Action, type Reaction, type RecordingStore, type Target, type Verb } from "./recording.ts";
 
 /** One row of the numbered element table the executor sees. */
 export interface SnapshotElement {
@@ -275,7 +275,7 @@ export const EXECUTOR_SYSTEM = `You operate a web page through a test runner to 
 You see a screenshot of the page as it is on screen, a numbered table of its interactive elements and its visible text. Reply with exactly one JSON action.
 Verbs: click (ref) | fill (ref, value = text to type, replacing the field) | select (ref, value = option label) | check (ref; value "off" to uncheck) | press (value = key such as Enter; ref optional) | upload (ref, value = file path) | navigate (value = url) | scroll (value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page) | wait (the page is still working: you are asked again once it has changed and come to rest, a minute at most) | done (the step is fully completed) | blocked (reason = why it cannot be completed on this page).
 Points: the table has no positions; the screenshot shows where things are. An action on an element (click, fill, select, check, upload, and press with a ref) also answers x and y, the centre of that element as you see it in the screenshot, in the screenshot's pixels from its top-left corner: it runs only when a click there lands on that element. Every other action answers x = -1 and y = -1. An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point.
-Rules: use refs from the table only. One action per reply. Take the most direct route. Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there. Say done as soon as the step's intent is satisfied, not before. Say blocked instead of guessing when nothing on the page serves the intent. Do not repeat an action from the taken list unless the page changed. When the control a step names changed nothing on the page, do not reach the step's goal another way (another control, a scroll to where it would have led, a navigate to its address): answer blocked. A row marked disabled cannot be acted on. While the page is still working (it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did), answer wait, again if it still is, never blocked and never another control. Where the control is disabled because the page needs something first (a field to fill, a box to tick), do that.`;
+Rules: use refs from the table only. One action per reply. Take the most direct route. Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there. Say done as soon as the step's intent is satisfied, not before. Say blocked instead of guessing when nothing on the page serves the intent. Do not repeat an action from the taken list unless the page changed. Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them. Act otherwise only where it does not, and what you did in place of a recorded action stands for it. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working. When the control a step names changed nothing on the page, do not reach the step's goal another way (another control, a scroll to where it would have led, a navigate to its address): answer blocked. A row marked disabled cannot be acted on. While the page is still working (it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did), answer wait, again if it still is, never blocked and never another control. Where the control is disabled because the page needs something first (a field to fill, a box to tick), do that.`;
 
 /** Added to the executor's verb list when a knowledge index is available. */
 export const SEARCH_VERB = `search (value = keywords): look up the product knowledge base (repo maps, crawled pages, memories of earlier runs); the hits appear in your next prompt. Use it when the page does not show how to reach the intent. Do not search twice for the same words.`;
@@ -505,11 +505,31 @@ function ties(recorded: Action[], replanned: Action[]): string[] {
   });
 }
 
-/** `previous` is the page the last action was performed on: without it the model cannot tell whether that action already did its job. `screenshot` is the size of the screenshot sent along, stated up front: the model answers its points in those pixels. */
-export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number }): string {
+/**
+ * A step's recorded actions as the executor is shown them: each element by every locator, as the reviewer reads it, and by its words
+ * where no locator holds any. One of several controls alike is recorded by its test id or its place in the page alone, and the table
+ * shows neither. An action the step has done is marked, and one taken marks one recorded. By their number alone the menu a phone
+ * opens first would pass for the link behind it, and the step could end before the link was clicked.
+ */
+function recordedLines(recorded: Action[], taken: Action[]): string[] {
+  const left = taken.filter((a) => !PASSIVE.has(a.verb));
+  return numbered(recorded, (was) => {
+    const at = left.findIndex((a) => sameAction(was, a));
+    if (at !== -1) left.splice(at, 1);
+    const words = targetName(was.targets ?? []) === undefined ? (was.fingerprint?.text ?? "") : "";
+    return `${withLocators(was)}${words === "" ? "" : ` (named ${JSON.stringify(words)})`}${at === -1 ? "" : " | done already"}`;
+  });
+}
+
+/**
+ * `previous` is the page the last action was performed on: without it the model cannot tell whether that action already did its job. `screenshot` is the size of the screenshot sent along, stated up front: the model answers its points in those pixels.
+ * `recorded` is how the step was recorded: by the step's words alone, a later run took another control that fits them than the recording has, and the reviewer failed a step that worked.
+ */
+export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number }, recorded: Action[] = []): string {
   return [
     `Step: ${intent}`,
     ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]),
+    ...(recorded.length === 0 ? [] : ["How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working):", ...recordedLines(recorded, taken)]),
     "Actions taken so far in this step:",
     ...numbered(taken),
     ...(previous === undefined ? [] : [lastAction(previous, snapshot)]),
@@ -801,7 +821,7 @@ export function createAgent(o: AgentOptions): Agent {
         return { status: "blocked", actions, reason, denied: reason };
       }
       const { width, height } = pngSize(shot.png);
-      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }), schema: DECISION_SCHEMA, images: [shot.png] });
+      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }, recorded), schema: DECISION_SCHEMA, images: [shot.png] });
       if (decision.verb === "done") return { status: "done", actions };
       if (decision.verb === "blocked") return { status: "blocked", actions, reason: decision.reason };
       if (decision.verb === "search") {

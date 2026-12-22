@@ -625,6 +625,86 @@ test("plan shows the executor the page before and after its last action", async 
   assert.match(a.calls[1]!.request.prompt, /Last action: the page went from http:\/\/app\/ to http:\/\/app\/cart\n/);
 });
 
+test("executorPrompt shows how a step was recorded, between its words and the actions taken: every action in order, its element by every locator, marked where it is done already; a step without a recording reads as before", () => {
+  const next = linkAt("Next", "body > main > a:nth-child(2)");
+  const email: Action = { verb: "fill", targets: [{ kind: "label", value: "Email" }], value: "a@b.test" };
+  const down: Action = { verb: "scroll", value: "down" };
+  const was = [next, { verb: "wait" } as Action, down, email, next];
+  const size = { width: 1280, height: 720 };
+  const shown = (taken: Action[], how = was) => executorPrompt("go on", taken, page([], "Shop"), undefined, undefined, undefined, size, how).split("\n");
+  const rest = ["Page: http://app/ — App", "Elements:", "Scroll: nothing more to scroll", "Visible text:", "Shop"];
+  assert.deepEqual(shown([next, { verb: "wait" }, down]), [
+    "Step: go on",
+    "Screenshot: 1280 × 720 pixels",
+    "How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working):",
+    '1. click role link "Next" (also text "Next", css "body > main > a:nth-child(2)") | done already',
+    "2. wait",
+    '3. scroll = "down"',
+    '4. fill label "Email" = "a@b.test"',
+    '5. click role link "Next" (also text "Next", css "body > main > a:nth-child(2)")',
+    "Actions taken so far in this step:",
+    '1. click role link "Next"',
+    "2. wait",
+    '3. scroll = "down"',
+    ...rest,
+  ]);
+  // What was done is marked, not how much was: a menu a phone opens first is not the link behind it, which is still to be clicked.
+  const marked = (...taken: Action[]) => shown(taken).flatMap((line) => /^(\d)\. .* \| done already$/.exec(line)?.[1] ?? []);
+  assert.deepEqual([marked(), marked(linkAt("Menu", "body > header > button")), marked(email), marked(next, email, next)], [[], [], ["4"], ["1", "4", "5"]]);
+  // One of several alike (every card has its Add to cart) is recorded by its place or its test id alone, and the table has neither: its words are named.
+  const card: Action = { verb: "click", targets: [{ kind: "testid", value: "add-2" }, { kind: "css", value: "body > ul > li:nth-child(2) > button" }], fingerprint: { tag: "button", text: "Add to cart" } };
+  assert.equal(shown([], [card])[3], '1. click testid "add-2" (also css "body > ul > li:nth-child(2) > button") (named "Add to cart")');
+  assert.equal(shown([], [{ ...card, fingerprint: { tag: "button", text: "" } }])[3], '1. click testid "add-2" (also css "body > ul > li:nth-child(2) > button")', "an icon without a word has none to name");
+  const plain = ["Step: go on", "Screenshot: 1280 × 720 pixels", "Actions taken so far in this step:", '1. click role link "Next"', ...rest];
+  assert.deepEqual([shown([next], []), executorPrompt("go on", [next], page([], "Shop"), undefined, undefined, undefined, size).split("\n")], [plain, plain]);
+});
+
+test("with replay off the executor is shown how the step was recorded, and of several controls that fit the step's words it takes the recorded one: the plan repeats the recording and no reviewer is asked", async () => {
+  // By the step's words alone a later run took another control than the one recorded, and the reviewer failed a test that had just passed.
+  const shop = page([el("e1", "button", "Add to cart and pay"), el("e2", "button", "Add to cart")]);
+  const run = async (data: Record<string, Record<string, Entry>>) => {
+    const { engine, performed } = fakeEngine([shop, page([], "Cart: 1 item")]);
+    const roles: Role[] = [];
+    // An executor that goes by its prompt, as a model does: the control the recorded action names, else the first that fits.
+    const models: Models = {
+      async complete<T>(role: Role, { prompt }: ModelRequest): Promise<T> {
+        roles.push(role);
+        if (role === "reviewer") return { verdict: "unsure", reasoning: "another control" } as T;
+        if (/^Actions taken so far in this step:\n1\./m.test(prompt)) return d("done") as T;
+        const named = /^1\. click text "([^"]+)"$/m.exec(prompt)?.[1] ?? ".*";
+        return d("click", new RegExp(`^(e\\d+) \\| button \\| ${named}$`, "m").exec(prompt)?.[1]) as T;
+      },
+    };
+    const { store } = memoryStore(data);
+    await createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, replay: false, missTimeout: 0, report: () => undefined }).do(INTENT);
+    return { clicked: performed.map((p) => p.ref), roles, data };
+  };
+  assert.deepEqual((await run({})).clicked, ["e1"], "without a recording the first control that fits the words");
+  assert.deepEqual(await run(recorded("Add to cart")), { clicked: ["e2"], roles: ["executor"], data: recorded("Add to cart") });
+});
+
+test("what a step has done of its recording is marked in each of the executor's prompts, replayed after a miss or planned with replay off; a control taken in place of a recorded one marks nothing", async () => {
+  const how = (a: ReturnType<typeof agentWith>, call: number) => /^How this step was done [^\n]*\n([^]*?)\nPage: /m.exec(a.calls[call]!.request.prompt)?.[1]?.split("\n");
+  const pages = [page([el("e1", "button", "Next")]), page([el("e1", "button", "Continue")], "Making your picture"), page([el("e1", "button", "Go on")], "Your picture is ready"), page([], "Your gallery")];
+  const data = (...actions: Action[]) => ({ t: { [KEY]: { intent: INTENT, actions } } });
+  const missed = agentWith({ pages, data: data(press("Next"), { verb: "wait" }, press("Continue")), script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] } });
+  await missed.agent.do(INTENT);
+  const was = ['1. click text "Next" | done already', "2. wait", '3. click text "Continue"', "Actions taken so far in this step:", '1. click text "Next"', "2. wait"];
+  assert.deepEqual(how(missed, 0), was, "the wait was replayed too, and is none of what counts as done");
+  assert.deepEqual(how(missed, 1), [...was, '3. click text "Go on"', "Last action: the address stayed and what is on screen changed"]);
+  const planned = agentWith({ pages, data: data(press("Next"), press("Continue")), replay: false, script: { executor: [d("click", "e1"), d("click", "e1")] } });
+  await planned.agent.do(INTENT);
+  assert.deepEqual([how(planned, 0), how(planned, 1)?.slice(0, 2)], [['1. click text "Next"', '2. click text "Continue"', "Actions taken so far in this step:", "none"], ['1. click text "Next" | done already', '2. click text "Continue"']]);
+  const first = agentWith({ pages, script: { executor: [d("click", "e1"), d("done")] } });
+  await first.agent.do(INTENT);
+  assert.doesNotMatch(first.calls.map((c) => c.request.prompt).join("\n"), /recorded|done already/, "nothing of it in a step without a recording");
+});
+
+test("the executor is told to do a step that has a recording as it was recorded, to its last action, and otherwise only where the page does not offer that; a recorded scroll or wait is no reason to scroll or wait now", () => {
+  // A recorded control renamed on a page whose next one has a control of the old name: the list alone would ask for that one too.
+  assert.match(EXECUTOR_SYSTEM, / Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them\. Act otherwise only where it does not, and what you did in place of a recorded action stands for it\. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working\. /);
+});
+
 test("an action the page already answered, answered again, is held back once: one click is what \"click the Next button\" asks for on a wizard whose every page has a Next", async () => {
   const wizard = (text: string) => page([el("e1", "button", "Next")], text);
   const pages = () => [wizard("Choose a style"), wizard("Choose an age"), wizard("Choose a voice"), wizard("Choose a name")];

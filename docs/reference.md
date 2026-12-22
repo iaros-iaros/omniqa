@@ -1448,7 +1448,10 @@ instead of 0. On a real product's production suite, 8 e2e tests took 18 calls in
 to hear that it was done). Measured before that: on another suite, 11 e2e tests took 31 calls and about 40 seconds with 6
 workers per agentic run, against 0 calls and 20 seconds replayed. API tests and the `logIn` and `signUp` fixtures do not ask a model and stay deterministic.
 
-The recordings stay the reference. A step whose fresh plan repeats its recording (a recorded locator candidate resolves to the
+The recordings stay the reference. Where a step that has one must be planned again, after a miss or on an agentic run, the
+executor is shown how it was recorded (its actions in order, each element by every locator that finds it, those this run has
+done marked) and told to do the same where the page still offers it: of several controls that fit the step's words it is to
+take the recorded one. A step whose fresh plan repeats its recording (a recorded locator candidate resolves to the
 element the executor chose, its fingerprint holding the way replay checks it; scrolls and waits aside; a click and a check of
 the same radio or checkbox are one action, since a model takes either to select it, and a value a model answers with a
 click counts for nothing, since a click reads none) ends there: the executor is not asked
@@ -1667,7 +1670,8 @@ already broken, or a change that only happened to fall into the wait) is put rig
 
 ### What the executor sees
 
-Every executor call carries a screenshot of the screen beside the numbered element table and the visible text; the table has
+Every executor call carries a screenshot of the screen beside the numbered element table and the visible text, and, for a
+step that has a recording, how it was done then ([agentic runs and cached runs](#agentic-runs-and-cached-runs)); the table has
 no positions. On the web the screenshot is taken again until two in a row are the same picture, for a second and a half at
 most, and the table is read again where it moved: a page in the middle of a transition (one step of a form sliding out for the next) is painted as it
 was while its elements are the new ones already, and a model shown that picture answers for the old page. An action on an element (`click`, `fill`, `select`, `check`, `upload`, and `press` with a ref) also names the point
