@@ -1176,9 +1176,14 @@ feedback: one round on top of the plan as it stands (a case found again by its t
 test), your approval, the keys step for the new variables, the knowledge build (its walks as each account) and `omniqa write` for what was added. An account taken out of the file is not
 handled: its cases fail to sign in, and `omniqa plan --feedback` is the way.
 
-A GitHub workflow passes a job only what its `env:` names, and an account can reach a project after `omniqa init`
-wrote its workflows: `omniqa doctor` (and the keys step, which runs it) names what a workflow lacks, with the line to
-add: `--  .github/workflows/omniqa-dev.yml does not pass OMNIQA_DEMO_EMAIL, OMNIQA_DEMO_PASSWORD to its jobs, …` (a tier's
+A GitHub workflow passes a job only what its `env:` names, and a variable can reach a project after `omniqa init`
+wrote its workflows: an account's, the mailbox's. The `plan` stage therefore writes OmniQA's own workflows again with
+the names the product now reads, beside the ones a file passes already, and says so under `Workflows`: a row for each
+file (`.github/workflows/omniqa-dev.yml  passes OMNIQA_DEMO_EMAIL and OMNIQA_DEMO_PASSWORD to its jobs`) and the one
+step that is left, the secrets under Settings → Secrets and variables → Actions. A workflow changed since OmniQA wrote
+it is left as it is, and a step prints the lines to paste under `env:` in each of its jobs. `omniqa doctor` (and the
+keys step, which runs it) names what a workflow still lacks, with the line to add:
+`--  .github/workflows/omniqa-dev.yml does not pass OMNIQA_DEMO_EMAIL, OMNIQA_DEMO_PASSWORD to its jobs, …` (a tier's
 workflow, where the jobs are; the workflow that starts the tiers hands its secrets over whole). A GitLab job gets every
 variable of its project.
 
@@ -1281,7 +1286,8 @@ only addresses that start so). For a service OmniQA reads, the `plan` stage asks
 `product.yaml` has none: `Your team's tests read mail through Mailpit (MAILPIT_BASE_URL, MAILPIT_USER, MAILPIT_PASS,
 MAIL_DOMAIN): use the same mailbox? [Y/n]`. Yes appends the service's line (with `shop_omniqa_{random}` as the address's
 own part), adds the names to `.env.example` and prints the steps that give them values: copy them from the team's tests'
-`.env`, and add them where the CI host keeps its variables (on GitHub, also to the env of the test jobs). For another
+`.env`, and add them where the CI host keeps its variables (on GitHub the workflows are written again with the names,
+as for an account's, and the step that is left stands under `Workflows`). For another
 service it prints the two steps that read it: write `.omniqa/mailbox.ts`, and add a `custom` line.
 
 ### Hosts the product links to

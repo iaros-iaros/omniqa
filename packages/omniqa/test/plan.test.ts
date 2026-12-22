@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildPlan, createModels, docName, isSignInPage, loadConfig, loadProduct, openTranscript, parsePlan, readState, recordKnowledge, recordOnboarding, recordPlan, withReview, writePlan, type Plan } from "@omniqa/core";
 import { brief, groundwork, missingEnvNames, planLines, reviewerText, runStages } from "../src/commands/plan.ts";
+import { ciFiles, storedAnswers, type Answers } from "../src/commands/init.ts";
 import { createPlanner, OutOfSteps, PLAN_BUDGET, PLAN_PART_CALLS, signInFacts } from "../src/planner.ts";
 
 /** The planner's calls in the fixture project, whose product.yaml names the team's own tests: room for a plan written in parts. */
@@ -34,6 +35,8 @@ const GUEST_ONLY = "    none  No signed-in page is tested, and what changes or d
 const APPROVE = "  › Approve this plan? [y/N/feedback] ";
 const APPROVED = "  ✔ Plan approved: tests/plan.md is the suite's index.";
 const keys = (...names: string[]): string => `\n  Keys  add these lines to .env, then run omniqa init again (it resumes at the keys stage)\n${names.map((n) => `    ${n}=\n`).join("")}`;
+/** What the plan stage says of the dev tier's GitHub workflow once it is written again with the two variables of an account: its row, and the step that is left. */
+const WORKFLOWS = (email: string, password: string): string[] => ["  Workflows", `    .github/workflows/omniqa-dev.yml  passes ${email} and ${password} to its jobs`, `    1  add the secrets ${email} and ${password} under Settings → Secrets and`, "       variables → Actions, each with the value it has in .env", ""];
 /** `text` as the source of a pattern. */
 const rx = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
@@ -461,7 +464,7 @@ test("the plan stage looks for a test account before it asks: one a document spe
   const r = await runCliWith(["init"], own, ["y", "y"], env);
   // The account's variables are not in .env yet: the keys step stops there, naming them.
   assert.equal(r.code, 1, r.stdout + r.stderr);
-  const where = new RegExp(`\\n    index  \\d+ chunks?  from \\d+ files?\\n\\n  Test accounts\\n  › Found a test account in ([^\\n]*handbook\\.md › Test users)\\. Add it as "demo", role member\\? \\[Y/n\\] \\n${rx(PLANNING)}up to 3 rounds\\n`).exec(r.stdout)?.[1];
+  const where = new RegExp(`\\n    index  \\d+ chunks?  from \\d+ files?\\n\\n  Test accounts\\n  › Found a test account in ([^\\n]*handbook\\.md › Test users)\\. Add it as "demo", role member\\? \\[Y/n\\] \\n${rx(WORKFLOWS("OMNIQA_DEMO_EMAIL", "OMNIQA_DEMO_PASSWORD").map((line) => `${line}\n`).join(""))}${rx(PLANNING)}up to 3 rounds\\n`).exec(r.stdout)?.[1];
   assert.ok(where !== undefined, r.stdout + r.stderr);
   assert.equal(await readFile(join(own, ".omniqa", "test-accounts.yaml"), "utf8"), `${ACCOUNTS_HEAD}demo: { email: $OMNIQA_DEMO_EMAIL, password: $OMNIQA_DEMO_PASSWORD }   # role member; values: ${where}\n`);
   assert.doesNotMatch(r.stdout, /No test account found|No signed-in page is tested/);
@@ -612,6 +615,59 @@ test("the plan stage offers a Mailosaur box by its server's id and its key; for 
   assert.equal(await readFile(yaml, "utf8"), original);
 });
 
+test("the plan stage writes OmniQA's own GitHub workflows again with the variables the product now reads, so that their jobs get them: an account's, then the mailbox's beside them, and what is left to do is the secrets' page; a workflow changed since OmniQA wrote it is left as it is, with the lines to add", async () => {
+  const own = await fakeProject(site.url, models);
+  const DEV = ".github/workflows/omniqa-dev.yml";
+  const workflow = join(own, DEV);
+  const stored = storedAnswers((await readState(own)).onboarding?.answers) as Answers;
+  const rendered = (...names: string[]): string => ciFiles(stored, { root: "", dir: "" }, ["OPENAI_API_KEY", ...names])[DEV] as string;
+  assert.equal(await readFile(workflow, "utf8"), rendered(), "the fixture's workflow is the one init wrote");
+  const plan = async (input: string[] = []): Promise<string> => {
+    models.script("planner", [decide("write_plan", devSuite), done("w")]);
+    models.script("review-plan", [approve]);
+    const r = await runCliWith(["plan"], own, input, { ...env, OMNIQA_DEMO_PASSWORD: "pw-secret-1" });
+    assert.doesNotMatch(r.stdout + r.stderr, /pw-secret-1/);
+    return r.stdout;
+  };
+  const PAGE = "under Settings → Secrets and variables → Actions";
+
+  // An account its owner added to the file: the tier's jobs are given its variables.
+  const accounts = join(own, ".omniqa", "test-accounts.yaml");
+  await writeFile(accounts, "demo: { email: $OMNIQA_DEMO_EMAIL, password: $OMNIQA_DEMO_PASSWORD }   # role member\n");
+  const first = await plan();
+  assert.equal(await readFile(workflow, "utf8"), rendered("OMNIQA_DEMO_EMAIL", "OMNIQA_DEMO_PASSWORD"));
+  assert.ok(first.includes(`\n  Workflows\n    ${DEV}  passes OMNIQA_DEMO_EMAIL and OMNIQA_DEMO_PASSWORD to its jobs\n`), first);
+  assert.match(flat(first), new RegExp(rx(` to its jobs 1 add the secrets OMNIQA_DEMO_EMAIL and OMNIQA_DEMO_PASSWORD ${PAGE}, each with the value it has in .env `)));
+
+  // The mailbox the team's tests read comes next: its names stand beside the ones the workflow passes already.
+  const team = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
+  await mkdir(join(team, "helpers"), { recursive: true });
+  await writeFile(join(team, "helpers", "mailbox.ts"), "export const mailbox = { url: process.env.MAILPIT_BASE_URL };\nexport const address = (tag: string) => `shop_${tag}@${process.env.MAIL_DOMAIN}`;\n");
+  await writeFile(join(team, "confirm.spec.ts"), 'test("A new member confirms the email", async () => { await readLetter(address("c")); });\n');
+  await gitIn(team, "init", "-q");
+  await gitIn(team, "add", "-A");
+  await gitIn(team, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "suite");
+  const yaml = join(own, ".omniqa", "product.yaml");
+  await writeFile(yaml, `${await readFile(yaml, "utf8")}test_repos: [${team}]\n`);
+  models.script("read-tests", [decide("report", { accounts: [], practices: [], mailbox: { service: "Mailpit", file: "helpers/mailbox.ts", url: "MAILPIT_BASE_URL", user: "", password: "", id: "", domain: "MAIL_DOMAIN", start: "shop" } })]);
+  const second = await plan(["y"]);
+  assert.equal(await readFile(workflow, "utf8"), rendered("OMNIQA_DEMO_EMAIL", "OMNIQA_DEMO_PASSWORD", "MAILPIT_BASE_URL", "MAIL_DOMAIN"));
+  // The mailbox's own steps end with the values of .env: the secrets' page is said once, under the workflow that now reads them.
+  assert.match(flat(second), new RegExp(rx(` 1 copy the values of MAILPIT_BASE_URL and MAIL_DOMAIN from the .env of shop-e2e into .env Workflows ${DEV} passes MAILPIT_BASE_URL and MAIL_DOMAIN to its jobs 1 add the secrets MAILPIT_BASE_URL and MAIL_DOMAIN ${PAGE}, each with the value it has in .env `)));
+
+  // Nothing new to pass: nothing is written and nothing is said.
+  assert.doesNotMatch(await plan(), /Workflows/);
+
+  // A workflow with a line of its owner's is theirs: it is left, and the lines it lacks are printed to paste.
+  const mine = `${await readFile(workflow, "utf8")}# a line of my own\n`;
+  await writeFile(workflow, mine);
+  await writeFile(accounts, `${await readFile(accounts, "utf8")}pro: { email: "pro@shop.test", password: $SHOP_PRO_PASSWORD }   # role member\n`);
+  const fourth = await plan();
+  assert.equal(await readFile(workflow, "utf8"), mine);
+  assert.match(flat(fourth), new RegExp(rx(` Workflows 1 add the secret SHOP_PRO_PASSWORD ${PAGE}, with the value it has in .env 2 add to ${DEV}, under env: in each of its jobs (the file was changed since OmniQA wrote it, so it is left as it is): SHOP_PRO_PASSWORD: \${{ secrets.SHOP_PRO_PASSWORD }} `)));
+  assert.ok(fourth.includes("\n          SHOP_PRO_PASSWORD: ${{ secrets.SHOP_PRO_PASSWORD }}\n"), fourth);
+});
+
 test("where no test account is found, a suite of the team's that was not read whole is named as such, not among what was looked in", async () => {
   const own = await fakeProject(site.url, models);
   const team = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
@@ -649,9 +705,9 @@ test("at a terminal the plan stage waits where no test account is found: an acco
   };
   const code = await runStages(own, "plan", { reader, out: (l) => lines.push(l), log: () => undefined, command: "init", terminal: true });
   assert.equal(code, 0, lines.join("\n"));
-  // The block is the accounts' own: what the look found, what to do now, and the line the Enter is typed on. The account added meanwhile signs in, so nothing more is said of it.
+  // The block is the accounts' own: what the look found, what to do now, and the line the Enter is typed on. The account added meanwhile signs in, so nothing more is said of it there: its variables are the workflow's to pass.
   const at = lines.indexOf("  Test accounts");
-  assert.deepEqual(lines.slice(at - 1, at + 6), ["", "  Test accounts", "    No test account found in the repository or the documents.", "    Add accounts to .omniqa/test-accounts.yaml now and press Enter, or press Enter to go on as a", "    guest only.", "", `${PLANNING}up to 3 rounds`], lines.join("\n"));
+  assert.deepEqual(lines.slice(at - 1, at + 11), ["", "  Test accounts", "    No test account found in the repository or the documents.", "    Add accounts to .omniqa/test-accounts.yaml now and press Enter, or press Enter to go on as a", "    guest only.", "", ...WORKFLOWS("OMNIQA_LATE_EMAIL", "OMNIQA_LATE_PASSWORD"), `${PLANNING}up to 3 rounds`], lines.join("\n"));
   assert.deepEqual(asked, ["  › ", APPROVE]);
   assert.match(models.lastPrompt("review-plan"), /\nSign-in: a test signs in as a product\.yaml account \(late\) through its login step/);
   assert.match(await readFile(join(own, ".env.example"), "utf8"), /\nOMNIQA_LATE_EMAIL=\nOMNIQA_LATE_PASSWORD=\n$/);

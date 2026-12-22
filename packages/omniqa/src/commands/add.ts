@@ -15,7 +15,7 @@ import { lineReader } from "../prompt.ts";
 import { bold, dim, key, noteLines, promptLine, questionLines, table, todo, type Question } from "../ui.ts";
 import { selectCases } from "../writer.ts";
 import { CI_TIERS, GITLAB_CI, groupJobsFile, TEST_WORKFLOW, tierCi, tierWorkflow } from "../jobs.ts";
-import { ciFiles, ciTiers, COMPOSE_FILE, COMPOSE_LINE, composeText, DEVICES_HINT, devicesOf, devicesQuestion, ENVIRONMENT_NAME, HOOKS_NOTE, machineZone, mergeGitignore, placeOf, scheduleToDos, secretNamesOf, secretsOf, storedAnswers, visualDockerOf, VISUAL_MODELS, visualModelLine, VISUAL_PAGES_QUESTION, VISUAL_WHERE_HINT, VISUAL_WHERE_QUESTION, visualPagesOf, WEB_PROJECTS, type Answers, type WebDevice } from "./init.ts";
+import { ciFiles, ciTiers, COMPOSE_FILE, COMPOSE_LINE, composeText, DEVICES_HINT, devicesOf, devicesQuestion, HOOKS_NOTE, machineZone, mergeGitignore, placeOf, scheduleToDos, secretNamesOf, secretsOf, storedAnswers, visualDockerOf, VISUAL_MODELS, visualModelLine, VISUAL_PAGES_QUESTION, VISUAL_WHERE_HINT, VISUAL_WHERE_QUESTION, visualPagesOf, WEB_PROJECTS, type Answers, type WebDevice, withEnvironments } from "./init.ts";
 import { approvalStage, missingModelKeys, modelKeyLines, pageByDefault, planStage, stageHeader, type StageOptions } from "./plan.ts";
 import { runEnv } from "./test.ts";
 import { writeCases } from "./write.ts";
@@ -442,14 +442,11 @@ const toDo = (o: StageOptions): void => {
 
 /** The project's environments as a CI file is rendered for them: as they are now, where every name is one a job can take. */
 function environmentsNow(product: Product, stored: Answers, notes: Note[]): Answers {
-  // The files are rendered for the project's environments as they are now, not the ones init was answered with. A loaded
-  // url may hold a resolved credential, so these stay in memory: ciFiles writes environment names, never their urls (a
-  // url only says whether a runner can reach it), and state.json keeps the environments init stored.
-  const environments = Object.entries(product.environments).map(([name, e]) => ({ name, url: e.url, tier: e.tier, explore: e.explore, mutations: e.mutations }));
-  // The loader takes any key, and a name init would not take (a space, a colon) would split a job's command or break its YAML.
-  const named = environments.every((e) => ENVIRONMENT_NAME.test(e.name));
-  if (!named) notes.push(["An environment of .omniqa/product.yaml has a name a CI job cannot take (letters, digits, ., _ and - only), so the CI files are written for the environments omniqa init was answered with."]);
-  return named ? { ...stored, environments } : stored;
+  // The files are rendered for the project's environments as they are now, not the ones init was answered with:
+  // state.json keeps the environments init stored.
+  const current = withEnvironments(product, stored);
+  if (current === undefined) notes.push(["An environment of .omniqa/product.yaml has a name a CI job cannot take (letters, digits, ., _ and - only), so the CI files are written for the environments omniqa init was answered with."]);
+  return current ?? stored;
 }
 
 /** What `omniqa add api` does; 0 when it is done or nothing was left to do (a plan left a draft too), 1 where the approval's round of feedback failed (its line says so). Throws with the line that stops it. */

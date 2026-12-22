@@ -4,10 +4,10 @@ import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep as pathSep } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { ACCOUNTS_FILE, addAccounts, canRead, changelogGitEnv, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, docLinkProblem, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, repoNameOf, RUNS_DIR, sshUrlOf, TEST_REPO_TOKEN, testsGitEnv, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Provider, type Role, type Tier } from "@omniqa/core";
+import { ACCOUNTS_FILE, addAccounts, canRead, changelogGitEnv, DEFAULT_KEY_ENV, DEVICE_PLATFORMS, docLinkProblem, git, loadConfig, ONBOARDING_STAGES, parseRemote, PRODUCT_FILE, readmeHasBlock, readState, README_FILE, readVisualPages, recordOnboarding, remoteUrl, repoNameOf, RUNS_DIR, sshUrlOf, TEST_REPO_TOKEN, testsGitEnv, transcriptName, tierOf, VISUAL_DIR, visualPagesText, writeReadme, type DevicePlatform, type DeviceRunnerKind, type Effort, type OnboardingStage, type Product, type Provider, type Role, type Tier } from "@omniqa/core";
 import { deploySetup, FINE_GRAINED, GITLAB_FREE, type DeployFrom, type DeploySetup } from "../deploy-setup.ts";
 import { SECRETS_PAGE, CI_TIERS, DEPLOY_WORKFLOW, GITHUB_INSTALL, GITHUB_INSTALL_OMNIQA, GITLAB_CI, GITLAB_IMAGE, GITLAB_INSTALL, GITLAB_INSTALL_OMNIQA, GITLAB_PUSH, gitlabTags, GROUP_JOB, groupJobsFile, groupsPipelineFile, hasWriteJob, INSTALL_COMMENT, RUNNER_TAG, TEST_WORKFLOW, tierCi, tierWorkflow, WRITE_WORKFLOW, writeJobGitlab, writeWorkflow } from "../jobs.ts";
-import { accountsOwed, addedLine, unwalkedLine } from "../accounts.ts";
+import { accountsOwed, addedLine, productVars, unwalkedLine } from "../accounts.ts";
 import { linkOmniqa, PACKAGE_DIR } from "../link.ts";
 import { lineReader, type LineReader } from "../prompt.ts";
 import { projectCi } from "./doctor.ts";
@@ -1354,6 +1354,50 @@ const { out, log, progress } = sinks;
  * ponytail: read off the workflow's text; secrets that reach a job another way (an environment's, a reusable workflow's `secrets: inherit`) are not seen, and the user adds them to the written job.
  */
 export const secretsOf = (workflow: string): string[] => [...new Set([...workflow.matchAll(/\$\{\{\s*secrets\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)].map((m) => m[1] as string))];
+
+/**
+ * The stored answers with the project's environments as they are now, which a CI file is rendered for: a loaded url may
+ * hold a resolved credential, so these stay in memory (ciFiles writes environment names, never their urls: a url only says
+ * whether a runner can reach it). Undefined where a name is one a CI job cannot take: the loader takes any key, and a
+ * space or a colon would split a job's command or break its YAML.
+ */
+export function withEnvironments(product: Product, stored: Answers): Answers | undefined {
+  const environments = Object.entries(product.environments).map(([name, e]) => ({ name, url: e.url, tier: e.tier, explore: e.explore, mutations: e.mutations }));
+  return environments.every((e) => ENVIRONMENT_NAME.test(e.name)) ? { ...stored, environments } : undefined;
+}
+
+/** The secrets a workflow passes whatever the project names: GitHub's own token, and the two of a deploy's run. */
+const GIVEN_SECRETS = ["GITHUB_TOKEN", "PRODUCT_REPO_TOKEN", "SLACK_WEBHOOK_URL"];
+
+/**
+ * A GitHub job reads only what its env names, and a variable can reach a project after init wrote its workflows (an
+ * account, the mailbox). Each workflow of OmniQA's that passes secrets and lacks a name the product reads is written again
+ * with it, beside the names it passes already. A workflow is OmniQA's own where it is what init writes for the stored
+ * answers, or for them with the environments as they are now, with the names the file itself passes; any other is its
+ * owner's, and is left. Returns the workflows that lacked a name, each with the names and whether it was written. A GitLab
+ * job gets every variable of its project, and a project that keeps no answers of init has its files left to omniqa doctor.
+ */
+export async function passVars(cwd: string, product: Product): Promise<{ rel: string; names: string[]; written: boolean }[]> {
+  const stored = storedAnswers((await readState(cwd)).onboarding?.answers);
+  if (stored?.ci !== "github") return [];
+  const place = await placeOf(cwd);
+  const vars = productVars(cwd);
+  const current = withEnvironments(product, stored);
+  const answers = current === undefined ? [stored] : [stored, current];
+  const lacking: { rel: string; names: string[]; written: boolean }[] = [];
+  for (const rel of new Set(answers.flatMap((a) => Object.keys(ciFiles(a, place, []))))) {
+    const disk = await readFile(join(cwd, rel), "utf8").catch(() => undefined);
+    const passed = secretsOf(disk ?? "").filter((name) => !GIVEN_SECRETS.includes(name));
+    // A workflow that passes no secret by name has no job that reads one: the one that starts the tiers, the scheme page's.
+    if (disk === undefined || passed.length === 0) continue;
+    const names = vars.filter((name) => !new RegExp(`^\\s+${name}:`, "m").test(disk));
+    if (names.length === 0) continue;
+    const own = answers.find((a) => ciFiles(a, place, passed)[rel] === disk);
+    if (own !== undefined) await writeFile(join(cwd, rel), ciFiles(own, place, [...passed, ...names])[rel] as string);
+    lacking.push({ rel, names, written: own !== undefined });
+  }
+  return lacking;
+}
 
 /**
  * `omniqa init --jobs`: the CI job a project set up before it existed is missing, and nothing else: the job that writes the

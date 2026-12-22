@@ -13,6 +13,7 @@ import { pageRenderer, SAVE_IT } from "../knowledge.ts";
 import { selectCases, writingEnvironment } from "../writer.ts";
 import { lineReader, type LineReader } from "../prompt.ts";
 import { envNames, runDoctor } from "./doctor.ts";
+import { passVars } from "./init.ts";
 import { planAdd } from "./plan-add.ts";
 import { askOnPage, planReview, reviewPlan } from "./plan-review.ts";
 import { writeBudget, writeCases } from "./write.ts";
@@ -341,6 +342,9 @@ const indented = (text: string): string[] => wrap(text, width() - 4).map((line) 
 /** A value in product.yaml: a variable as it is, anything else quoted. */
 const yamlValue = (v: string): string => (v.startsWith("$") ? v : JSON.stringify(v));
 
+/** A step of what is left to do, behind its number. */
+const step = (n: number, text: string): string[] => table([[String(n), text]], { paint: [dim, todo] });
+
 /** `A, B and C`. */
 const listed = (names: string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
@@ -371,7 +375,7 @@ async function offerMailbox(cwd: string, o: StageOptions, product: Product): Pro
   const service = (Object.keys(OFFERED) as (keyof typeof OFFERED)[]).find((s) => read.service.toLowerCase().includes(s));
   if (service === undefined) {
     const steps = [`write ${MAILBOX_FILE}, which reads a test's letters (docs/reference.md#a-mailbox)`, `add mailbox: { service: custom, address: ${JSON.stringify(address(read.domain ?? "<domain>"))} } to ${PRODUCT_FILE}`];
-    say(o, [...indented(`Your team's tests read mail through ${read.service} (${read.repo} › ${read.file}), which OmniQA has no reader of. To plan the flows a letter proves:`), ...table(steps.map((step, i) => [String(i + 1), step]), { paint: [dim, todo] })]);
+    say(o, [...indented(`Your team's tests read mail through ${read.service} (${read.repo} › ${read.file}), which OmniQA has no reader of. To plan the flows a letter proves:`), ...steps.flatMap((text, i) => step(i + 1, text))]);
     return false;
   }
   const { name, keys, needs } = OFFERED[service];
@@ -394,14 +398,32 @@ async function offerMailbox(cwd: string, o: StageOptions, product: Product): Pro
   await writeFile(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`);
   await nameVars(cwd, names);
   const ci = (await readState(cwd)).onboarding?.answers?.ci;
-  // The password, the key or the token: masked where the CI host can.
+  // The password, the key or the token: masked where the CI host can. On GitHub the names go into the workflows, and their
+  // secrets are said with them (workflowLines).
   const masked = written.some(([, part]) => part === "password") ? `, ${(found.password as string).slice(1)} masked` : "";
   const steps = [
     ...(names.length === 0 ? [] : [`copy the values of ${listed(names)} from the .env of ${found.repo} into .env`]),
-    ...(names.length === 0 ? [] : ci === "gitlab" ? [`add them under ${SECRETS_PAGE.gitlab}${masked}`] : ci === "github" ? [`add them under ${SECRETS_PAGE.github}, and to the env of the test jobs in .github/workflows (${names[0]}: \${{ secrets.${names[0]} }})`] : []),
+    ...(names.length === 0 || ci !== "gitlab" ? [] : [`add them under ${SECRETS_PAGE.gitlab}${masked}`]),
   ];
-  say(o, [...table([[PRODUCT_FILE, line]], { paint: [key] }), ...table(steps.map((step, i) => [String(i + 1), step]), { paint: [dim, todo] })]);
+  say(o, [...table([[PRODUCT_FILE, line]], { paint: [key] }), ...steps.flatMap((todoText, i) => step(i + 1, todoText))]);
   return true;
+}
+
+/**
+ * What the plan stage says of the GitHub workflows that lacked a variable the product reads: a row for each one it wrote
+ * again, then what is left to do, a step each: the secrets where GitHub keeps them, and for a workflow that is its
+ * owner's the lines to paste.
+ */
+function workflowLines(files: Awaited<ReturnType<typeof passVars>>): string[] {
+  if (files.length === 0) return [];
+  const names = [...new Set(files.flatMap((f) => f.names))];
+  const left = files.filter((f) => !f.written);
+  return [
+    ...heading("Workflows"),
+    ...table(files.filter((f) => f.written).map((f) => [f.rel, `passes ${listed(f.names)} to its jobs`]), { paint: [key] }),
+    ...step(1, `add the secret${names.length === 1 ? "" : "s"} ${listed(names)} under ${SECRETS_PAGE.github}, ${names.length === 1 ? "" : "each "}with the value it has in .env`),
+    ...left.flatMap((f, i) => [...step(i + 2, `add to ${f.rel}, under env: in each of its jobs (the file was changed since OmniQA wrote it, so it is left as it is):`), ...f.names.map((name) => `          ${name}: \${{ secrets.${name} }}`)]),
+  ];
 }
 
 const firstLine = (text: string) => text.split("\n")[0] || "failed";
@@ -561,6 +583,8 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
       loadEnv = await tolerantEnv(cwd, env);
       product = await loadProduct(cwd, loadEnv);
     }
+    // A GitHub job reads only what its env names: OmniQA's own workflows are written again with what the product reads now.
+    say(o, workflowLines(await passVars(cwd, product)));
   }
   const planner = await createPlanner({ cwd, env: loadEnv, config, product, models, transcript, log: o.progress ?? o.log });
   try {
