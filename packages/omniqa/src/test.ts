@@ -5,7 +5,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { requestApi, type APIRequestContext, type APIResponse, type ContextOptions } from "@omniqa/browser";
 import { accountOn, MAILBOX_SHAPE, type Mailbox, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type DeviceEngine } from "@omniqa/device";
-import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hostPatterns, linkedPatterns, pageApi, seedContext, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
+import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hostPatterns, linkedPatterns, pageApi, seedContext, SIGNED_UP, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
 import { createAdmin, type Admin } from "./admin.ts";
 import { authFile, heardApi, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
 import { browserFor, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
@@ -169,9 +169,6 @@ const pathOf = (url: string): string => {
 
 /** The request client with each call on film: the method, the path, the status that came back. */
 const filmedApi = (api: APIRequestContext, film: Filming["film"]): APIRequestContext => heardApi(api, (method, response) => film.request(method, pathOf(response.url()), response.status()));
-
-/** How a line names the account a test signed up: it has no name in product.yaml. */
-const SIGNED_UP = "the account the test signed up";
 
 /** The account a test's signUp signed up, by the test's info: what its admin steps act on. */
 const members = new WeakMap<TestInfo, { id?: string; email: string; username: string }>();

@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { changeHunks, changeSetLines, planPath, productSummary, readInstructions, readPlan, recordingPath, recordTests, redactor, REVIEW_SCHEMA, secretValues, stepKey, testTitle, withReview, writePlan, type Budgeted, type CaseStatus, type ChangeSet, type Environment, type JsonSchema, type OmniqaConfig, type Product, type Recording, type ReviewVerdict, type Transcript, productSecrets } from "@omniqa/core";
+import { adminLine, loadAdmin } from "./admin.ts";
 import { loadSkill } from "./skills.ts";
 import { caseFacts, checkSteps, findTest, otherCase, recordedStepLines, renderE2eTest, runCase, STEPS_SCHEMA, writeBlock, type Selected, type TestStep } from "./writer.ts";
 
@@ -26,6 +27,8 @@ export const FIX_SCHEMA: JsonSchema = {
 };
 
 const unregex = (s: string): string => s.replace(/\\(.)/g, "$1");
+/** An admin step's arguments back from the line the writer wrote: its bare names in quotes again, then JSON. */
+const argsBack = (literal: string): TestStep["args"] => JSON.parse(literal.replace(/"(?:[^"\\]|\\.)*"|([A-Za-z_$][\w$]*)(?=:)/g, (text, name?: string) => (name === undefined ? text : JSON.stringify(name)))) as TestStep["args"];
 const ROOT_URL = 'await expect(page).toHaveURL((url) => url.pathname === "/");';
 /** The root check of tests written before the path form; read back as the root so a rewrite renders it as a path. */
 const OLD_ROOT_URL = "await expect(page).toHaveURL(/^https?:\\/\\/[^/]+\\/?([?#]|$)/);";
@@ -51,11 +54,20 @@ export function parseSteps(block: string): TestStep[] | undefined {
     const opened = /^await mail\.open\((?:undefined|\/((?:[^/\\]|\\.)*)\/i), \/((?:[^/\\]|\\.)*)\/i\);$/.exec(line);
     const expected = /^await mail\.expect\(\/((?:[^/\\]|\\.)*)\/i(?:, (".*"))?\);$/.exec(line);
     const code = /^await mail\.code\((?:\/((?:[^/\\]|\\.)*)\/i)?\);$/.exec(line);
-    if (goto !== undefined) steps.push({ kind: "goto", value: goto });
+    const admin = /^await admin\(("(?:[^"\\]|\\.)*")(?:, (\{ .* \}))?\);$/.exec(line);
+    if (admin !== null) {
+      try {
+        steps.push({ kind: "admin", value: JSON.parse(admin[1] as string) as string, ...(admin[2] === undefined ? {} : { args: argsBack(admin[2]) }) });
+      } catch {
+        return undefined;
+      }
+    } else if (goto !== undefined) steps.push({ kind: "goto", value: goto });
     else if (wrong !== undefined) steps.push({ kind: "wrongPassword", value: wrong });
     else if (loginError !== undefined) steps.push({ kind: "loginError", value: unregex(loginError) });
     else if (login !== undefined) steps.push({ kind: "login", value: login });
-    else if (line === "await signUp();") steps.push({ kind: "signUp", value: "" });
+    else if (line === "await signUp();" || line === "const member = await signUp();") steps.push({ kind: "signUp", value: "" });
+    else if (line === "await logIn(member);") steps.push({ kind: "loginAgain", value: "" });
+    else if (/^(?:const loginError = )?await logIn\(member, \{ expect: "failure" \}\);$/.test(line)) steps.push({ kind: "loginRefused", value: "" });
     else if (intent !== undefined) steps.push({ kind: "do", value: intent });
     else if (claim !== undefined) steps.push({ kind: "assert", value: claim });
     else if (line === ROOT_URL || line === OLD_ROOT_URL) steps.push({ kind: "expectUrl", value: "/" });
@@ -130,7 +142,7 @@ const firstLine = (text: string) => text.split("\n")[0] || "";
  * A test's steps for the fixer, without numbers: a run counts the do and assert steps alone, so a failure's `step 1` is the second
  * line of a list that counts the goto, and the fixer's reasoning, which a person reads under the summary's `Step 1`, said `step 2`.
  */
-const listed = (steps: TestStep[]): string[] => steps.map((s) => `- ${s.kind} ${JSON.stringify(s.value)}`);
+const listed = (steps: TestStep[]): string[] => steps.map((s) => `- ${s.kind} ${JSON.stringify(s.value)}${s.args === undefined ? "" : ` args ${JSON.stringify(s.args)}`}`);
 
 /** The fixer: the writer role with skills/fix-test.md decides intended, regression or unsure; an intended rewrite is written, re-run with explore allowed and judged by the test reviewer against the case and the change, up to three rounds. */
 export async function createFixer(o: FixerOptions): Promise<Fixer> {
@@ -145,6 +157,10 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
   /** The writer's rule: no account value or env value the config names in a step or a fixme comment. */
   const secrets = [...secretValues(config, o.env), ...productSecrets(product)];
   const hide = redactor(secrets);
+  /** The actions an admin step may name, where the project has `.omniqa/admin.ts`. */
+  const admin = (await loadAdmin(cwd))?.actions;
+  /** The actions, for a prompt about a test that has an admin step. */
+  const adminFacts = (steps: TestStep[]): string[] => (admin !== undefined && steps.some((x) => x.kind === "admin") ? [adminLine(admin)] : []);
   const system = (text: string) => [text.trim(), productSummary(product, config.projects), ...(instructions === undefined ? [] : [`Project instructions (.omniqa/instructions.md):\n${instructions}`])].join("\n\n");
   const mapped = new Set(o.mappedFiles ?? o.changeSet.files.filter((f) => f.patch !== undefined).map((f) => f.path));
   const change = [...changeSetLines(o.changeSet), "Hunks of the mapped files:", changeHunks(o.changeSet, { only: mapped, cap: MAX_HUNKS }), "", "Knowledge sections the sync rewrote:", o.knowledge.trim() || "none"];
@@ -153,6 +169,7 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
     caseFacts(s),
     `Steps of the test (${rel}):`,
     ...listed(steps),
+    ...adminFacts(steps),
     `Failure: ${failure}`,
     `Change set: ${change[0]}`,
     ...change.slice(1),
@@ -224,7 +241,7 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
             if (fix.decision !== "intended") throw new Decided(fix);
             let steps: TestStep[];
             try {
-              steps = checkSteps(fix.steps, accounts, secrets, product.mailbox !== undefined);
+              steps = checkSteps(fix.steps, accounts, secrets, product.mailbox !== undefined, admin);
               await writeBlock(c, file, renderE2eTest(c, steps), "e2e");
             } catch (err) {
               out(`  ${c.id} round ${round}: intended — ${firstLine(fix.reasoning)}; rewrite ${firstLine((err as Error).message)}`);
@@ -250,6 +267,7 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
             const facts = [
               caseFacts(s),
               productSummary(product).split("\n")[1] as string,
+              ...adminFacts(d.steps),
               `Test (${rel}):`,
               renderE2eTest(c, d.steps),
               "The product change the test was rewritten for:",

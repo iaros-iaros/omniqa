@@ -141,6 +141,9 @@ export async function loginError(page: PageLike): Promise<string> {
   return "";
 }
 
+/** How a line names the account a test signed up, which has no name in product.yaml: what `expectLogin` is given as its `account`. */
+export const SIGNED_UP = "the account the test signed up";
+
 /** The login a test or a session expects: throws when the outcome differs; resolves to the error text of an expected failure, "" on success. */
 export async function expectLogin(page: PageLike, baseUrl: string, loginPath: string, fields: Record<string, string>, account: string, o: LoginOptions = {}): Promise<string> {
   const r = await logIn(page, baseUrl, loginPath, fields, { ...(o.password === undefined ? {} : { password: o.password }), ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }) });

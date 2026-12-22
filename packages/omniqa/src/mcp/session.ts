@@ -2,8 +2,9 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { accountOn, createAgent, createMemory, createModels, describeAction, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PRODUCT_FILE, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
-import { createBrowserSession, hostPatterns, linkedPatterns } from "@omniqa/web";
+import { createBrowserSession, hostPatterns, linkedPatterns, type SessionPage } from "@omniqa/web";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient } from "@omniqa/device";
+import { createAdmin } from "../admin.ts";
 import { authFile, parseSignUp, signUpWith, sitePath, tearDown } from "../auth.ts";
 import { createMail, newAddress, pattern, type MailPage } from "../mail.ts";
 import { hasKnowledge, indexProject } from "../commands/reindex.ts";
@@ -42,6 +43,10 @@ export interface Session {
   snapshot(): Promise<string>;
   /** A mail step on the session's address, as write_test writes it: what it did, and the page after it. */
   mail(step: { kind: string; subject?: string; value: string }): Promise<string>;
+  /** An admin step, as write_test writes it: an action of `.omniqa/admin.ts` on the account the session signed up; what the admin API answered, and the page read again. */
+  admin(action: string, args?: Record<string, unknown>): Promise<string>;
+  /** Signs the account the session signed up in again, as a loginAgain step does; `refused`: expecting the product to refuse it, as a loginRefused step does, and the answer carries the error the page showed. */
+  logInAgain(refused?: boolean): Promise<string>;
   /** The recording entries of the successful do and assert calls so far, renumbered from 0 as a test would key them. */
   recording(): Record<string, Entry>;
   /** Closes the browser or the app; resolves to the spec, the recording entries and the teardown lines. */
@@ -63,8 +68,10 @@ interface Target {
   browser?: string;
   /** Close; resolves to the extra result lines (the throwaway account's teardown). */
   close(): Promise<string[]>;
-  /** The page a mail step types into and opens a letter's link in: a browser's. */
-  mailPage?: MailPage;
+  /** A browser's page: what a mail step types into and opens a letter's link in, what an admin step reads again, where the signed-up account signs in again. */
+  page?: SessionPage;
+  /** The account the session signed up, where it did. */
+  member?: { id?: string; email: string; password: string; username: string };
 }
 
 /** `address`: the session's address of the mailbox, which its sign-up signs up at. */
@@ -84,12 +91,14 @@ async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Pro
       await page.logIn(o.account);
       where = `on ${project} as ${o.account}`;
     }
+    let member: Target["member"];
     if (o.signUp === true) {
       const helpers = authFile(join(o.cwd, config.testDir), environment.tier);
       const spec = parseSignUp(await readFile(helpers, "utf8").catch(() => ""));
       if (spec === undefined) throw new Error(`no sign-up spec in ${relative(o.cwd, helpers)}: call write_signup first`);
-      const { response } = await signUpWith(page.api, spec, {}, { name: envName, environment }, address);
+      const { response, ...signedUp } = await signUpWith(page.api, spec, {}, { name: envName, environment }, address);
       if (!response.ok()) throw new Error(`the sign-up ${spec.method} ${spec.path} answered HTTP ${response.status()}`);
+      member = signedUp;
       await page.goto(o.path ?? "/");
       where = `on ${project} as a throwaway account signed up through ${spec.method} ${spec.path}`;
     }
@@ -97,7 +106,8 @@ async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Pro
       engine: page.engine,
       opened: android === undefined ? baseUrl : `${baseUrl}, chrome on android`,
       where,
-      mailPage: page,
+      page,
+      ...(member === undefined ? {} : { member }),
       async close() {
         // The throwaway account the session signed up goes before the browser does.
         const teardowns = (await tearDown(page.api)).map((t) => t.message);
@@ -201,8 +211,24 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       redact: redactor([...secretValues(config, env), ...productSecrets(product)]),
       maxImageEdge: modelFor(config.models, "executor").maxImageEdge,
     });
-    const mailPage = target.mailPage;
+    const page = target.page;
+    const mailPage: MailPage | undefined = page;
     const mail = mailbox === undefined || mailPage === undefined ? undefined : createMail({ mailbox: () => mailbox, cwd: o.cwd, url: () => baseUrl, page: async () => mailPage, ...(address === undefined ? {} : { address }) });
+    // ponytail: a browser's page only, as the admin fixture is: a device project's app would be read again its own way.
+    const admin = page === undefined ? undefined : createAdmin({
+      cwd: o.cwd,
+      environment: { name, url: baseUrl, mutations: environment.mutations, ...(environment.httpAuth === undefined ? {} : { httpAuth: environment.httpAuth }) },
+      account: (account) => {
+        const fields = product.accounts[account];
+        if (fields === undefined) throw new Error(`account ${JSON.stringify(account)} is not in product.yaml`);
+        if (!accountOn(product, account, name)) throw new Error(`account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${name}`);
+        return fields;
+      },
+      member: () => target.member,
+      url: async () => (await target.engine.snapshot()).url,
+      reload: () => page.reload(),
+      redact: redactor([...secretValues(config, env), ...productSecrets(product)]),
+    });
     const steps: GeneratedStep[] = [{ kind: "goto", value: "/" }, ...(o.account === undefined ? [] : [{ kind: "login" as const, value: o.account }])];
     const keys: string[] = [];
     // The agent numbers every do and assert, failed ones included; the spec keeps only the successful ones, so close() renumbers their keys.
@@ -243,6 +269,16 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         const did = step.kind === "mailFill" ? await mail.fill() : step.kind === "mailCode" ? await mail.code(subject) : await mail.open(subject, pattern(step.value));
         return `${did}\n${await where()}`;
       },
+      async admin(action, args) {
+        if (admin === undefined) throw new Error(`admin is not available on device project ${JSON.stringify(project)}: the page is read again after an action`);
+        return `${await admin.run(action, args)}\n${await where()}`;
+      },
+      async logInAgain(refused = false) {
+        const member = target.member;
+        if (page === undefined || member === undefined) throw new Error("the session signed no account up: open_session with signUp first");
+        const error = await page.logIn({ email: member.email, password: member.password }, refused ? { expect: "failure" } : {});
+        return `${refused ? `the sign-in was refused as expected: ${error || "no error text found"}` : "signed in again"}\n${await where()}`;
+      },
       async snapshot() {
         const s = await target.engine.snapshot();
         return [`Page: ${s.url} — ${s.title}`, "Elements:", ...s.elements.map((e) => elementLine(e, s.url)), "Visible text:", s.text].join("\n");
@@ -258,6 +294,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       async close() {
         let extra: string[];
         try {
+          await admin?.close();
           extra = await target.close();
         } finally {
           index?.close();

@@ -5,9 +5,7 @@ import { importFile } from "@omniqa/core";
 import { heardApi, quoteAnswer } from "./auth.ts";
 
 /** `.omniqa/admin.ts`: what the product's admin does for a test, through the admin API. */
-export const ADMIN_FILE = join(".omniqa", "admin.ts");
-/** The file as a line names it. */
-const OWN_FILE = ".omniqa/admin.ts";
+export const ADMIN_FILE = ".omniqa/admin.ts";
 
 /** The account a test signed up, as an action reads it: its id is the one the sign-up's answer held. */
 export interface AdminMember {
@@ -63,17 +61,21 @@ export async function loadAdmin(cwd: string): Promise<AdminActions | undefined> 
   try {
     own = (await importFile(file, text)).default;
   } catch (err) {
-    throw new Error(`${OWN_FILE}: ${(err as Error).message.split("\n")[0]}`, { cause: err });
+    throw new Error(`${ADMIN_FILE}: ${(err as Error).message.split("\n")[0]}`, { cause: err });
   }
   const admin = own as Partial<AdminActions> | null | undefined;
   if (typeof admin?.account !== "string" || typeof admin.signIn !== "function" || typeof admin.actions !== "object" || admin.actions === null) {
-    throw new Error(`${OWN_FILE} must export default { account, signIn, actions }: the account of .omniqa/test-accounts.yaml that signs in, how it signs in, and each action as { does, run }`);
+    throw new Error(`${ADMIN_FILE} must export default { account, signIn, actions }: the account of .omniqa/test-accounts.yaml that signs in, how it signs in, and each action as { does, run }`);
   }
   for (const [name, action] of Object.entries(admin.actions as Record<string, Partial<AdminAction> | null | undefined>)) {
-    if (typeof action?.does !== "string" || typeof action.run !== "function") throw new Error(`the action ${JSON.stringify(name)} of ${OWN_FILE} must be { does, run }: what it does in a line, and the function that does it`);
+    if (typeof action?.does !== "string" || typeof action.run !== "function") throw new Error(`the action ${JSON.stringify(name)} of ${ADMIN_FILE} must be { does, run }: what it does in a line, and the function that does it`);
   }
   return admin as AdminActions;
 }
+
+/** The actions as a prompt names them: each with the arguments it takes and what it does. */
+export const adminLine = (actions: AdminActions["actions"]): string =>
+  `Admin actions (${ADMIN_FILE}), run through the product's admin API, where "the member" is the account the test signed up: ${Object.entries(actions).map(([name, a]) => `${name}${a.args === undefined || Object.keys(a.args).length === 0 ? "" : ` (${Object.entries(a.args).map(([arg, takes]) => `${arg}: ${takes}`).join(", ")})`}: ${a.does}`).join("; ") || "none"}`;
 
 export interface AdminOptions {
   /** The project's folder, where `.omniqa/admin.ts` is. */
@@ -122,11 +124,11 @@ export function createAdmin(o: AdminOptions): Admin {
   };
   const open = async (): Promise<{ admin: AdminActions; api: APIRequestContext }> => {
     const admin = await loadAdmin(o.cwd);
-    if (admin === undefined) throw new Error(`${OWN_FILE} is missing: its default export is { account, signIn, actions }, what the product's admin does for a test (docs/reference.md#admin-actions)`);
+    if (admin === undefined) throw new Error(`${ADMIN_FILE} is missing: its default export is { account, signIn, actions }, what the product's admin does for a test (docs/reference.md#admin-actions)`);
     const fields = o.account(admin.account);
     const address = admin.url === undefined ? o.environment.url : admin.url(o.environment.url);
     const base = typeof address === "string" ? URL.parse(address) : null;
-    if (base === null || !/^https?:$/.test(base.protocol)) throw new Error(`url() of ${OWN_FILE} gave ${JSON.stringify(address)}, which is no web address`);
+    if (base === null || !/^https?:$/.test(base.protocol)) throw new Error(`url() of ${ADMIN_FILE} gave ${JSON.stringify(address)}, which is no web address`);
     // The environment's HTTP sign-in is its own host's: an admin API on another host is not sent it.
     client = requestApi(base.href, base.origin === URL.parse(o.environment.url)?.origin ? o.environment.httpAuth : undefined);
     const api = heardApi(client, (method, response) => {
@@ -147,7 +149,7 @@ export function createAdmin(o: AdminOptions): Admin {
       const { admin, api } = await failing("admin", async () => {
         if (!o.environment.mutations) throw new Error(`refused on ${o.environment.name}: mutations are off (mutations: false in product.yaml)`);
         const ready = await (opened ??= open());
-        if (!Object.hasOwn(ready.admin.actions, name)) throw new Error(`no action ${JSON.stringify(name)} in ${OWN_FILE}; its actions: ${Object.keys(ready.admin.actions).join(", ")}`);
+        if (!Object.hasOwn(ready.admin.actions, name)) throw new Error(`no action ${JSON.stringify(name)} in ${ADMIN_FILE}; its actions: ${Object.keys(ready.admin.actions).join(", ")}`);
         return ready;
       });
       const did = await failing(`admin ${JSON.stringify(name)}`, async () => {
