@@ -44,7 +44,7 @@ Every command, file and switch in detail. Start with the [README](../README.md) 
 ```bash
 omniqa init                                       # the interview, the plan, the knowledge base, the review page, the suites
 omniqa plan review                                # uncheck what should not be covered, then Apply
-omniqa write --priority P0 --tier dev             # the P0 cases that run on the dev tier, budget 160 model calls a case (at least 400)
+omniqa write --priority P0 --tier dev             # the P0 cases that run on the dev tier, budget 480 model calls a case (three rounds of 160)
 omniqa test                                       # the dev tests (tests/dev) on the first dev environment, agentic: about 2 to 4 model calls per e2e test
 omniqa test dev --env staging --replay            # the same tests on staging, replayed from their recordings, keyless
 omniqa test prod                                  # the prod tests (tests/prod) on the first production environment, agentic there too (explore: false replays only)
@@ -282,7 +282,7 @@ the terminal's width, 100 characters at most; the few colours are off on a pipe 
 | `approval` | the plan as a table, where the stage before has not just printed it (suites, cases, the tiers that have cases, the priorities, the types once a case is not an e2e one, the statuses once a case is written, skipped or needs a human, the reviewer's verdict with the first sentence of its evidence, what the planner left out), then the answer: at a terminal (stdin a TTY, `OMNIQA_NO_OPEN` unset) the plan review page (below) opens in your browser with an Approve button, and the terminal says where it is (`› Review and approve it at http://127.0.0.1:<port>/ (opened in your browser)`, with what the buttons do under it): unchecked cases become `skipped`, feedback is one more planner round after which the page reopens with the revised plan, Cancel or 30 minutes leave the draft on disk; otherwise (piped input, `OMNIQA_NO_OPEN=1`) the question `Approve this plan? [y/N/feedback]`: `y` approves (`plan.approvedAt` in state.json), free text is one more planner round with that feedback and the question repeats, `N` or EOF leaves the draft on disk; `--approve` approves without either |
 | `keys` | `omniqa doctor`, then the `.env` lines still needed (names only: model keys, account fields, git-host and device tokens); stops here until they are set; it leads to `knowledge` where there is no build yet, or the build was made before an account was added, and to `tests` otherwise |
 | `knowledge` | `omniqa knowledge build` (below); `omniqa init` goes on from the keys gate into it and into `tests` when it completes; a build the budget stopped keeps the stage, and so does one that found no site to crawl (it is down, or an account does not sign in). A build stopped or failed after its walks names the command that goes on without them (`omniqa knowledge build --skip-static --skip-crawl --budget 160`); `omniqa init` run after that command finished takes its build for the stage's own (`built since by omniqa knowledge build (…); nothing is built again`, under the stage's header) and goes on into `tests` |
-| `tests` | `Review the plan in your browser? [Y/n]` (the page below; `n` or EOF skips it), then `omniqa write` for the dev cases, and after a question for the prod ones, on a production environment that explores (all priorities, the default budget: 160 model calls a case, each case's cap, and at least 400); the stage moves to `done` and prints the `omniqa test dev` and `omniqa test prod` commands; a run the budget stopped keeps the stage, and so does one in which a case failed (a model that does not answer, a site that is down): it ends with `omniqa init: stage tests: N cases failed …` and exit 1, and the next `omniqa init` writes what is still planned, or leaves out what you untick on the review page; a case that needs a human is written (a `test.fixme`) and holds nothing up |
+| `tests` | `Review the plan in your browser? [Y/n]` (the page below; `n` or EOF skips it), then `omniqa write` for the dev cases, and after a question for the prod ones, on a production environment that explores (all priorities, the default budget: 480 model calls a case, three rounds at their cap of 160); the stage moves to `done` and prints the `omniqa test dev` and `omniqa test prod` commands; a run the budget stopped keeps the stage, and so does one in which a case failed (a model that does not answer, a site that is down): it ends with `omniqa init: stage tests: N cases failed …` and exit 1, and the next `omniqa init` writes what is still planned, or leaves out what you untick on the review page; a case that needs a human is written (a `test.fixme`) and holds nothing up |
 | `done` | prints the commands per tier again |
 
 The `plan` stage needs the writer's and reviewer's key in `.env`: an interactive run names it and waits, re-reading `.env`
@@ -547,10 +547,10 @@ body of a successful HTML answer) gets a revise verdict with `needsHuman`, which
 up to three rounds, each revise round letting the writer edit the test (the feedback and the previous test in its prompt)
 and rerun; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
 in the plan and wraps the test in `test.fixme` with the reviewer's last feedback as a comment. A later round that ends
-without a test (the writer wrote none, or the case's cap was reached) keeps the last draft the reviewer judged the same way,
+without a test (the writer wrote none, or the round reached its cap) keeps the last draft the reviewer judged the same way,
 its comment saying why the rounds ended and what the reviewer asked (the file and its recording as that draft's first run left
-them; `omniqa write --case <id>` writes the case again). A case whose writer ends before any review (it wrote no test, or the
-case's cap was reached) leaves no draft and is `needs-human` too, its row without a file: the writer has answered that the case
+them; `omniqa write --case <id>` writes the case again). A case whose writer ends before any review (it wrote no test, or its
+round reached the cap) leaves no draft and is `needs-human` too, its row without a file: the writer has answered that the case
 cannot be written as it stands, so `omniqa write` takes it up again only when `--case` names it, after the case or the product
 changed (a written case named again by `--case` keeps its test and its row when its writer ends without one: it failed). A step of the
 session that the product does not take (a `do`, an `assert`, a mail or an admin step, a sign-in, a session that does not open)
@@ -565,13 +565,15 @@ end keeps that draft, as above. Each written case updates
 `tests/plan.md` (`status`, `file`) and `tests` in `state.json` (written, needs-human,
 model calls, time; every draft's first run is counted per case, so `omniqa status` shows the first-run success rate under
 `Writer:` and `--json` carries `tests.firstRunRate`). One model call budget covers the writer's decisions, the session's executor
-and verifier, the first runs and the reviewer: `--budget N`, by default the worst case: 160 calls for every selected case (each case's cap) and at least 400, so a run is not
+and verifier, the first runs and the reviewer: `--budget N`, by default the worst case: 480 calls for every selected case (three rounds, each at its cap), so a run is not
 stopped by its budget unless you pass a lower one (a written
-case costs about 35 calls, a round that writes nothing up to 60); the `write:` line prints it before the first call. One case
-may spend 160 calls at most (a flow of ten steps costs about 70 a round once its first run plans every step again, and the
-cap leaves it a second round; what the first runs on another device of the case cost is counted in the run's budget and
-not in this cap): at that cap it ends, `needs-human` with the last draft the reviewer judged, or, before any
-review, with none (`needs a human: case cap of 160 model calls reached (no test, …)`), and the run goes on to the next case. When the budget is reached the run stops cleanly with the summary of what was
+case costs about 35 calls, a round that writes nothing up to 60); the `write:` line prints it before the first call. One round
+of a case may spend 160 calls at most, its reviewer's among them, and the next round counts from none again: a flow of ten
+steps can spend 130 in its first round, once its first run plans every step again, and has its second and third whole (what
+the first run on another device of the case costs is counted in the run's budget and not in this cap; a first run is counted
+when it ends, so one that failed past the cap still has the round after it). A round that reaches the cap ends the case,
+`needs-human` with the last draft the reviewer judged, or, before any review, with none
+(`needs a human: round 1 reached its cap of 160 model calls (no test, …)`), and the run goes on to the next case. When the budget is reached the run stops cleanly with the summary of what was
 written (exit 1) and the next run picks up the remaining cases: the case it stopped in keeps its plan row `planned`, its
 unapproved draft block and recording are restored to what they were, and `state.json` notes the stop (`tests.lastStop`). A
 provider answering HTTP 402 (no credit left) stops the run the same way at the first occurrence, naming the provider. So

@@ -228,7 +228,7 @@ The interview asks for no account: the plan stage finds the shop's in that READM
 Press Ctrl-D: this guide takes the stages one at a time, with a smaller budget for the writer. `omniqa init` stops with
 `stage plan needs OPENROUTER_API_KEY in .env …; set it and run omniqa init again`, and a later `omniqa init` resumes there.
 (With the key in `.env`, Enter would take `omniqa init` through every stage in one go: the plan, your approval, the knowledge
-base, the review page and the test writer on every dev-tier case with a budget that covers each case's cap (160 model calls a case, at least 400);
+base, the review page and the test writer on every dev-tier case with a budget that covers the worst case (480 model calls a case, three rounds at their cap of 160);
 prod cases are offered first, on the environment the writer would walk them on, and a `n` ends with the
 `omniqa write` command that writes them.)
 
@@ -451,7 +451,7 @@ Counts: written 9, planned 12, skipped 0, needs a human 0, unplanned 0 · tiers:
 
 `omniqa coverage` alone opens it as a page in your browser, a card per tier, then per kind, then the tests by tag with an Add test form per group (without a terminal, as in CI
 or with its output piped, it prints the tree). `omniqa write --priority P1` writes the next priority, with the default
-budget (each case's cap of 160 model calls, at least 400) unless you give a lower one.
+budget (480 model calls a case, three rounds at their cap of 160) unless you give a lower one.
 
 ### 4.10 Ask the QA agent
 
