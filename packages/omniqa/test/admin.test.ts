@@ -301,6 +301,7 @@ test("the porter's instructions show the draft's JSON, which the port takes as i
   assert.ok(example !== undefined, "port-admin.md shows the JSON of a draft, as read-tests.md shows a report's");
   assert.match(skill, /It is a draft: its owner reads it before a test runs it, and nothing you write is run before that\./);
   assert.match(skill, /\nAn action acts on \*\*the member\*\*: the account the test signed up a moment ago\. Never a listed account, and never something a fixture of the suite made\./);
+  assert.match(skill, /A type the helper declares is not in the file: a body that needs one writes it inline\./);
   assert.match(skill, /\nA body reads no environment variable, imports nothing and never calls `fetch`: [^\n]*Never write a password, a token or a key into a body, and never guess a path or a field the suite does not show\.\n$/);
   const suite = join(await mkdtemp(join(tmpdir(), "omniqa-team-")), "shop-e2e");
   await mkdir(suite, { recursive: true });
