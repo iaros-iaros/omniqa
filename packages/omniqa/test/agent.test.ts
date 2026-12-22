@@ -171,10 +171,9 @@ before(async () => {
   const init = await runCli(["init", "--yes", "--name", "Shop", "--url", url, "--prod-url", url], dir);
   assert.equal(init.code, 0, init.stderr);
   // These tests replay on production: explore: false is the per-environment switch (both tiers explore by default).
-  // They are the cached mode's tests, so both environments replay, on every project (a device's replay is false where its line does not
-  // name it, the shipped default of agentic runs; --no-replay below).
+  // They are the cached mode's tests: both environments replay on every project, as init wrote them (--no-replay below).
   const yaml = join(dir, ".omniqa", "product.yaml");
-  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/(tier: prod[^\n]*\n)/, "$1    explore: false\n").replace(/replay: \{ desktop: false \}/g, "replay: true"));
+  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/(tier: prod[^\n]*\n)/, "$1    explore: false\n"));
   await writeFile(join(dir, "package.json"), '{ "name": "shop-tests", "private": true, "type": "module" }\n');
   await writeFile(join(dir, "tests", "fake-models.ts"), FAKE_MODELS);
   await writeFile(join(dir, "tests", "shop.e2e.ts"), SPEC);

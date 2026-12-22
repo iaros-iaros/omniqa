@@ -254,14 +254,12 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
   };
 }
 
-/** A project directory that `omniqa init` set up against `siteUrl`, with every model role served by `models`. It replays its recordings on every project (`replay: true`, the cached mode the suite counts model calls against); `--no-replay` runs it agentically. */
+/** A project directory that `omniqa init` set up against `siteUrl`, with every model role served by `models`. It replays its recordings on every project, as init writes it (the cached mode the suite counts model calls against); `--no-replay` runs it agentically. */
 export async function fakeProject(siteUrl: string, models: FakeModelServer, name = "Shop"): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-fake-"));
   await linkOmniqa(dir);
   const init = await runCli(["init", "--yes", "--name", name, "--url", siteUrl, "--provider", "openai-compatible", "--model", "fake", "--base-url", models.url, "--key-env", "OPENAI_API_KEY"], dir);
   if (init.code !== 0) throw new Error(init.stderr);
-  const yaml = join(dir, ".omniqa", "product.yaml");
-  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/replay: \{ desktop: false \}/g, "replay: true"));
   await writeFile(join(dir, "package.json"), '{ "name": "fake-tests", "private": true, "type": "module" }\n');
   await writeFile(join(dir, ".env"), "OPENAI_API_KEY=fake\n");
   return dir;

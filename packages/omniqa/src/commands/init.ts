@@ -673,15 +673,15 @@ const modelLine = (a: Answers, m: ModelAnswer): string => {
   return `{ ${parts.join(", ")} }`;
 };
 
-/** An environment's replay line: every device of the e2e tests plans each step where the model may explore, and each has its own switch; a replay-only environment replays on all of them. */
-const replayLine = (explore: boolean, devices: string[], pad = "    "): string => `${pad}replay: ${`${explore ? `{ ${devices.map((d) => `${d}: false`).join(", ")} }` : "true"}  `.padEnd(14)}# ${explore ? `${REPLAY_EACH}: ` : ""}${REPLAY}`;
+/** An environment's replay line: every device of the e2e tests replays, each by a switch of its own where the model may explore; a replay-only environment has one value for all of them. */
+const replayLine = (explore: boolean, devices: string[], pad = "    "): string => `${pad}replay: ${`${explore ? `{ ${devices.map((d) => `${d}: true`).join(", ")} }` : "true"}  `.padEnd(14)}# ${explore ? `${REPLAY_EACH}: ` : ""}${REPLAY}`;
 
 function environmentBlock(e: EnvironmentAnswer, first: boolean, devices: string[]): string {
   const lines = [`  ${e.name}:`, `    url: ${e.url}`];
   lines.push(`    tier: ${e.tier.padEnd(16)}# ${TIER}`);
   // On by default and not asked for: the line is written only where its owner turned it off.
   if (!e.explore) lines.push(`    explore: false        # ${exploreComment(e.name)}`);
-  // Agentic runs (replay: false) are the shipped default where the model may explore; a replay-only environment keeps replaying.
+  // Without the line every device replays too: it is written so that whoever wants agentic runs (replay: false) finds each device's switch.
   lines.push(replayLine(e.explore, devices));
   if (!e.mutations) lines.push(`    mutations: false      # ${MUTATIONS}`);
   else if (e.tier === "prod") lines.push(`    # mutations: false    # ${MUTATIONS}`);

@@ -53,8 +53,8 @@ test("init --yes scaffolds a project whose config and product load", async () =>
 
   const product = await loadProduct(dir, {});
   assert.equal(product.name, "Demo");
-  assert.deepEqual(product.environments.staging, { url: "https://staging.demo.test", tier: "dev", replay: { desktop: false }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
-  assert.deepEqual(product.environments.production, { url: "https://demo.test", tier: "prod", replay: { desktop: false }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "page" } });
+  assert.deepEqual(product.environments.staging, { url: "https://staging.demo.test", tier: "dev", replay: { desktop: true }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
+  assert.deepEqual(product.environments.production, { url: "https://demo.test", tier: "prod", replay: { desktop: true }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "page" } });
 
   const config = await loadConfig(dir);
   assert.deepEqual(config.models.default, { provider: "anthropic", model: "claude-sonnet-5-5", apiKeyEnv: "ANTHROPIC_API_KEY", effort: "high" }, "Sonnet 5.5 is the shipped default, at the effort it runs at without one, written so it shows");
@@ -195,26 +195,26 @@ test("init writes the changelog and scope examples, the webhook secret names and
   assert.doesNotMatch(example, /JIRA|SLACK_(?!WEBHOOK_URL=)/, "no tracker or chat-bot credentials; the notifications' webhook only");
 });
 
-test("init writes a tiered product.yaml: staging is dev, prod runs agentically too with its read-only and deny switches commented next to it", async () => {
+test("init writes a tiered product.yaml: staging is dev, prod replays like it, with its read-only and deny switches commented next to it", async () => {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
   await linkOmniqa(dir);
   assert.equal((await runCli(["init", "--yes", "--prod-url", "https://demo.test"], dir)).code, 0);
   const text = await readFile(join(dir, ".omniqa", "product.yaml"), "utf8");
   assert.match(text, /\n  staging:\n    url: https:\/\/staging\.example\.com\n    tier: dev/);
-  assert.match(text, /\n  production:\n    url: https:\/\/demo\.test\n    tier: prod.*\n    replay: \{ desktop: false \} +# each device's own [^\n]*: true: .*\n    # mutations: false .*read-only.*\n    # deny: \[\/checkout, "Delete account"\] .*never acts on/);
-  assert.match(text, /\n    replay: \{ desktop: false \} +# each device's own \(a project of omniqa\.config\.ts by its name\): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models, the recordings stay the reference \(omniqa test --replay or --no-replay switches one run\)\n/, "agentic runs are the shipped default, the comment says what both values mean");
+  assert.match(text, /\n  production:\n    url: https:\/\/demo\.test\n    tier: prod.*\n    replay: \{ desktop: true \} +# each device's own [^\n]*: true: .*\n    # mutations: false .*read-only.*\n    # deny: \[\/checkout, "Delete account"\] .*never acts on/);
+  assert.match(text, /\n    replay: \{ desktop: true \} +# each device's own \(a project of omniqa\.config\.ts by its name\): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models, the recordings stay the reference \(omniqa test --replay or --no-replay switches one run\)\n/, "every device replays as init writes it, the comment says what both values mean");
   assert.match(text, /\n    # cookies: \[\{ name: cookiesAccepted, value: "1" \}\][^\n]*banner[^\n]*\n    # localStorage: \[\{ key: hideNewsModal, value: "1" \}\]/, "the overlay knob is shown under the first environment");
   const product = await loadProduct(dir, {});
-  assert.deepEqual(product.environments.staging, { url: "https://staging.example.com", tier: "dev", replay: { desktop: false }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
-  assert.deepEqual(product.environments.production, { url: "https://demo.test", tier: "prod", replay: { desktop: false }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "page" } });
+  assert.deepEqual(product.environments.staging, { url: "https://staging.example.com", tier: "dev", replay: { desktop: true }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
+  assert.deepEqual(product.environments.production, { url: "https://demo.test", tier: "prod", replay: { desktop: true }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "page" } });
   assert.match(text, /\n    # api: \{ mode: page \}[^\n]*bot management/, "the production example names the page mode");
   const without = await mkdtemp(join(tmpdir(), "omniqa-init-"));
   await linkOmniqa(without);
   assert.equal((await runCli(["init", "--yes"], without)).code, 0);
   const commented = await readFile(join(without, ".omniqa", "product.yaml"), "utf8");
-  assert.match(commented, /\n  # production:\n  #   url: https:\/\/example\.com\n  #   tier: prod[^\n]*\n  #   replay: \{ desktop: false \} [^\n]*true: replay the recordings[^\n]*\n  #   # mutations: false [^\n]*read-only[^\n]*\n  #   # deny: \[\/checkout, "Delete account"\] [^\n]*never acts on here\n/, "the commented production example runs agentically, with both switches next to it");
-  const uncommented = commented.replace(/^  # (production:|  url: https:\/\/example\.com|  tier: prod|  replay: \{ desktop: false \}|  # mutations: false|  # deny:)/gm, (_, line: string) => `  ${line.replace("# ", "")}`);
-  assert.deepEqual(parseProduct(uncommented, {}).environments.production, { url: "https://example.com", tier: "prod", replay: { desktop: false }, explore: true, mutations: false, deny: ["/checkout", "Delete account"], cookies: [], localStorage: [], api: { mode: "page" } }, "uncommented, the example loads with both switches on");
+  assert.match(commented, /\n  # production:\n  #   url: https:\/\/example\.com\n  #   tier: prod[^\n]*\n  #   replay: \{ desktop: true \} [^\n]*true: replay the recordings[^\n]*\n  #   # mutations: false [^\n]*read-only[^\n]*\n  #   # deny: \[\/checkout, "Delete account"\] [^\n]*never acts on here\n/, "the commented production example replays, with both switches next to it");
+  const uncommented = commented.replace(/^  # (production:|  url: https:\/\/example\.com|  tier: prod|  replay: \{ desktop: true \}|  # mutations: false|  # deny:)/gm, (_, line: string) => `  ${line.replace("# ", "")}`);
+  assert.deepEqual(parseProduct(uncommented, {}).environments.production, { url: "https://example.com", tier: "prod", replay: { desktop: true }, explore: true, mutations: false, deny: ["/checkout", "Delete account"], cookies: [], localStorage: [], api: { mode: "page" } }, "uncommented, the example loads with both switches on");
   assert.deepEqual(Object.keys((await loadProduct(without, {})).environments), ["staging"]);
 });
 
@@ -271,7 +271,7 @@ test("init's comments on tier, explore and mutations say what each value means, 
   const explore = comments("explore");
   assert.equal(explore.length, 1, `qa alone, which is replay only: ${lines.join("\n")}`);
   assert.match(explore[0] as string, /^true: .*; false: replay only/);
-  assert.match(lines.join("\n"), /\n  qa:\n    url: [^\n]+\n    tier: dev[^\n]*\n    explore: false +# [^\n]+\n    replay: true +# true: replay the recordings/, "a replay-only environment is written replaying: agentic runs need explore");
+  assert.match(lines.join("\n"), /\n  qa:\n    url: [^\n]+\n    tier: dev[^\n]*\n    explore: false +# [^\n]+\n    replay: true +# true: replay the recordings/, "a replay-only environment has one value for every device: none can be switched to agentic runs without explore");
   const mutations = comments("mutations");
   assert.equal(mutations.length, 2, "qa's mutations: false and production's commented example");
   assert.equal(new Set(mutations).size, 1);
@@ -330,8 +330,8 @@ test("the interview writes every file from the answers, records the onboarding s
   assert.equal(config.models.writer, undefined);
   assert.deepEqual([config.scope.api, config.testIdAttribute, config.projects.map((p) => p.name)], [true, "data-class", ["desktop"]]);
   const product = await loadProduct(dir, {});
-  assert.deepEqual(product.environments.staging, { url: "https://staging.test/", tier: "dev", replay: { desktop: false }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
-  assert.deepEqual(product.environments.production, { url: "https://p.test", tier: "prod", replay: { desktop: false }, explore: true, mutations: false, deny: [], cookies: [], localStorage: [], api: { mode: "page" } }, "read-only, and exploring like every environment the interview writes");
+  assert.deepEqual(product.environments.staging, { url: "https://staging.test/", tier: "dev", replay: { desktop: true }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
+  assert.deepEqual(product.environments.production, { url: "https://p.test", tier: "prod", replay: { desktop: true }, explore: true, mutations: false, deny: [], cookies: [], localStorage: [], api: { mode: "page" } }, "read-only, and exploring like every environment the interview writes");
   assert.doesNotMatch(await readFile(join(dir, ".omniqa", "product.yaml"), "utf8"), /^ *(# +)?explore:/m, "no explore line where it is on");
   assert.deepEqual([product.repos, product.docs, product.roles, product.accounts], [[repo], ["guide.md"], [], {}]);
   const yaml = await readFile(join(dir, ".omniqa", "product.yaml"), "utf8");
@@ -379,7 +379,7 @@ test("the interview takes the defaults on empty answers (the url has none), and 
   assert.equal(r.code, 1, r.stdout + r.stderr);
   const product = await loadProduct(dir, {});
   assert.deepEqual(Object.keys(product.environments), ["staging"]);
-  assert.deepEqual(product.environments.staging, { url: "http://127.0.0.1:9000", tier: "dev", replay: { desktop: false }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
+  assert.deepEqual(product.environments.staging, { url: "http://127.0.0.1:9000", tier: "dev", replay: { desktop: true }, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
   assert.deepEqual([product.accounts, product.repos, product.docs], [{}, undefined, undefined]);
   const config = await loadConfig(dir);
   assert.deepEqual([config.models.default.provider, config.models.default.model, config.models.default.effort, config.scope.api, Object.keys(config.models)], ["anthropic", "claude-sonnet-5-5", "high", false, ["default", "executor", "reviewer"]]);
@@ -1315,27 +1315,27 @@ test("init writes a project for each device its answers name, replay per device 
   assert.deepEqual(yes.devices, ["desktop"]);
   const one = render(yes);
   assert.match(one["omniqa.config.ts"] as string, /\n  projects: \[\n    \{ name: "desktop" \},\n    \/\/ \{ name: "mobile", device: "iPhone 17" \},   \/\/ /);
-  assert.match(one[".omniqa/product.yaml"] as string, /\n    replay: \{ desktop: false \} +# each device's own \(a project of omniqa\.config\.ts by its name\): true: replay the recordings, /);
-  assert.deepEqual(parseProduct(one[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { desktop: false });
+  assert.match(one[".omniqa/product.yaml"] as string, /\n    replay: \{ desktop: true \} +# each device's own \(a project of omniqa\.config\.ts by its name\): true: replay the recordings, /);
+  assert.deepEqual(parseProduct(one[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { desktop: true });
   // the e2e tests on both, the visual tests on the phone
   const two = render({ ...yes, devices: ["desktop", "mobile"], visual: { sitemap: true, devices: ["mobile"] } });
   assert.match(two["omniqa.config.ts"] as string, /\n  projects: \[\n    \{ name: "desktop" \},\n    \{ name: "mobile", device: "iPhone 17" \},   \/\/ /);
-  assert.deepEqual(parseProduct(two[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { desktop: false, mobile: false });
+  assert.deepEqual(parseProduct(two[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { desktop: true, mobile: true });
   assert.deepEqual(parseVisualPages(two[".omniqa/visual-pages.yaml"] as string).devices, ["mobile"]);
   // the e2e tests on desktop and the visual tests on the phone: the phone is a project, and no e2e test is planned for it
   const apart = render({ ...yes, visual: { sitemap: false, devices: ["mobile"] } });
   assert.match(apart["omniqa.config.ts"] as string, /\n    \{ name: "desktop" \},\n    \{ name: "mobile", device: "iPhone 17" \},/);
-  assert.deepEqual(parseProduct(apart[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { desktop: false }, "replay names the devices of the e2e tests");
+  assert.deepEqual(parseProduct(apart[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { desktop: true }, "replay names the devices of the e2e tests");
   // the phone alone
   const phone = render({ ...yes, devices: ["mobile"] });
   assert.match(phone["omniqa.config.ts"] as string, /\n  projects: \[\n    \/\/ \{ name: "desktop" \},\n    \{ name: "mobile", device: "iPhone 17" \},/);
-  assert.deepEqual(parseProduct(phone[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { mobile: false });
+  assert.deepEqual(parseProduct(phone[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { mobile: true });
   // an environment without explore replays on every device
   const frozen = render({ ...yes, devices: ["desktop", "mobile"], environments: yes.environments.map((e) => ({ ...e, explore: false })) });
   assert.match(frozen[".omniqa/product.yaml"] as string, /\n    replay: true +# /);
   // answers of before the question: desktop
   const { devices: _none, ...before } = yes;
-  assert.deepEqual(parseProduct(render(before)[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { desktop: false });
+  assert.deepEqual(parseProduct(render(before)[".omniqa/product.yaml"] as string, {}).environments.staging?.replay, { desktop: true });
 });
 
 test("an interview that takes visual tests writes the pages file it chose, lists it with the note on .omniqa/visual-hooks.ts, and lifts the list to fill in to the To do", async () => {
@@ -1362,7 +1362,7 @@ test("an interview that takes visual tests writes the pages file it chose, lists
   assert.deepEqual((await readState(dir)).onboarding?.answers?.visual, { sitemap: false, devices: ["mobile"], docker: true }, "omniqa init --force asks with Docker");
   assert.deepEqual((await readState(dir)).onboarding?.answers?.devices, ["desktop", "mobile"]);
   assert.deepEqual((await loadConfig(dir)).projects, [{ name: "desktop" }, { name: "mobile", device: "iPhone 17" }], "a project for each device that was named");
-  assert.deepEqual((await loadProduct(dir, {})).environments.staging?.replay, { desktop: false, mobile: false }, "replay is each e2e device's own, off on both");
+  assert.deepEqual((await loadProduct(dir, {})).environments.staging?.replay, { desktop: true, mobile: true }, "replay is each e2e device's own, on for both");
   assert.match(await readFile(join(dir, ".omniqa", "visual-pages.yaml"), "utf8"), /\ndevices: \[mobile\] +# the projects of omniqa\.config\.ts the pages are captured on\n/);
   assert.match(await readFile(join(dir, ".env.example"), "utf8"), /\n# Notifications after a deploy and after each scheduled visual run \(notify\.webhookEnv\): a Slack incoming webhook url\n# SLACK_WEBHOOK_URL=\n# The visual reports at a public https address \(omniqa serve\), and the password they then ask for: 16 characters or more\n# OMNIQA_REPORT_URL=\n# OMNIQA_REPORT_PASSWORD=\n/);
   assert.deepEqual((await loadConfig(dir)).scope, { e2e: true, api: false, visual: true });

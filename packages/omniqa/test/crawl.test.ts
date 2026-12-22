@@ -28,7 +28,7 @@ before(async () => {
   assert.equal(init.code, 0, init.stderr);
   // These tests replay on production: explore: false is the per-environment switch (both tiers explore by default).
   const yaml = join(dir, ".omniqa", "product.yaml");
-  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/(tier: production[^\n]*\n)/, "$1    explore: false\n").replace(/replay: \{ desktop: false \}/g, "replay: { desktop: true }"));
+  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/(tier: production[^\n]*\n)/, "$1    explore: false\n"));
 });
 after(() => server.close());
 
