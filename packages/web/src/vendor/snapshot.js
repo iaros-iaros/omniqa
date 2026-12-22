@@ -44,7 +44,8 @@
  */
 export function snapshot() {
   if (!document.body) return null;
-  const MAX_ELEMENTS = 250, MAX_TEXT = 6000;
+  // The table itself holds 250 rows: which of more it keeps is snapshot.ts's to say.
+  const MAX_ELEMENTS = 1000, MAX_TEXT = 6000;
   const cacheOf = (win) => (win.__omniqa ||= { ids: new WeakMap(), nodes: new Map(), next: 1 });
   const identity = (e) => {
     const cache = cacheOf(e.ownerDocument.defaultView);

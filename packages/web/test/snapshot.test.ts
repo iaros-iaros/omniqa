@@ -92,6 +92,19 @@ test("a control the page has disabled is a row that says so, by its own attribut
   assert.equal("enabled" in snap.elements[5]!, false);
 });
 
+/** A map of `n` seats, one in ten free, with Continue after it: how many rows its table has, how many of them take an action, and the last one. */
+async function seatMap(n: number) {
+  const seats = Array.from({ length: n }, (_, i) => `<button${i % 10 === 0 ? "" : " disabled"} style="width:20px;height:16px;padding:0;font-size:8px">${i + 1}</button>`);
+  await page.setContent(`<main>${seats.join("")}<button>Continue</button></main>`);
+  const { elements } = await takeSnapshot(page);
+  return [elements.length, elements.filter((e) => e.enabled === undefined).length, elements.at(-1)?.name, elements.at(-1)?.ref];
+}
+
+test("a screen with more controls than the table holds keeps those that take an action: a seat map's taken seats do not push out the button after it", async () => {
+  assert.deepEqual(await seatMap(300), [250, 31, "Continue", "e250"]);
+  assert.deepEqual(await seatMap(100), [101, 11, "Continue", "e101"], "all of them where they fit");
+});
+
 test("elements in open shadow roots and same-origin iframes carry their node and frame path", async () => {
   await page.setContent(FIXTURE);
   const snap = await takeSnapshot(page);

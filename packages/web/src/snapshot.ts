@@ -102,7 +102,9 @@ export async function takeSnapshot(page: PageLike): Promise<WebSnapshot> {
     await page.waitForTimeout(100);
     result = await whole();
   }
-  result.elements = result.elements.slice(0, MAX_ELEMENTS).map((e, i) => ({ ...e, ref: `e${i + 1}` }));
+  // Of more rows than the table holds the disabled ones go first: the taken seats of a seat map pushed out the button after it.
+  let over = result.elements.length - MAX_ELEMENTS;
+  result.elements = result.elements.filter((e) => e.enabled !== false || over-- <= 0).slice(0, MAX_ELEMENTS).map((e, i) => ({ ...e, ref: `e${i + 1}` }));
   result.text = result.text.slice(0, MAX_TEXT);
   return result;
 }
