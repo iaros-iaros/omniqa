@@ -92,3 +92,28 @@ test("a click whose request is answered after the miss timeout is waited for; wh
   const took = performance.now() - started;
   assert.ok(took >= 2_000 && took < 20_000, `${took} ms`);
 });
+
+test("an action whose document is answered after the action's own time is made once and waited for; one that was never made still fails, though the page is on its way elsewhere", async (t) => {
+  const asked: string[] = [];
+  const server = createServer((req, res) => {
+    if (req.url !== "/favicon.ico") asked.push(`${req.method} ${req.url}`);
+    setTimeout(() => res.setHeader("content-type", "text/html").end("<!doctype html><title>Export</title><h1>Your export</h1>"), 3_000);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const slow = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const sent = { ...press("Export"), reaction: "address" } as Action;
+  assert.deepEqual((await run(`<!doctype html><title>Shop</title><form action="${slow}/form" method="post"><button>Export</button></form>`, sent, 1_500)).reports, []);
+  const link: Action = { verb: "click", targets: [{ kind: "role", role: "link", name: "Export" }], fingerprint: { tag: "a", text: "Export" }, reaction: "address" };
+  assert.deepEqual((await run(`<!doctype html><title>Shop</title><a href="${slow}/link">Export</a>`, link, 1_500)).reports, []);
+  const enter: Action = { verb: "press", value: "Enter", targets: [{ kind: "label", value: "Month" }], fingerprint: { tag: "input", text: "Month" }, reaction: "address" };
+  assert.deepEqual((await run(`<!doctype html><title>Shop</title><form action="${slow}/enter" method="post"><label>Month <input name="month"></label></form>`, enter, 1_500)).reports, []);
+  assert.deepEqual(asked.splice(0), ["POST /form", "GET /link", "POST /enter"], "asked for once each");
+  const covered = `<!doctype html><title>Shop</title><button>Export</button><div class="cover" style="position:fixed;inset:0"></div>
+<script>setTimeout(() => { location.href = "${slow}/elsewhere"; }, 700);</script>`;
+  await assert.rejects(run(covered, sent, 1_500), /^TimeoutError: locator\.click: Timeout 1500ms exceeded\. <div class="cover"[^\n]* intercepts pointer events/);
+  assert.deepEqual(asked, ["GET /elsewhere"]);
+  // A page its own script holds up is on its way nowhere: a click there fails in its own time, as nothing could be read of the page either.
+  const busy = `<!doctype html><title>Shop</title><button onclick="const end = Date.now() + 3000; while (Date.now() < end);">Export</button>`;
+  await assert.rejects(run(busy, sent, 1_500), /^TimeoutError: locator\.click: Timeout 1500ms exceeded/);
+});

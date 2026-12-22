@@ -171,6 +171,10 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
           throw new Error(`${verb} does not act on an element`);
       }
     } catch (err) {
+      // The input was sent, and what ran out is the driver's wait for the document it leads to: an export that takes its server a
+      // minute. The action is made, once, and the page is still working (`pending`); to Chrome a link's click is not even over before.
+      const sent = /- (performing \w+ action|waiting for scheduled navigations to finish)\n$/.test((err as Error).message);
+      if (sent && [...asked.keys()].some((request) => request.isNavigationRequest())) return;
       throw explained(err as Error);
     }
   }
