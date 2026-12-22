@@ -90,6 +90,8 @@ export const providerStops = (err: unknown): err is ModelError => paymentRequire
  */
 export class UnusableAnswer extends ModelError {
   reason: string;
+  /** The output limit an answer was cut off at, where the request sent one: the room `createModels` doubles for its one more ask. */
+  limit?: number;
   constructor(reason: string, detail?: string) {
     super(detail === undefined ? reason : `${reason}: ${detail}`);
     this.reason = reason;
@@ -97,7 +99,12 @@ export class UnusableAnswer extends ModelError {
 }
 
 /** An answer that ended at the output limit: half a JSON text, or none where the model's reasoning took every token. */
-const cutOff = (model: string, request: ModelRequest): UnusableAnswer => new UnusableAnswer(`${model} was cut off at the output limit${request.maxTokens === null ? "" : ` of ${request.maxTokens ?? DEFAULT_MAX_TOKENS} tokens`}, its reasoning included, before it finished its answer`);
+function cutOff(model: string, request: ModelRequest): UnusableAnswer {
+  const limit = request.maxTokens === null ? undefined : (request.maxTokens ?? DEFAULT_MAX_TOKENS);
+  const err = new UnusableAnswer(`${model} was cut off at the output limit${limit === undefined ? "" : ` of ${limit} tokens`}, its reasoning included, before it finished its answer`);
+  if (limit !== undefined) err.limit = limit;
+  return err;
+}
 
 /** The signal that ends a call at the model's deadline, and the error it ends with: no answer, which says nothing of the provider (no ModelUnreachable). */
 function deadlineOf(ref: ModelRef): { signal?: AbortSignal; late: () => ModelError } {
@@ -369,8 +376,8 @@ export function createModels(
       const apiKey = env[first.apiKeyEnv];
       if (apiKey === undefined || apiKey === "") throw new ModelError(`${first.apiKeyEnv} is not set; the ${role} model ${first.model} needs it`);
       const hasImages = (request.images?.length ?? 0) > 0 || (request.parts ?? []).some((p) => typeof p !== "string");
-      /** One call on one model. */
-      const ask = (ref: ModelRef) => clients[ref.provider].complete(ref, request, apiKey).catch((err: unknown) => {
+      /** One call on one model, with the request's room for its answer or `maxTokens`. */
+      const once = (ref: ModelRef, maxTokens?: number) => clients[ref.provider].complete(ref, maxTokens === undefined ? request : { ...request, maxTokens }, apiKey).catch((err: unknown) => {
         // A refused key names its env var and the key that goes there: an OpenRouter key in ANTHROPIC_API_KEY reaches Anthropic's API.
         if ((err as { status?: unknown }).status === 401) {
           const [api, key] = ref.provider === "anthropic" ? ["Anthropic's API", "an Anthropic API key"] : [ref.baseUrl, "a key for that API"];
@@ -382,6 +389,21 @@ export function createModels(
           throw new ModelError(`the ${role} model ${ref.model} answered HTTP 400 to a request with a screenshot: the ${role} role needs a model that reads images (set models.${role} in omniqa.config.ts); ${(err as Error).message.replace(/\s+/g, " ")}`, 400);
         }
         throw err;
+      });
+      /**
+       * A model's answer: one cut off at the output limit is asked for once more with twice the room. A model's reasoning counts
+       * against the limit, so on a hard page it spends the room before a word of the answer, and the caller (a step of a
+       * test, a review) would fail on an answer that was never written. A model that has no such room refuses the second ask,
+       * by a 400 or in its client before a request is sent (an error that is none of this layer's and has no status): the
+       * failure stays the cut-off, which a caller knows how to go on from.
+       * ponytail: once, at twice; a model that reasons past that fails the call as before, and a limit per role in the config is the upgrade.
+       */
+      const ask = (ref: ModelRef) => once(ref).catch((err: unknown) => {
+        if (!(err instanceof UnusableAnswer) || err.limit === undefined) throw err;
+        return once(ref, err.limit * 2).catch((again: unknown) => {
+          const status = (again as { status?: unknown }).status;
+          throw status === 400 || (status === undefined && !(again instanceof ModelError)) ? err : again;
+        });
       });
       /** The answer heard and checked: its usage and model to the listeners, then the JSON the schema asks for. */
       const take = (answer: Awaited<ReturnType<typeof ask>>, asked: ModelRef, step?: number): T => {
