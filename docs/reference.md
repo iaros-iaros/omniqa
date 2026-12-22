@@ -514,7 +514,7 @@ prod ones, then plan order; a skipped case only when `--case` names it; `--suite
 it and `--dry-run` lists it. For each case the `writer` role runs on the agent kernel with `skills/write-tests.md` and the
 tools `read_case`, `read_scheme`, `read_endpoints(prefix?)`, `read_knowledge(path)` (the crawl page of each route the case
 names, `api/auth.md`, `crawl/forms.md`, `xref.md`), `search_knowledge`, `list_tests` and `read_test` (reuse helpers, never a
-duplicate), `open_session(path?, account?)`, `do`, `assert`, `snapshot`, `close` (the MCP authoring session with exploration
+duplicate), `open_session(path?, account?)`, `do`, `assert`, `snapshot`, `close`, with `admin(action, args?)` and `login_again(refused?)` where the project has [admin actions](#admin-actions) (the MCP authoring session with exploration
 on, opened at the test's starting page, so the writer walks the flow once through the same executor the test will use: on
 its own tier: a dev case on the dev tier, a prod case on a production-tier environment whose `explore` is on, `--env` naming either;
 where production says `explore: false` a prod case is not written, and the command names the line to take out) and `write_test(steps)`. Every agentic test reads as a user flow: one `goto` opens the starting
@@ -528,7 +528,7 @@ from `agent.do` and `agent.assert` steps, `expect` on the url and the title, the
 as the case states it, typed as `do` steps when no password is involved: a seeded user's phone and one-time code)
 (a `wrongPassword` step signs in with a wrong one through `logIn(account, { password, expect: "failure" })`, which returns the
 error the page shows; for an account that signs in with a one-time code it types a wrong code of the code's shape; a `signUp` step creates a throwaway account through the `signUp` fixture from the sign-up spec
-`write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on), no selectors and no sleeps; the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
+`write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on; an `admin` step runs an action of `.omniqa/admin.ts` on that account, and a `loginAgain` or `loginRefused` step signs it in again: [admin actions](#admin-actions)), no selectors and no sleeps; the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
 test repeats verbatim, so the first run replays them for free. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
 a title that already exists in another test file, a second `goto`, a `do` the session walked as a navigation to an address
 and an `expectUrl` that is not a path or a path prefix (`/` renders as `toHaveURL((url) => url.pathname === "/")`), a step
@@ -1195,7 +1195,8 @@ most, the report due while 4 are left, so that a report the read refuses for its
 accounts its tests sign in with, ten at most (one the suite has but no test signs in as is left out): who signs in, as the
 file that holds the account writes it; the variable its password or code is read from; the environments of `product.yaml` it exists on, by the tests
 that sign in as it; what its tests use it for and what they change of it. It reports too how the suite tests a flow that
-deletes an account. The report is written above the titles in `.omniqa/knowledge/tests/<name>.md` with the commit it was
+deletes an account, the [mailbox](#a-mailbox) its tests read letters on, and the helper they act as the product's admin
+with ([admin actions](#admin-actions); a read made before these were reported is made again at its commit, once). The report is written above the titles in `.omniqa/knowledge/tests/<name>.md` with the commit it was
 read at; listing the titles again keeps it, and a new commit of the suite is read again (a folder outside git, at every
 plan). The groundwork's row says what it found (`tests  40 tests  shop-e2e (12 files; read whole: 3 accounts)`), or why
 nothing was written (`not read whole: its report was refused: $.accounts[0].signIn is required, and 5 more problems`;
@@ -1207,6 +1208,8 @@ nothing was written (`not read whole: its report was refused: $.accounts[0].sign
 - read from commit 1a2b3c4
 - account member1, in e2e/config.ts: username "member1", password $SHOP_PRO_PASSWORD; on prod only; used for: the prod tests sign in as it to pay; changed by: none deletes it
 - practice: tests/account-deletion.spec.ts signs up an account through the API first and deletes that one
+- mailbox: none
+- admin: in helpers/admin.ts
 ```
 
 **No password reaches the model.** A file git ignores (the suite's `.env`) is not read, and every text a tool shows has
@@ -1289,6 +1292,103 @@ own part), adds the names to `.env.example` and prints the steps that give them 
 `.env`, and add them where the CI host keeps its variables (on GitHub the workflows are written again with the names,
 as for an account's, and the step that is left stands under `Workflows`). For another
 service it prints the two steps that read it: write `.omniqa/mailbox.ts`, and add a `custom` line.
+
+### Admin actions
+
+Some flows start with what only the product's admin can do: a member is given a subscription, the admin deletes an
+account, a post is approved. `.omniqa/admin.ts` says what the admin does for a test, through the product's admin API, and
+a test runs one of its actions between a user's steps:
+
+```ts
+test("shop-9: A member the admin put on a plan sees it on the home page", async ({ page, agent, signUp, admin }) => {
+  await page.goto("/");
+  await signUp();
+  await admin("give plan", { plan: "team" });
+  await agent.assert("the page says Plan: team");
+});
+```
+
+The file's default export names the account that signs in to the admin API, how it signs in, and each action:
+
+```ts
+import type { AdminActions } from "omniqa/test";
+
+export default {
+  account: "boss",
+  url: (site) => site.replace("://", "://admin."),
+  signIn: (api, account) => api.post("/api/admin/login", { data: { login: account.login, password: account.password } }),
+  actions: {
+    "give plan": {
+      does: "puts the member on a paid plan",
+      args: { plan: "pro or team, default pro" },
+      run: ({ api, member }, { plan = "pro" }) => api.post(`/api/admin/users/${member.id}/plan`, { data: { plan } }),
+    },
+    "delete member": {
+      does: "deletes the member's account, which signs in no more",
+      run: ({ api, member }) => api.delete(`/api/admin/users/${member.id}`),
+    },
+  },
+} satisfies AdminActions;
+```
+
+| Key | Is |
+|---|---|
+| `account` | an account of `.omniqa/test-accounts.yaml`: the actions run on the environments it exists on, and `signIn` is given its fields, each variable read |
+| `url(site)` | the admin API's address, from the environment's; without it, the environment's own |
+| `signIn(api, account)` | signs the account in, once a test: `api` keeps the cookies of its answer for the test's actions, and an answer that is not ok fails the step |
+| `actions` | each under the name a test calls it by: `does` in a line (the planner and the writer read it), `args` each with what it takes, and `run({ api, member, url }, args)` |
+
+`api` is the request client of an [API test](#api-tests), on the admin API's address. `member` is the account the test
+signed up with `signUp` (`{ id, email, username }`, the id as the sign-up's answer held it): an action before a sign-up
+fails with that reason. `url` is the address of the page the test is on. An answer `run` returns is judged: one that is
+not ok fails the step with what the admin API said, and so does an error `run` throws. After an action the page is
+loaded again, so that it shows what the admin did. The step's requests are on a failed test's film, the account's values
+are hidden wherever the step is printed, and an environment whose mutations are off refuses the step. On a device project
+the `admin` fixture is not available.
+
+**The account a test signed up signs in again** with `logIn` and what `signUp` returned, where a flow needs it (an
+account the admin deleted signs in no more):
+
+```ts
+const member = await signUp();
+await admin("delete member");
+const loginError = await logIn(member, { expect: "failure" });
+```
+
+The writer walks an action in its session (`admin(action, args?)` on the account the session signed up, the page read
+again after it, and `login_again(refused?)`) and writes the steps `admin`, `loginAgain` and `loginRefused`; the fixer
+reads them back, and keeps an `admin` step as it is. The planner, its reviewer and a sync's proposals are told the file's
+actions and the account they sign in as (the `Admin actions` line): a flow that needs an action the file has is planned
+on a new account the test signs up, on a tier where mutations are on and that account exists; one that needs an action
+the file lacks is left out with the action that would allow it, and every such flow is left out, with the account that
+would allow them, while the project has no account of that name.
+
+**Where the team's tests have a helper for it**, [their read](#the-teams-tests-read-whole) reports its file
+(`- admin: in helpers/admin.ts`), and the `plan` stage asks once, under `Admin`, while the project has no
+`.omniqa/admin.ts`. Yes has the `writer` model port the helper, with `skills/port-admin.md` and the read's tools (16
+calls at most, every secret blanked as in the read): it answers the account and the bodies of the file's functions, and
+OmniQA writes the file around them. Before the file is written each body is checked, and none is run: it parses as the
+body of its one function, reads no environment variable, imports nothing, sends its requests through `api` and holds no
+value of a secret. A draft that breaks one of these is refused with every problem it has, and the model sends it again;
+refused twice in a row, nothing is written, and the stage says why and goes on. The file is a draft, and what is left to
+do is printed as steps:
+
+```
+  Admin
+  › Your team's tests act as the product's admin through shop-e2e › helpers/admin.ts: write .omniqa/admin.ts from it? [Y/n] y
+    .omniqa/admin.ts  2 actions, as boss: give plan and delete member (5 model calls)
+    not ported        createNews: it uploads a picture, and the client sends no file
+    1  read .omniqa/admin.ts before a test runs it: a model drafted it from shop-e2e › helpers/admin.ts
+    2  add the account boss to .omniqa/test-accounts.yaml: the actions sign in as it
+```
+
+A function is not ported where it needs what a step of a test cannot give (something a fixture of the suite made, a
+file to upload), and the file names each one at its end. The plan is then made with the file's actions. Without such a
+helper, or after a no, the file is written by hand in the shape above; `--approve` asks nothing.
+
+What an action cannot do: hand the test a value it made up (a promo code the admin API generates; a code passed as an
+argument works), act for two members in one test, or upload a file. After an action that deletes the member, the
+sign-up's own clean-up finds no account to delete and leaves a note under the passing test.
 
 ### Hosts the product links to
 
