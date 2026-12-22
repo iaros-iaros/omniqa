@@ -2,11 +2,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { requestApi, type ApiCall, type APIRequestContext, type APIResponse, type ContextOptions } from "@omniqa/browser";
+import { requestApi, type APIRequestContext, type APIResponse, type ContextOptions } from "@omniqa/browser";
 import { accountOn, MAILBOX_SHAPE, type Mailbox, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type DeviceEngine } from "@omniqa/device";
 import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hostPatterns, linkedPatterns, pageApi, seedContext, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
-import { authFile, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
+import { createAdmin, type Admin } from "./admin.ts";
+import { authFile, heardApi, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
 import { browserFor, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
 import { createFilm, type Film } from "./film.ts";
 import { createMail, MAIL_WAIT, type Mail, type MailPage } from "./mail.ts";
@@ -26,6 +27,8 @@ export interface AgentFixtures {
   logIn: (account: string, o?: LoginOptions) => Promise<string>;
   /** Sign a throwaway account up through the sign-up spec of tests/<tier>/api/_auth.ts (written by omniqa write's write_signup) on the page's context, reload the page and return the credentials; refused where mutations are off, on either tier. `overrides` replace generated fields. After the test, passed or failed, the account is deleted through the spec's teardown (a refused deletion is a warning in the report). */
   signUp: (overrides?: Record<string, string>) => Promise<{ email: string; password: string }>;
+  /** Run an action of `.omniqa/admin.ts` as the product's admin, through the admin API (web projects): `admin("add subscription", { tier: "pro" })`. The file's account signs in once a test; the action acts on the account the test's signUp signed up, and the page is reloaded after it. Refused where mutations are off; an answer that is not ok fails the test with what the admin API said. Resolves to what it did. */
+  admin: (action: string, args?: Record<string, unknown>) => Promise<string>;
   /** The letters of the test's address in product.yaml's mailbox (web projects): its address, a letter's link opened on the product, what a letter says, the address and a letter's code typed into the page. */
   mail: Mail;
   /** The request client on the environment's url (Bun's fetch with a cookie jar), for deterministic API tests (tests/<tier>/api/*.api.ts); tests/<tier>/api/_auth.ts signs it in. On an environment with `api: { mode: page }` (the production tier's default) the requests are the page's own fetch after it opened the url once: the browser's cookies, user agent, Origin and network stack. */
@@ -165,14 +168,10 @@ const pathOf = (url: string): string => {
 };
 
 /** The request client with each call on film: the method, the path, the status that came back. */
-function filmedApi(api: APIRequestContext, film: Filming["film"]): APIRequestContext {
-  const filmed = (call: ApiCall, fixed?: string): ApiCall => async (path, o) => {
-    const response = await call(path, o);
-    film.request((fixed ?? o?.method ?? "GET").toUpperCase(), pathOf(response.url()), response.status());
-    return response;
-  };
-  return { ...api, fetch: filmed(api.fetch), get: filmed(api.get, "GET"), post: filmed(api.post, "POST"), put: filmed(api.put, "PUT"), patch: filmed(api.patch, "PATCH"), delete: filmed(api.delete, "DELETE"), head: filmed(api.head, "HEAD") };
-}
+const filmedApi = (api: APIRequestContext, film: Filming["film"]): APIRequestContext => heardApi(api, (method, response) => film.request(method, pathOf(response.url()), response.status()));
+
+/** The account a test's signUp signed up, by the test's info: what its admin steps act on. */
+const members = new WeakMap<TestInfo, { id?: string; email: string; username: string }>();
 
 /** The throwaway accounts' teardowns in the report: a note each, never a failure. */
 function reportTeardowns(info: TestInfo, done: Teardown[]): void {
@@ -342,14 +341,52 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       }
       // With a mailbox, the account is the test's address: its letters are the test's to read.
       const address = product.mailbox === undefined ? undefined : (await s.get<Mail>("mail")).address();
-      const { response, email, password, username } = await signUpWith(api, spec, overrides, where, address);
+      const { response, email, password, username, id } = await signUpWith(api, spec, overrides, where, address);
       if (!response.ok()) {
         // The product's answer says why (a missing field, a rate limit, a captcha); the generated credentials never leave the test.
         const shown = await quoteAnswer(response, redactor([email, password, username]));
         throw new Error(`omniqa: signUp: ${spec.method} ${spec.path} answered HTTP ${response.status()}${shown === "" ? "" : `: ${shown}`}`);
       }
+      members.set(info, { email, username, ...(id === undefined ? {} : { id }) });
       if (page.url() !== "about:blank") await page.reload();
       return { email, password };
+    };
+  },
+  admin: async (s, info) => {
+    const omniqa = options().omniqa;
+    let made: Admin | undefined;
+    return async (action: string, args?: Record<string, unknown>): Promise<string> => {
+      // ponytail: web projects only, as mail is: the member is signed up through a page, and the page is read again after an action.
+      if (omniqa.device !== undefined) throw new Error(`omniqa: admin is not available on device project ${JSON.stringify(omniqa.device.platform)}: the page is read again after an action`);
+      if (omniqa.environment === undefined || omniqa.product === undefined) throw new Error("omniqa: admin needs .omniqa/product.yaml in the project; run omniqa init");
+      if (made === undefined) {
+        const product = parseProduct(omniqa.product, process.env);
+        const name = omniqa.environment.name;
+        const environment = product.environments[name] ?? omniqa.environment;
+        const film = filmOf(info)?.film;
+        const own = createAdmin({
+          // The project's folder: omniqa test runs its tests there.
+          cwd: process.cwd(),
+          environment: { name, url: omniqa.environment.url, mutations: environment.mutations, ...(environment.httpAuth === undefined ? {} : { httpAuth: environment.httpAuth }) },
+          account: (account) => {
+            const fields = product.accounts[account];
+            if (fields === undefined) throw new Error(`account ${JSON.stringify(account)} is not in product.yaml`);
+            if (!accountOn(product, account, name)) throw new Error(`account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${name}`);
+            return fields;
+          },
+          member: () => members.get(info),
+          url: async () => (await s.get<PageLike>("page")).url(),
+          reload: async () => {
+            const page = await s.get<PageLike>("page");
+            if (page.url() !== "about:blank") await page.reload();
+          },
+          redact: secretsRedactor(omniqa),
+          ...(film === undefined ? {} : { request: film.request }),
+        });
+        made = own;
+        s.cleanup(() => own.close());
+      }
+      return made.run(action, args);
     };
   },
   mail: async (s) => {
@@ -899,6 +936,7 @@ export type { SignUpSpec, SignUpResult, SignUpWhere, Teardown } from "./auth.ts"
 export type { VisualHookContext, VisualHooks } from "@omniqa/web";
 /** `.omniqa/mailbox.ts`'s default export, where the mailbox's service is custom: `export default { letters } satisfies MailboxReader`. */
 export type { MailboxReader } from "./mail.ts";
+export type { AdminAction, AdminActions, AdminContext, AdminMember } from "./admin.ts";
 export type { LoginOptions };
 export type { Agent, Models, OmniqaUse, DeviceClient, APIRequestContext, APIResponse };
 /** The fixture types, under the names `omniqa migrate` points `import type { … } from "@playwright/test"` at. */

@@ -74,6 +74,16 @@ export function readOnlyApi(api: APIRequestContext, environment: string, signIn:
   return { ...api, fetch: gate(api.fetch), post: gate(api.post, "POST"), put: gate(api.put, "PUT"), patch: gate(api.patch, "PATCH"), delete: gate(api.delete, "DELETE") };
 }
 
+/** A request client that tells `heard` of every answer: the request's method, and the answer. */
+export function heardApi(api: APIRequestContext, heard: (method: string, response: APIResponse) => void): APIRequestContext {
+  const hear = (call: ApiCall, fixed?: string): ApiCall => async (path, o) => {
+    const response = await call(path, o);
+    heard((fixed ?? o?.method ?? "GET").toUpperCase(), response);
+    return response;
+  };
+  return { ...api, fetch: hear(api.fetch), get: hear(api.get, "GET"), post: hear(api.post, "POST"), put: hear(api.put, "PUT"), patch: hear(api.patch, "PATCH"), delete: hear(api.delete, "DELETE"), head: hear(api.head, "HEAD") };
+}
+
 export interface SignUpResult {
   /** Unjudged: a test asserts the status it expects (201, or 409 for a registered email). */
   response: APIResponse;
@@ -81,6 +91,8 @@ export interface SignUpResult {
   password: string;
   /** The username sent where the spec maps one; with the email and the password, what a report redacts. */
   username: string;
+  /** The account's id where the answer holds one: the shallowest field the teardown names (`idKey`), `id` without a teardown. What an admin action acts on. */
+  id?: string;
 }
 
 /** The environment a sign-up targets, by name: one whose mutations are on gets a throwaway account, on either tier. */
@@ -187,5 +199,6 @@ export async function signUpWith(api: APIRequestContext, spec: SignUpSpec, overr
   // Only an account omniqa generated is ever deleted: one signed up with a given email, password or username (an existing account's) never is.
   const given = Object.keys(overrides).some((k) => ["email", "password", "username"].includes(spec.fields[k] ?? k));
   if (response.ok() && !given) owed.set(api, [...(owed.get(api) ?? []), await deletionOf(api, spec, response, value, redactor([email, password, username]))]);
-  return { response, email, password, username };
+  const id = response.ok() ? fieldValue(await response.json().catch(() => undefined), spec.teardown?.idKey ?? "id") : undefined;
+  return { response, email, password, username, ...(id === undefined ? {} : { id }) };
 }
