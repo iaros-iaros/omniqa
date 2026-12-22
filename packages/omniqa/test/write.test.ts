@@ -1187,6 +1187,20 @@ test("omniqa add api says what its round did to the cases that were there before
   assert.match(fed.stdout, /\nomniqa add: the planner round with your feedback failed: the planner finished without writing a plan \(done\): unscripted\. To try it again: omniqa plan --feedback 'and GET \/api\/me'\n$/);
 });
 
+test("omniqa add api on an older plan whose cases carry several tags: a case without a test has one after the round, and the command says so before it asks for the approval again", async () => {
+  const ABOUT = { ...GUEST, title: "A guest opens the about page" };
+  const own = await plannedWithoutApi([GUEST, { ...ABOUT, tags: ["@shop", "@about"] }]);
+  const file = join(own, "tests", "plan.md");
+  const plan = parsePlan(await readFile(file, "utf8"));
+  plan.suites[0]!.cases[1]!.status = "planned";
+  await writePlan(file, plan);
+  models.script("planner", [decide("write_plan", { suites: [{ slug: "shop", title: "Shop", cases: [GUEST, ABOUT] }, { slug: "shop-api", title: "Shop API", cases: [drafted(apiCase("GET /api/items lists the items", ["dev"]), ["@shop"])] }] }), done("w")]);
+  models.script("review-plan", [approve]);
+  const r = await runCliWith(["add", "api"], own, [], { OPENAI_API_KEY: "fake" });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /\nomniqa add: the round planned 1 api case and changed 1 of the cases that were there: shop-2 changed its tags\n\nStage 2\/5 {2}Approval\n/);
+});
+
 test("omniqa add api where the round plans no api case: the planner's reason; a plan file whose body it left as it was is put back whole and keeps the user's approval, asking nothing; a renamed suite or a changed case is asked about, and a draft of it sends the user to the planner again", async () => {
   const own = await plannedWithoutApi();
   const env = { OPENAI_API_KEY: "fake" };
