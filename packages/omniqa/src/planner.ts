@@ -320,13 +320,15 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
     const knowledge = (await readState(o.cwd)).knowledge?.commit;
     if (knowledge !== undefined) header.knowledgeCommit = knowledge;
     // A case of the planner's carries one tag: the groups a user runs by are made here, with the plan.
-    const mistagged = draftProblems(draft);
-    if (mistagged.length > 0) throw new Error(mistagged.join("; "));
+    const problems = draftProblems(draft);
     for (const suite of draft.suites) for (const c of suite.cases) c.knowledge = c.knowledge.map(cite(knowledgeDir));
+    // What else the plan breaks is said in the same refusal: a second in a row ends the planner's run, and over an older plan, whose
+    // cases carry several tags, the first is soon spent on them. It is read without the tags: one of no form stops the parser.
+    const read = problems.length === 0 ? draft : { ...draft, suites: draft.suites.map((s) => ({ ...s, cases: s.cases.map((c) => ({ ...c, tags: [] })) })) };
     // The ids the tests on disk carry are taken too: a case a re-plan dropped long ago may have left its test there.
     // The planner knows no device: an e2e case runs on the ones new cases run on here, and one a re-plan found again keeps its own.
-    const plan = parsePlan(renderPlan(carryStatuses(buildPlan(draft, header, await newCaseDevices(o.cwd, o.config, previousPlan)), previousPlan, await testIds(o.cwd, join(o.cwd, o.config.testDir)))));
-    const problems = checkPlan(plan, ctx);
+    const plan = parsePlan(renderPlan(carryStatuses(buildPlan(read, header, await newCaseDevices(o.cwd, o.config, previousPlan)), previousPlan, await testIds(o.cwd, join(o.cwd, o.config.testDir)))));
+    problems.push(...checkPlan(plan, ctx));
     for (const c of plan.suites.flatMap((s) => s.cases)) problems.push(...referenceProblems(knowledgeDir, c));
     if (problems.length > 0) throw new Error(problems.join("; "));
     await writePlan(file, plan);

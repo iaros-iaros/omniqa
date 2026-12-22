@@ -1047,24 +1047,25 @@ test("a plan too long for one answer is written in parts: add_suites adds to wha
   }
 });
 
-/** A draft of the shop's suite: a case for each title, all with these tags. */
-const shopCases = (tags: string[], ...titles: string[]) => ({ suites: [{ slug: "shop", title: "Shop", cases: titles.map((title) => ({ ...goodCase, title, tags })) }] });
+/** A draft of the shop's suite: a case for each title, all with these tags and this knowledge. */
+const shopCases = (tags: string[], titles: string[], knowledge = goodCase.knowledge) => ({ suites: [{ slug: "shop", title: "Shop", cases: titles.map((title) => ({ ...goodCase, title, tags, knowledge })) }] });
 const hasTwoTags = (title: string): string => `case "${title}" of suite shop has 2 tags: give it one, the area of the product it belongs to most`;
+const citesNoFile = (id: string): string => `case ${id}: knowledge file crawl/nope.md does not exist under .omniqa/knowledge`;
 
-test("a case of the planner's carries one tag: over an older plan whose cases carry several, write_plan and add_suites refuse a case with two until it has one, and a case that has its test keeps the tags of its row, which its file carries", async () => {
+test("a case of the planner's carries one tag: over an older plan whose cases carry several, write_plan and add_suites refuse a case with two until it has one, in one refusal with whatever else the plan breaks (a second in a row ends the planner's run), and a case that has its test keeps the tags of its row, which its file carries", async () => {
   const own = await fakeProject(site.url, models);
   await writeFile(join(own, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true }\n`);
   await mkdir(join(own, ".omniqa", "knowledge", "crawl"), { recursive: true });
   await writeFile(join(own, ".omniqa", "knowledge", "crawl", "home.md"), "# / — Shop\n\n### Page\n\n- route: /\n");
   const [sees, empties, reads] = ["A guest sees the shop", "A guest empties the cart", "A guest reads the about page"] as const;
-  const older = buildPlan(shopCases(["@shop", "@cart"], sees, empties) as Parameters<typeof buildPlan>[0], { product: "Shop", date: "2026-10-22" });
+  const older = buildPlan(shopCases(["@shop", "@cart"], [sees, empties]) as Parameters<typeof buildPlan>[0], { product: "Shop", date: "2026-10-22" });
   Object.assign(older.suites[0]!.cases[0]!, { status: "written", file: "tests/dev/e2e/shop.e2e.ts" });
   await writePlan(join(own, "tests", "plan.md"), older);
   models.script("planner", [
-    decide("write_plan", shopCases(["@shop", "@cart"], sees, empties)),
-    decide("write_plan", shopCases(["@shop"], sees, empties)),
-    decide("add_suites", shopCases(["@shop", "@cart"], reads)),
-    decide("add_suites", shopCases(["@shop"], reads)),
+    decide("write_plan", shopCases(["@shop", "@cart"], [sees, empties], ["crawl/nope.md"])),
+    decide("write_plan", shopCases(["@shop"], [sees, empties])),
+    decide("add_suites", shopCases(["@shop", "cart"], [reads], ["crawl/nope.md"])),
+    decide("add_suites", shopCases(["@shop"], [reads])),
     done("w"),
   ]);
   const config = await loadConfig(own);
@@ -1074,7 +1075,10 @@ test("a case of the planner's carries one tag: over an older plan whose cases ca
     const plan = await planner.draft("add the about page", older);
     assert.match(models.lastPrompt("planner"), /\n\| shop-2 \| A guest empties the cart \|[^\n]*\| @shop @cart \|/, "the plan it revises is shown to it as it is");
     const errors = (await readFile(transcript.file, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { error?: string }).flatMap((l) => l.error ?? []);
-    assert.deepEqual(errors, [`write_plan failed: ${hasTwoTags(sees)}; ${hasTwoTags(empties)}`, `add_suites failed: ${hasTwoTags(reads)}`]);
+    assert.deepEqual(errors, [
+      `write_plan failed: ${hasTwoTags(sees)}; ${hasTwoTags(empties)}; ${citesNoFile("shop-1")}; ${citesNoFile("shop-2")}`,
+      `add_suites failed: ${hasTwoTags(reads)}; case "${reads}" of suite shop: the tag "cart" must be @ and lowercase letters, digits and dashes (@auth, @check-out); ${citesNoFile("shop-3")}`,
+    ]);
     const want = [["shop-1", "written", ["@shop", "@cart"]], ["shop-2", "planned", ["@shop"]], ["shop-3", "planned", ["@shop"]]];
     assert.deepEqual(plan.suites[0]!.cases.map((c) => [c.id, c.status, c.tags]), want);
     assert.deepEqual(parsePlan(await readFile(join(own, "tests", "plan.md"), "utf8")).suites[0]!.cases.map((c) => [c.id, c.status, c.tags]), want);
