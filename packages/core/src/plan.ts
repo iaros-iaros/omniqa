@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { tierOf, type Environment } from "./product.ts";
+import { TAG, tagProblem, tierOf, type Environment } from "./product.ts";
 import type { JsonSchema } from "./schema.ts";
 import { writeWhole } from "./state.ts";
 
@@ -131,10 +131,6 @@ class PlanError extends Error {}
 function fail(message: string): never {
   throw new PlanError(`plan.md: ${message}`);
 }
-
-/** A tag: `@` and lowercase letters, digits and dashes. */
-export const TAG = /^@[a-z0-9][a-z0-9-]*$/;
-const tagProblem = (tag: string): string => `the tag ${JSON.stringify(tag)} must be @ and lowercase letters, digits and dashes (@auth, @check-out)`;
 
 /**
  * What a draft's cases break before they are a plan: a case of the planner's carries one tag, of the form. With more, the

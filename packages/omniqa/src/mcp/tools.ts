@@ -46,7 +46,7 @@ const ALLOW = str("Name of an environment whose explore flag is off, to allow fi
 /** An optional string argument, validated by the schema already. */
 const opt = (v: unknown): string | undefined => (v === undefined ? undefined : String(v));
 
-const envFlags = (e: Environment) => [e.tier, ...(e.mutations ? [] : ["read-only"]), `explore ${e.explore ? "on" : "off"}`, `replay ${replayWords(e.replay)}`, ...(e.deny.length === 0 ? [] : [`deny: ${e.deny.join(", ")}`])].join(", ");
+const envFlags = (e: Environment) => [e.tier, ...(e.mutations ? [] : ["read-only"]), `explore ${e.explore ? "on" : "off"}`, `replay ${replayWords(e)}`, ...(e.deny.length === 0 ? [] : [`deny: ${e.deny.join(", ")}`])].join(", ");
 
 export function createTools(cwd: string, log: (line: string) => void): { tools: Tool[]; close(): Promise<void> } {
   let session: Session | undefined;

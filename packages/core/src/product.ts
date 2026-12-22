@@ -30,6 +30,12 @@ export interface Environment {
    * Said per device, a project of omniqa.config.ts by its name (`{ desktop: false, mobile: true }`; omniqa init writes a true for each), where a device the line does not name is true; one value is every device's, and without explore it is true whichever devices the line names. `replays` reads it.
    */
   replay: boolean | Record<string, boolean>;
+  /**
+   * The groups (a test's first tag, `testGroup`) whose tests never replay here, whatever `replay` says of the device: the
+   * model walks them on every run, so they can claim what no recording holds (the reply answers the question that was
+   * sent). It needs explore. Default none.
+   */
+  noReplay: string[];
   /** First runs and heals allowed here: the model may plan a step without a recording and re-plan one whose recording misses. Default true on both tiers; false makes the environment replay-only. */
   explore: boolean;
   /** false makes the environment read-only: the agent may navigate, scroll, wait, search and follow links, nothing else. Default true. */
@@ -143,11 +149,11 @@ export const PRODUCT_FILE = join(".omniqa", "product.yaml");
 
 /**
  * product.yaml as the models read it (every executor, verifier, reviewer and generator prompt): the comment on a line that sets
- * tier, explore, mutations or replay is dropped, since it may still describe a value someone has since flipped (`explore: true  #
- * replay only`); every other line, comments included, stays.
+ * tier, explore, mutations, replay or noReplay is dropped, since it may still describe a value someone has since flipped
+ * (`explore: true  # replay only`); every other line, comments included, stays.
  */
 // ponytail: block-style lines only; a flow mapping (`prod: { explore: false }  # …`) keeps its comment.
-export const productForModels = (text: string): string => text.replace(/^(\s*(?:tier|explore|mutations|replay):[^#\n]*?)\s+#.*$/gm, "$1");
+export const productForModels = (text: string): string => text.replace(/^(\s*(?:tier|explore|mutations|replay|noReplay):[^#\n]*?)\s+#.*$/gm, "$1");
 
 type Env = Record<string, string | undefined>;
 
@@ -166,6 +172,10 @@ function stringList(path: string, v: unknown): string[] {
   if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) fail(`${path} must be a list of strings`);
   return v as string[];
 }
+
+/** A tag: `@` and lowercase letters, digits and dashes. Here, not in plan.ts, which reads this file: `noReplay` names tags too. */
+export const TAG = /^@[a-z0-9][a-z0-9-]*$/;
+export const tagProblem = (tag: string): string => `the tag ${JSON.stringify(tag)} must be @ and lowercase letters, digits and dashes (@auth, @check-out)`;
 
 function parseApps(path: string, v: unknown): Partial<Record<DevicePlatform, string>> {
   if (!isRecord(v)) fail(`${path} must be a mapping of platform to app`);
@@ -238,11 +248,24 @@ function parseReplay(path: string, v: unknown, explore: boolean): Environment["r
   return explore ? (v as Record<string, boolean>) : true;
 }
 
+/** `noReplay`: the tags of the groups that never replay. One needs explore for the reason `replay: false` does. */
+function parseNoReplay(path: string, v: unknown, explore: boolean): string[] {
+  const tags = stringList(`${path}.noReplay`, v);
+  const wrong = tags.find((tag) => !TAG.test(tag));
+  if (wrong !== undefined) fail(`${path}.noReplay: ${tagProblem(wrong)}`);
+  if (tags.length > 0 && !explore) fail(`${path}: noReplay needs explore: true (the model plans every step of these tests, which explore: false forbids), so none of them could run; leave noReplay out or set explore: true`);
+  return tags;
+}
+
 /** Whether a device (a project of omniqa.config.ts, by its name) replays its recordings on an environment: what the environment's `replay` says of it, true for one its line does not name. */
 export const replays = (e: Pick<Environment, "replay">, device: string): boolean => (typeof e.replay === "boolean" ? e.replay : e.replay[device] ?? true);
 
-/** `replay` in a line's words: `on`, `off`, or each device's (`desktop off, mobile on`). */
-export const replayWords = (replay: Environment["replay"]): string => (typeof replay === "boolean" ? (replay ? "on" : "off") : Object.entries(replay).map(([device, on]) => `${device} ${on ? "on" : "off"}`).join(", ") || "on");
+/** `replay` in a line's words: `on`, `off`, or each device's (`desktop off, mobile on`), and after it the groups that never replay (`on, @chat off`). */
+export function replayWords(e: Pick<Environment, "replay" | "noReplay">): string {
+  if (e.replay === false) return "off";
+  const devices = e.replay === true ? [] : Object.entries(e.replay).map(([device, on]) => `${device} ${on ? "on" : "off"}`);
+  return [...(devices.length === 0 ? ["on"] : devices), ...e.noReplay.map((group) => `${group} off`)].join(", ");
+}
 
 function parseEnvironment(name: string, v: unknown, env: Env): Environment {
   const path = `environments.${name}`;
@@ -255,11 +278,13 @@ function parseEnvironment(name: string, v: unknown, env: Env): Environment {
   const tier = tierOf(v.tier) ?? "dev";
   const explore = (v.explore as boolean | undefined) ?? true;
   const replay = parseReplay(path, v.replay, explore);
+  const noReplay = parseNoReplay(path, v.noReplay, explore);
   const httpAuth = parseHttpAuth(`${path}.httpAuth`, v.httpAuth, env);
   return {
     url: v.url,
     tier,
     replay,
+    noReplay,
     explore,
     mutations: (v.mutations as boolean | undefined) ?? true,
     deny: stringList(`${path}.deny`, v.deny),

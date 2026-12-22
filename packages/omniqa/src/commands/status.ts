@@ -67,7 +67,7 @@ export function planProgress(plan: Plan): { suites: SuiteProgress[]; tiers: Reco
 }
 
 export interface StatusReport {
-  product?: { name: string; environments: { name: string; url: string; tier: string; explore: boolean; replay: Environment["replay"]; mutations: boolean }[] };
+  product?: { name: string; environments: { name: string; url: string; tier: string; explore: boolean; replay: Environment["replay"]; noReplay: string[]; mutations: boolean }[] };
   /** Why product.yaml did not load, when it did not. */
   productError?: string;
   /** The accounts added since the plan was made, by name: omniqa init plans and walks for them. Absent when there is none. */
@@ -102,7 +102,7 @@ export async function collectStatus(cwd: string, env: NodeJS.ProcessEnv): Promis
   let productError: string | undefined;
   try {
     const p = await loadProduct(cwd, env);
-    product = { name: p.name, environments: Object.entries(p.environments).map(([name, e]) => ({ name, url: e.url, tier: e.tier, explore: e.explore, replay: e.replay, mutations: e.mutations })) };
+    product = { name: p.name, environments: Object.entries(p.environments).map(([name, e]) => ({ name, url: e.url, tier: e.tier, explore: e.explore, replay: e.replay, noReplay: e.noReplay, mutations: e.mutations })) };
   } catch (err) {
     productError = (err as Error).message;
   }
@@ -260,7 +260,7 @@ export function renderRun(run: RunSummary): string {
 
 export function renderStatus(s: StatusReport): string {
   const added = s.addedAccounts === undefined ? [] : [`${addedLine(s.addedAccounts)}: run omniqa init`];
-  const envs = s.product?.environments.map((e) => `${e.name} ${e.url} (${e.tier}${e.mutations ? "" : ", read-only"}, explore ${e.explore ? "on" : "off"}, replay ${replayWords(e.replay)})`).join("; ");
+  const envs = s.product?.environments.map((e) => `${e.name} ${e.url} (${e.tier}${e.mutations ? "" : ", read-only"}, explore ${e.explore ? "on" : "off"}, replay ${replayWords(e)})`).join("; ");
   const fileCount = s.suites.reduce((n, d) => n + d.files.length, 0);
   const titleCount = s.suites.reduce((n, d) => n + d.files.reduce((m, f) => m + f.titles.length, 0), 0);
   const stepCount = s.suites.reduce((n, d) => n + d.files.reduce((m, f) => m + f.recordedSteps, 0), 0);

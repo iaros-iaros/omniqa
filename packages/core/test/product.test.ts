@@ -14,7 +14,7 @@ environments:
 test("parses and applies environment defaults", () => {
   const p = parseProduct(minimal, {});
   assert.equal(p.name, "Demo");
-  assert.deepEqual(p.environments.staging, { url: "https://staging.demo.test", tier: "dev", replay: true, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
+  assert.deepEqual(p.environments.staging, { url: "https://staging.demo.test", tier: "dev", replay: true, noReplay: [], explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
   assert.deepEqual(p.accounts, {});
   assert.deepEqual(p.roles, []);
 });
@@ -62,7 +62,7 @@ test("api.mode picks how API tests reach the environment: request by default on 
 
 test("what an older product.yaml says of the security tests still loads and is not read: securityScan, its older name security, and phone under an environment", () => {
   const p = parseProduct(`${minimal}  a: { url: https://a.test, tier: production, securityScan: on, phone: "+15550100" }\n  b: { url: https://b.test, security: active, phone: $NOPE }\n  c: { url: https://c.test, securityScan: maybe, security: 1, phone: 15550100 }\n`, {});
-  assert.deepEqual(p.environments.a, { url: "https://a.test", tier: "prod", replay: true, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "page" } });
+  assert.deepEqual(p.environments.a, { url: "https://a.test", tier: "prod", replay: true, noReplay: [], explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "page" } });
   assert.deepEqual([p.environments.b, p.environments.c].map((e) => Object.keys(e ?? {}).filter((key) => ["securityScan", "security", "phone"].includes(key))), [[], []], "a variable that is not set and a value the switch never had are not asked about");
 });
 
@@ -260,7 +260,7 @@ test("environment tiers and the mutations switch default to dev and true, and ar
   assert.equal(p.environments.prod?.tier, "prod");
   assert.equal(p.environments.prod?.mutations, false);
   assert.equal(p.environments.prod?.explore, true, "production explores by default, like dev");
-  assert.deepEqual(p.environments.staging, { url: "https://s.d", tier: "dev", replay: true, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
+  assert.deepEqual(p.environments.staging, { url: "https://s.d", tier: "dev", replay: true, noReplay: [], explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
   assert.equal(parseProduct("name: D\nenvironments:\n  prod: { url: https://d, tier: production, explore: false }\n", {}).environments.prod?.explore, false, "explore: false is the per-environment switch to replay only");
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, tier: live } }", {}), /product\.yaml: environments\.s\.tier must be prod or dev/);
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, mutations: no } }", {}), /environments\.s\.mutations must be true or false/);
@@ -285,15 +285,30 @@ test("replay is said per device: a device its line names replays or plans as the
   assert.deepEqual([on("frozen", "desktop"), on("frozen", "mobile")], [true, true], "a replay-only environment replays on every device");
   assert.deepEqual([on("short", "desktop"), on("short", "mobile")], [false, false], "one value is every device's");
   assert.deepEqual([on("plain", "desktop"), on("plain", "mobile")], [true, true]);
-  assert.deepEqual(["staging", "frozen", "short", "plain", "none"].map((env) => replayWords(p.environments[env]!.replay)), ["desktop off, mobile on", "on", "off", "on", "on"], "as omniqa status says it, a line that names no device too");
+  assert.deepEqual(["staging", "frozen", "short", "plain", "none"].map((env) => replayWords(p.environments[env]!)), ["desktop off, mobile on", "on", "off", "on", "on"], "as omniqa status says it, a line that names no device too");
   assert.throws(() => parseProduct("name: D\nenvironments:\n  prod: { url: https://d, explore: false, replay: { desktop: true, mobile: false } }\n", {}), /product\.yaml: environments\.prod: replay: false for mobile needs explore: true \(every step plans through the model, which explore: false forbids\), so nothing could run; set replay: true or explore: true/);
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, replay: { desktop: sometimes } } }", {}), /environments\.s\.replay\.desktop must be true or false/);
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, replay: [desktop] } }", {}), /environments\.s\.replay must be true or false, or a device's name with true or false each: \{ desktop: false, mobile: true \}/);
 });
 
-test("productForModels drops the comment of a line that sets tier, explore, mutations or replay, which may describe a value since flipped, and keeps every other comment", () => {
-  const text = "name: Shop   # the shop\nenvironments:\n  prod:\n    url: https://shop.test   # live\n    tier: production      # first runs, heals and generated tests land here\n    explore: true         # replay only; override per run with --allow-explore prod\n    mutations: true # read-only: never clicks a button\n    replay: false #off\n    # mutations: false    # an example, commented out\n    deny: [/checkout]   # never acted on\n";
-  assert.equal(productForModels(text), "name: Shop   # the shop\nenvironments:\n  prod:\n    url: https://shop.test   # live\n    tier: production\n    explore: true\n    mutations: true\n    replay: false\n    # mutations: false    # an example, commented out\n    deny: [/checkout]   # never acted on\n");
+test("noReplay names the groups whose tests never replay on an environment: a list of tags, empty where the line is absent, said after the words of replay; a tag needs explore, as replay: false does", () => {
+  const p = parseProduct('name: D\nenvironments:\n  prod:\n    url: https://d\n    tier: prod\n    replay: true\n    noReplay: ["@paywall", "@chat-quality"]\n  staging: { url: https://s.d, replay: { desktop: false, mobile: true }, noReplay: ["@paywall"] }\n  agentic: { url: https://a.d, replay: false, noReplay: ["@paywall"] }\n  frozen: { url: https://f.d, explore: false, noReplay: [] }\n  plain: { url: https://p.d }\n', {});
+  assert.deepEqual(Object.values(p.environments).map((e) => e.noReplay), [["@paywall", "@chat-quality"], ["@paywall"], ["@paywall"], [], []], "each environment has its own");
+  assert.deepEqual(Object.values(p.environments).map((e) => replayWords(e)), ["on, @paywall off, @chat-quality off", "desktop off, mobile on, @paywall off", "off", "on", "on"], "as omniqa status says it; where nothing replays the groups add nothing");
+  for (const [line, problem] of [
+    ['noReplay: ["@chat", "paywall"]', /product\.yaml: environments\.prod\.noReplay: the tag "paywall" must be @ and lowercase letters, digits and dashes \(@auth, @check-out\)$/],
+    ['noReplay: ["@Paywall"]', /environments\.prod\.noReplay: the tag "@Paywall" must be @ and/],
+    ['noReplay: ["*mobile"]', /environments\.prod\.noReplay: the tag "\*mobile" must be @ and/],
+    ['noReplay: "@paywall"', /product\.yaml: environments\.prod\.noReplay must be a list of strings$/],
+    ["noReplay: [1]", /environments\.prod\.noReplay must be a list of strings$/],
+    ["noReplay: { desktop: true }", /environments\.prod\.noReplay must be a list of strings$/],
+    ['explore: false, noReplay: ["@paywall"]', /product\.yaml: environments\.prod: noReplay needs explore: true \(the model plans every step of these tests, which explore: false forbids\), so none of them could run; leave noReplay out or set explore: true$/],
+  ] as const) assert.throws(() => parseProduct(`name: D\nenvironments:\n  prod: { url: https://d, ${line} }\n`, {}), problem, line);
+});
+
+test("productForModels drops the comment of a line that sets tier, explore, mutations, replay or noReplay, which may describe a value since flipped, and keeps every other comment", () => {
+  const text = "name: Shop   # the shop\nenvironments:\n  prod:\n    url: https://shop.test   # live\n    tier: production      # first runs, heals and generated tests land here\n    explore: true         # replay only; override per run with --allow-explore prod\n    mutations: true # read-only: never clicks a button\n    replay: false #off\n    noReplay: [\"@chat\"]   # none yet\n    # mutations: false    # an example, commented out\n    deny: [/checkout]   # never acted on\n";
+  assert.equal(productForModels(text), "name: Shop   # the shop\nenvironments:\n  prod:\n    url: https://shop.test   # live\n    tier: production\n    explore: true\n    mutations: true\n    replay: false\n    noReplay: [\"@chat\"]\n    # mutations: false    # an example, commented out\n    deny: [/checkout]   # never acted on\n");
   assert.deepEqual(parseProduct(productForModels(text), {}).environments.prod, parseProduct(text, {}).environments.prod, "the values stay");
 });
 

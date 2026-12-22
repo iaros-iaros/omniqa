@@ -10,7 +10,7 @@ async function project(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-status-"));
   await linkOmniqa(dir);
   assert.equal((await runCli(["init", "--yes", "--name", "Shop", "--url", "https://s.test", "--prod-url", "https://p.test"], dir)).code, 0);
-  await writeFile(join(dir, ".omniqa", "product.yaml"), "name: Shop\nenvironments:\n  staging: { url: https://s.test, explore: true }\n  production: { url: https://p.test, tier: production, mutations: false, replay: false }\n");
+  await writeFile(join(dir, ".omniqa", "product.yaml"), "name: Shop\nenvironments:\n  staging: { url: https://s.test, explore: true, noReplay: [\"@chat\"] }\n  production: { url: https://p.test, tier: production, mutations: false, replay: false }\n");
   await mkdir(join(dir, "tests", "smoke"), { recursive: true });
   await writeFile(join(dir, "tests", "smoke", "a.e2e.ts"), 'import { test } from "omniqa/test";\n\ntest("guest can open the shop", async () => {});\ntest.skip(\'guest can "add" to cart\', async () => {});\ntest.describe("not a title", () => {});\n');
   await mkdir(join(dir, "tests", "__recordings__", "smoke"), { recursive: true });
@@ -28,7 +28,7 @@ test("omniqa status lists tests with titles and recorded steps, knowledge, last 
   const r = await runCli(["status"], dir);
   assert.equal(r.code, 0, r.stderr);
   const out = r.stdout;
-  assert.match(out, /^Shop — environments: staging https:\/\/s\.test \(dev, explore on, replay on\); production https:\/\/p\.test \(prod, read-only, explore on, replay off\)\nProjects: desktop\n/, "production explores by default; staging replays by default, production's line says it does not");
+  assert.match(out, /^Shop — environments: staging https:\/\/s\.test \(dev, explore on, replay on, @chat off\); production https:\/\/p\.test \(prod, read-only, explore on, replay off\)\nProjects: desktop\n/, "production explores by default; staging replays by default but for the group its noReplay names, production's line says it does not");
   assert.match(out, /Tests \(tests\/, 1 file, 2 tests, 2 recorded steps\):\n  tests\/smoke\/\n    a\.e2e\.ts: 2 tests, 2 recorded steps\n      - guest can open the shop\n      - guest can "add" to cart\n/);
   assert.match(out, /Knowledge: no repos, 1 crawled page, no memories; index: 1 chunk \(built \d{4}-[^)]+\); no scheme yet \(run omniqa knowledge build\)\nPlan: none yet \(run omniqa plan\)\n/);
   assert.match(out, /Last runs \(1 of 20\):\n  2026-10-17T10:00:00\.000Z desktop on staging: 1 passed, 1 failed, 0 skipped in 37\.4 s \(tests\/b\.e2e\.ts\); 2 model calls; exit 1\n    failed: tests\/b\.e2e\.ts › bad: boom\n    heal: omniqa: healed step 1/);
@@ -45,9 +45,10 @@ test("omniqa status lists tests with titles and recorded steps, knowledge, last 
   assert.deepEqual([t.written, t.firstRuns, Math.round(t.firstRunRate * 100)], [2, { passed: 2, failed: 1, byCase: { "a-1": "passed", "a-2": "passed" } }, 67]);
   const json = await runCli(["status", "--json"], dir);
   assert.equal(json.code, 0, json.stderr);
-  const s = JSON.parse(json.stdout) as { suites: { dir: string; files: { file: string; titles: string[]; recordedSteps: number }[] }[]; knowledge: { chunks: number; pages: number; indexed: boolean }; lastRuns: unknown[]; product: { environments: { name: string; tier: string }[] } };
+  const s = JSON.parse(json.stdout) as { suites: { dir: string; files: { file: string; titles: string[]; recordedSteps: number }[] }[]; knowledge: { chunks: number; pages: number; indexed: boolean }; lastRuns: unknown[]; product: { environments: { name: string; tier: string; noReplay: string[] }[] } };
   assert.deepEqual(s.suites, [{ dir: "smoke", files: [{ file: "tests/smoke/a.e2e.ts", titles: ["guest can open the shop", 'guest can "add" to cart'], recordedSteps: 2 }] }]);
   assert.deepEqual([s.knowledge.chunks, s.knowledge.pages, s.knowledge.indexed, s.lastRuns.length, s.product.environments[1]?.tier], [1, 1, true, 1, "prod"]);
+  assert.deepEqual(s.product.environments.map((e) => e.noReplay), [["@chat"], []]);
 });
 
 test("omniqa status prints each step a run explored or healed on production under that run", async () => {
