@@ -1685,6 +1685,22 @@ provider with the page text, and no transcript, recording or run summary holds t
 under `test-results/` (the failure screenshot on the web, a native test's `screenshot.png`, in `test-results/<file>-<title>-<project>/`), which
 `omniqa init` gitignores.
 
+**Controls that are none by their markup.** The table lists links, buttons, fields and the elements that carry a control's
+role. On the web it also lists a plain element the page shows the hand cursor on (a `div` or a `span` with a click
+handler, as many products build a card, a tab or a row of a list), as `clickable`:
+
+```
+e45 | clickable | Blue widget
+```
+
+The outermost element with the hand is the row, once, named by the first 80 characters of its words (its picture's `alt`,
+where it has no words); a link or a button inside it keeps its own row. A page that shows the hand everywhere (a rule on
+the body), a label whose box has a row, an element the page hides or disables and one without a word are no rows. A click
+on such a row is recorded on the one element inside it that shows its words, where there is one, so a replay finds it by
+those words wherever the page has moved it; a control whose words another element shows too is found by its place in the
+page alone, and a `data-testid` on it is what holds then. What a click on it does is not known, so a read-only environment
+(`mutations: false`) refuses it like a button's. A crawled page's file lists these rows with the others.
+
 **An assert that waits.** A result the product is still making when the step runs (a generated image, an export, a
 payment being confirmed) is no failure of the test that asks about it a moment early. Such an assert says how long its
 claim may take to come true:

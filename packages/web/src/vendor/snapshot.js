@@ -27,7 +27,8 @@
 // roots and same-origin iframes instead of querySelectorAll; rows carry tag, value, checked state and
 // option labels for the executor table; file inputs are listed with role "file" so the executor can upload;
 // the CDP freshness guards and markers are gone because Playwright checks actionability itself; a visible
-// iframe of another origin is reported as a hole, for the driver to fill with that frame's own snapshot.
+// iframe of another origin is reported as a hole, for the driver to fill with that frame's own snapshot; an element that
+// is no control by its markup and shows the hand cursor (a div with a click handler) is listed with role "clickable".
 
 /**
  * Numbered table of visible interactive elements plus the visible text of the page. Runs inside the page.
@@ -121,6 +122,26 @@ export function snapshot() {
     }
     elements.push(row);
   };
+  // A control that is none by its markup (a div with a click handler) has no row above, and the executor acts on rows alone.
+  // A handler is not this script's to see; the hand cursor the page shows over the element is. The outermost element with
+  // the hand is the control: what is inside it inherits the cursor, and what puts the arrow back inside it starts anew.
+  // ponytail: the hand alone. A control without it (a bare onclick, a tabindex) stays out, and so does everything under an
+  // outermost hand that is no row itself (hidden, off screen, without a word): the element's own listeners through the DevTools protocol if a product needs them.
+  const hand = (e) => e.ownerDocument.defaultView.getComputedStyle(e).cursor === 'pointer';
+  const MAX_NAME = 80;
+  const clickable = (e, frame) => {
+    if (elements.length >= MAX_ELEMENTS) return;
+    if (!visible(e) || e.closest('[aria-disabled="true"]')) return;
+    // A label is its control, which has a row; where the page hides the control, the label is what a user clicks.
+    if (e.tagName === 'LABEL' && e.control && visible(e.control)) return;
+    if (!inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView)) return;
+    // Its words are what it shows (a menu it hides and a style sheet inside it are none of them), else what names its
+    // picture. A card's words can be a paragraph: the first of them name it. One without a word is no row: nothing would
+    // name it to the executor, and nothing but its place in the page would find it again.
+    const shown = (e.innerText || '').trim();
+    const words = (shown || name(e)).replace(/\s+/g, ' ').trim().slice(0, MAX_NAME).trim();
+    if (words) elements.push({ ref: '', node: identity(e), frame, tag: e.tagName.toLowerCase(), role: 'clickable', name: words });
+  };
   const considerText = (node) => {
     if (textLength >= MAX_TEXT) return;
     const value = node.textContent.trim(), parent = node.parentElement;
@@ -140,30 +161,39 @@ export function snapshot() {
       return null;
     }
   };
-  const visit = (node, frame) => {
+  // `control`: the node is inside a row, where nothing is a clickable. `pointing`: its parent shows the hand, so the hand on the node says nothing new.
+  const visit = (node, frame, control, pointing) => {
     if (node.nodeType === 3) return considerText(node);
     if (node.nodeType !== 1) return;
     const e = node;
     if (e.matches('script,style,noscript,template')) return;
-    if (e.matches(selector)) consider(e, frame);
+    if (e.matches(selector)) {
+      consider(e, frame);
+      control = true;
+    } else if (!control) {
+      const inherited = pointing;
+      pointing = hand(e);
+      if (pointing && !inherited) clickable(e, frame);
+    }
     if (e.tagName === 'IFRAME') {
       const doc = sameOriginDocument(e);
       const shown = visible(e) && inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView);
       if (doc && doc.body && shown) {
         prune(e.contentWindow);
-        for (const child of doc.body.childNodes) visit(child, [...frame, identity(e)]);
+        for (const child of doc.body.childNodes) visit(child, [...frame, identity(e)], false, hand(doc.body));
       } else if (!doc && shown) {
         // A document of another origin is not this script's to read: where its rows and its words belong is kept.
         holes.push({ frame, host: identity(e), row: elements.length, word: words.length });
       }
       return;
     }
-    if (e.shadowRoot) for (const child of e.shadowRoot.childNodes) visit(child, frame);
-    for (const child of e.childNodes) visit(child, frame);
+    if (e.shadowRoot) for (const child of e.shadowRoot.childNodes) visit(child, frame, control, pointing);
+    for (const child of e.childNodes) visit(child, frame, control, pointing);
   };
 
   prune(window);
-  for (const child of document.body.childNodes) visit(child, []);
+  // A page that shows the hand everywhere (a rule on the body, as some have for touch screens) marks no control by it.
+  for (const child of document.body.childNodes) visit(child, [], false, hand(document.body));
   elements.forEach((e, i) => { e.ref = 'e' + (i + 1); });
   return {
     url: location.href,

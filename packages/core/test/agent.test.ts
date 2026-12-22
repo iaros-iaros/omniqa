@@ -988,6 +988,7 @@ test("mutates and actionMutates: reading verbs and link clicks pass, everything 
   assert.equal(mutates(d("scroll", "", "down"), undefined), false);
   assert.equal(mutates(d("click", "e1"), el("e1", "link", "Home")), false);
   assert.equal(mutates(d("click", "e1"), el("e1", "button", "Buy")), true);
+  assert.equal(mutates(d("click", "e1"), el("e1", "clickable", "Blue widget")), true, "what a plain element with the hand cursor does is not known: no click for a read-only environment");
   assert.equal(mutates(d("check", "e1"), el("e1", "checkbox", "Terms")), true);
   assert.equal(actionMutates({ verb: "click", fingerprint: { tag: "a", text: "Home" } }), false);
   assert.equal(actionMutates({ verb: "click", targets: [{ kind: "text", value: "Buy" }], fingerprint: { tag: "button", text: "Buy" } }), true);

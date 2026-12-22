@@ -154,3 +154,60 @@ test("links carry their absolute href; other elements do not", async () => {
   assert.equal(snap.elements.find((e) => e.name === "Bills")?.href, "https://app.test/billing");
   assert.equal(snap.elements.find((e) => e.name === "Go")?.href, undefined);
 });
+
+/** Controls that are none by their markup: only the hand cursor says a click on them does something. */
+const HANDS = `<!doctype html><title>Shop</title>
+<style>.hand, label { cursor: pointer }</style>
+<main>
+  <div class="hand"><span>Blue widget</span></div>
+  <div class="hand"><span>Red widget</span> <a href="/details">Details</a></div>
+  <div class="hand">All widgets</div>
+  <div class="hand"><div class="hand">Nested</div></div>
+  <div class="hand"><b>Review</b> <i>${"Works as described and came on time. ".repeat(5)}</i></div>
+  <button class="hand">Play</button>
+  <label><input type="checkbox"> Remember me</label>
+  <label><input type="checkbox" style="display:none"> Dark mode</label>
+  <div class="hand"><img alt="Pause" width="16" height="16"></div>
+  <div class="hand" style="width:17px;height:17px"></div>
+  <div class="hand" style="display:none">Hidden</div>
+  <div class="hand" aria-disabled="true">Locked</div>
+  <p>Plain text</p>
+  <iframe srcdoc="<div style='cursor:pointer'>In a frame</div>"></iframe>
+</main>`;
+
+test("a plain element the page shows the hand cursor on is a row, clickable: the outermost one, once, beside the rows inside it; not where the markup says the control already", async () => {
+  await page.setContent(HANDS);
+  const snap = await takeSnapshot(page);
+  const rows = snap.elements.map((e) => [e.role, e.name]);
+  const card = rows[5]?.[1] ?? "";
+  assert.deepEqual(rows, [
+    ["clickable", "Blue widget"],
+    // What a click on the control does and what its link does are two things: both are rows.
+    ["clickable", "Red widget Details"],
+    ["link", "Details"],
+    ["clickable", "All widgets"],
+    ["clickable", "Nested"],
+    ["clickable", card],
+    // A button with the hand is a button, and a label is its box: the box is the row.
+    ["button", "Play"],
+    ["checkbox", "Remember me"],
+    // A label whose box the page hides is what a user clicks.
+    ["clickable", "Dark mode"],
+    ["clickable", "Pause"],
+    // One without a word (the 17 pixel square) is no row: nothing would name it to the executor, and nothing but its place would find it again.
+    ["clickable", "In a frame"],
+  ]);
+  assert.ok(card.startsWith("Review Works as described and came on time. Works") && card.length <= 80, `a card's words are cut: ${card.length} characters`);
+  // Under a wrapper that shows the hand (a backdrop that closes on a click), what puts the arrow back starts anew: the controls inside it are rows.
+  // A control's words are what it shows: a menu it hides and a style sheet inside it are none of them.
+  await page.setContent(`<style>.hand { cursor: pointer }</style><main>
+    <div class="hand"><div style="cursor: default"><p>Pick a plan</p><div class="hand">Monthly</div><div class="hand">Yearly</div></div></div>
+    <div class="hand"><style>.x { color: red }</style><span>Green widget</span><ul style="display: none"><li>Edit</li><li>Delete</li></ul></div>
+  </main>`);
+  assert.deepEqual((await takeSnapshot(page)).elements.map((e) => [e.role, e.name]), [["clickable", "Pick a plan Monthly Yearly"], ["clickable", "Monthly"], ["clickable", "Yearly"], ["clickable", "Green widget"]]);
+  assert.deepEqual(snap.elements.filter((e) => e.role === "clickable").map((e) => e.tag), ["div", "div", "div", "div", "div", "label", "div", "div"]);
+  assert.equal(snap.elements.at(-1)!.frame.length, 1);
+  // A page that shows the hand everywhere (a body rule, as some do for touch screens) marks no control by it.
+  await page.setContent(`<!doctype html><body style="cursor:pointer"><div>Text</div><div><span>More</span></div><button>Go</button></body>`);
+  assert.deepEqual((await takeSnapshot(page)).elements.map((e) => [e.role, e.name]), [["button", "Go"]]);
+});
