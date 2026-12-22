@@ -2111,44 +2111,47 @@ test("a round that reaches the cap of 160 model calls ends its case and the run 
   assert.notEqual((await readState(project)).tests?.lastStop?.case, capped, "a capped case ends; it is not a stop of the run");
 });
 
-/**
- * The writer in this process, on the desktop, with its lines. `wrote` is a write_test answer of the model after `spent` more calls of its
- * round: they are charged to the budget, as a first run's are, so a round is as long as a real product's and no browser walks it.
- */
-async function writerHere(cwd: string) {
-  const env = runEnv(cwd, { heal: false });
-  const config = await loadConfig(cwd);
-  const product = await loadProduct(cwd, env);
-  const budget = budgeted(createModels(config.models, { env }), 1_000);
-  const transcript = await openTranscript(join(cwd, ".omniqa", "runs"), transcriptName("write"));
-  const lines: string[] = [];
-  const writer = await createWriter({ cwd, env, config, product, envName: "staging", environment: product.environments.staging!, project: "desktop", budget, transcript, out: (line) => lines.push(line), log: () => undefined, progress: () => undefined });
-  const wrote = (spent: number, ...steps: { kind: string; value: string }[]) => () => {
-    budget.charge(spent);
-    return decide("write_test", { steps: [{ kind: "goto", value: "/" }, ...steps] });
-  };
-  return { writer, lines, wrote };
-}
-
-test("each round has the cap of 160 model calls to itself: a case whose three rounds each spent most of it is written in the third; a round that spent it all has no call left for its reviewer, and ends its case with no test", async () => {
-  const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A guest walks a long flow in three rounds", tiers: ["dev"], priority: "P2" }, { suite: "shop", title: "A guest walks a flow that spends its whole round", tiers: ["dev"], priority: "P2" }]);
+test("each round has the cap of 160 model calls to itself, and it is the writer's and its session's: a case whose three rounds each spent most of it is written in the third; a draft whose first run passed is judged though its round is at the cap; a writer that reaches the cap ends its case with no test", async () => {
+  const titles = ["A guest walks a long flow in three rounds", "A guest walks a flow whose first run ends at the cap", "A guest looks around until the round ends", "A guest has a test and looks around until the round ends"];
+  const { plan: next, added } = addCases(await planOnDisk(), titles.map((title) => ({ suite: "shop", title, tiers: ["dev"], priority: "P2" })));
   await writePlan(join(project, "tests", "plan.md"), next);
-  const { writer, lines, wrote } = await writerHere(project);
+  const env = runEnv(project, { heal: false });
+  const config = await loadConfig(project);
+  const product = await loadProduct(project, env);
+  const budget = budgeted(createModels(config.models, { env }), 1_000);
+  const transcript = await openTranscript(join(project, ".omniqa", "runs"), transcriptName("write"));
+  const lines: string[] = [];
+  const writer = await createWriter({ cwd: project, env, config, product, envName: "staging", environment: product.environments.staging!, project: "desktop", budget, transcript, out: (line) => lines.push(line), log: () => undefined, progress: () => undefined });
+  const write = (n: number) => writer.writeCase(selectCases(next, { case: added[n]!.id })[0]!);
+  /** An answer of the writer after `spent` more calls of its round: they are charged to the budget, as a first run's are, so a round is as long as a real product's and no browser walks it. */
+  const spending = (spent: number, answer: unknown) => () => {
+    budget.charge(spent);
+    return answer;
+  };
+  const wrote = (spent: number, ...steps: { kind: string; value: string }[]) => spending(spent, decide("write_test", { steps: [{ kind: "goto", value: "/" }, ...steps] }));
   const title = { kind: "expectTitle", value: "Shop" };
-  models.script("write-tests", [
-    // The first case: a first run that fails and takes its round to the cap, a round the reviewer sends back, a round it approves.
-    wrote(157, { kind: "assert", value: "zebras graze" }), done("w1"), wrote(137, title), done("w2"), wrote(137, title, { kind: "expectUrl", value: "/" }), done("w3"),
-    // The second case: 160 calls, and its test is written.
-    wrote(158, title), done("w1"),
-  ]);
+
+  // A round whose first run fails, one that the reviewer sends back, one that it approves.
+  models.script("write-tests", [wrote(157, { kind: "assert", value: "zebras graze" }), done("w1"), wrote(137, title), done("w2"), wrote(137, title, { kind: "expectUrl", value: "/" }), done("w3")]);
   models.script("review-tests", [{ verdict: "revise", feedback: "check the address too", evidence: "e" }, approve]);
-  const [long, spent] = [await writer.writeCase(selectCases(next, { case: added[0]!.id })[0]!), await writer.writeCase(selectCases(next, { case: added[1]!.id })[0]!)];
+  const long = await write(0);
+  assert.deepEqual([long.status, long.rounds, long.by], ["written", 3, { writer: 159 + 139 + 139, session: 0, run: 1, reviewer: 2 }], lines.join("\n"));
+
+  // The writer's 159 calls and the one of its first run, which passed, are the cap: the reviewer's comes after it.
+  models.script("write-tests", [wrote(157, { kind: "assert", value: "the cart is shown" }), done("w1")]);
+  models.script("review-tests", [approve]);
+  const judged = await write(1);
+  assert.deepEqual([judged.status, judged.rounds, judged.by], ["written", 1, { writer: 159, session: 0, run: 1, reviewer: 1 }], lines.join("\n"));
+
+  // The writer's own 161st call is refused, whether it has written a test by then or not.
+  for (const [n, answer] of [[2, spending(159, decide("list_tests", {}))], [3, wrote(159, title)]] as const) {
+    models.script("write-tests", [answer]);
+    const ended = await write(n);
+    assert.deepEqual([ended.status, ended.file, ended.rounds, ended.by], ["needs-human", undefined, 1, { writer: 160, session: 0, run: 0, reviewer: 0 }], lines.join("\n"));
+    assert.match(lines.at(-1)!, new RegExp(`^${ended.id}: needs a human: round 1 reached its cap of 160 model calls \\(no test, 160 model calls, [\\d.]+ s\\)$`));
+  }
   await writer.close();
-  assert.deepEqual([long.status, long.rounds, long.by.writer, long.by.reviewer], ["written", 3, 159 + 139 + 139, 2], lines.join("\n"));
-  assert.ok(long.by.run > 0, "the red first run's calls are its round's, and the next round starts from none all the same");
-  assert.deepEqual([spent.status, spent.file, spent.rounds, spent.calls, spent.by.reviewer], ["needs-human", undefined, 1, 160, 0]);
-  assert.match(lines.at(-1)!, new RegExp(`^${spent.id}: needs a human: round 1 reached its cap of 160 model calls \\(no test, 160 model calls, [\\d.]+ s\\)$`));
-  assert.doesNotMatch(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), new RegExp(`${spent.id}: `), "the draft its reviewer never saw is gone");
+  assert.doesNotMatch(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), new RegExp(`${added[3]!.id}: `), "a draft that had no first run and no review is gone");
 });
 
 test("a long flow has room in one writer round: 40 decisions before write_test still write the test (a round used to end at 32)", async () => {
@@ -2293,13 +2296,4 @@ test("a case that runs on two devices is first-run on each, the writer's own fir
   const one = await runCli(["write", "--case", "shop-2", "--project", "desktop"], own);
   assert.match(one.stdout, /^write: 1 case on staging \(desktop\); budget 480 model calls\n  shop-2 round 1: [^\n]+; first run passed \(0 model calls\); reviewer approve — fine\nshop-2: written /, one.stdout + one.stderr);
   assert.deepEqual([await ran("omniqa-write-shop-2"), existsSync(join(own, "test-results", "omniqa-write-shop-2-mobile.json"))], [["desktop expected"], false]);
-
-  // Agentic runs: the assert costs a call on each device. The writer's 158 and the desktop's one leave the round's cap a last call, the reviewer's: what the phone's run cost is not in it.
-  await writeFile(join(own, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: false }\n`);
-  const { writer, lines, wrote } = await writerHere(own);
-  models.script("write-tests", [wrote(156, { kind: "assert", value: "the cart is shown" }), done("written")]);
-  models.script("review-tests", [approve]);
-  const written = await writer.writeCase({ ...selectCases(parsePlan(await readFile(join(own, "tests", "plan.md"), "utf8")), { case: "shop-1" })[0]!, also: ["mobile"] });
-  await writer.close();
-  assert.deepEqual([written.status, written.by], ["written", { writer: 158, session: 0, run: 2, reviewer: 1 }], lines.join("\n"));
 });

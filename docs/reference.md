@@ -567,12 +567,11 @@ model calls, time; every draft's first run is counted per case, so `omniqa statu
 `Writer:` and `--json` carries `tests.firstRunRate`). One model call budget covers the writer's decisions, the session's executor
 and verifier, the first runs and the reviewer: `--budget N`, by default the worst case: 480 calls for every selected case (three rounds, each at its cap), so a run is not
 stopped by its budget unless you pass a lower one (a written
-case costs about 35 calls, a round that writes nothing up to 60); the `write:` line prints it before the first call. One round
-of a case may spend 160 calls at most, its reviewer's among them, and the next round counts from none again: a flow of ten
-steps can spend 130 in its first round, once its first run plans every step again, and has its second and third whole (what
-the first run on another device of the case costs is counted in the run's budget and not in this cap; a first run is counted
-when it ends, so one that failed past the cap still has the round after it). A round that reaches the cap ends the case,
-`needs-human` with the last draft the reviewer judged, or, before any review, with none
+case costs about 35 calls, a round that writes nothing up to 60, a round of a ten-step flow whose first run plans every step
+again about 130); the `write:` line prints it before the first call. In one round of a case the writer and its session may
+spend 160 calls at most, and the next round counts from none again. The first runs and the reviewer's call come after them and
+are counted in the run's budget and not in this cap: a draft whose first run passed is always judged. A round that reaches the
+cap ends the case, `needs-human` with the last draft the reviewer judged, or, before any review, with none
 (`needs a human: round 1 reached its cap of 160 model calls (no test, …)`), and the run goes on to the next case. When the budget is reached the run stops cleanly with the summary of what was
 written (exit 1) and the next run picks up the remaining cases: the case it stopped in keeps its plan row `planned`, its
 unapproved draft block and recording are restored to what they were, and `state.json` notes the stop (`tests.lastStop`). A

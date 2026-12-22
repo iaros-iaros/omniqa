@@ -14,8 +14,8 @@ import { terminalSinks } from "../progress.ts";
  * The default budget of a run expects the worst: every round of every selected case at its cap (ROUND_BUDGET). A written case costs
  * about 35 calls, so a run usually ends far below it, and no selection of cases is stopped by the default before each had its
  * rounds: --budget is for capping the spend lower, never needed to finish.
- * ponytail: a first run is charged after it ran, so a round can end some calls over its cap; a run in which every round does that
- * could still meet this budget at its very end. Hand the first run the round's remaining calls (omniqa test --max-calls) if one ever does.
+ * ponytail: a round's first runs and its reviewer's call come on top of its cap, so a run in which every round is at it could still
+ * meet this budget at its very end. Count them in here if one ever does.
  */
 export const writeBudget = (cases: number): number => ROUND_BUDGET * WRITER_ROUNDS * cases;
 
@@ -37,7 +37,7 @@ omniqa write --selected [--env <name>] [--project <name>] [--budget N] [--dry-ru
   --project <name>        The omniqa.config.ts project for the session and the first run (default: the first one)
   --budget N              Model calls at most for this run. The default expects the worst, ${writeBudget(1)} calls for every selected case (${WRITER_ROUNDS} rounds,
                           each at its cap of ${ROUND_BUDGET}), so a run is not stopped by it; a lower N caps the spend, and the run stops cleanly
-                          when it is reached; a round that reaches ${ROUND_BUDGET} calls ends its case (needs a human, with its last reviewed draft if it has one) and the run goes on
+                          when it is reached; a round whose writer and session reach ${ROUND_BUDGET} calls ends its case (needs a human, with its last reviewed draft if it has one) and the run goes on
   --persist, --no-persist Commit the written tests, recordings and plan on the branch under test, or open a PR (default: on in CI)
   --dry-run               List the cases in writing order and stop
   --selected              The tests chosen on a pull request: the cases ticked under "Proposed tests" in the description of the

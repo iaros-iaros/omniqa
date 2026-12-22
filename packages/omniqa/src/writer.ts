@@ -738,16 +738,17 @@ export interface Writer {
 
 /**
  * The writer's decisions per round: the knowledge reads, the session steps, write_test. A flow of ten steps takes about 25 and one of
- * twenty about 40, so a round ends on its own well before this; the cap on all its model calls (ROUND_BUDGET) is the limit that binds a runaway round.
+ * twenty about 40, so a round ends on its own well before this; the cap on its and its session's calls (ROUND_BUDGET) is the limit that binds a runaway round.
  */
 export const WRITER_BUDGET = 48;
 /**
- * Model calls one round of a case may spend: the writer, its session, the first run on the writer's own device and the reviewer together.
- * The next round counts from none again, WRITER_ROUNDS of them at most. A round that reaches the cap ends the case (needs-human, with
- * the last draft the reviewer judged where there is one) and the run goes on. A written case costs about 35 and a round that writes
- * nothing up to 60, but a flow of ten steps spent about 130 in its first round on a real product, its first run planning every step
- * again (agentic runs). The cap was the whole case's then and left such a flow no second round: 12 of 22 cases ended at it with a
- * draft nobody could revise.
+ * Model calls the writer and its session may spend in one round of a case; the next round counts from none again, WRITER_ROUNDS of
+ * them at most. A round that reaches the cap ends the case (needs-human, with the last draft the reviewer judged where there is one)
+ * and the run goes on. The first runs and the reviewer's one call come after the writing and are outside the cap: it is there to end a
+ * writer that runs away, and a draft whose first run passed is not dropped for want of its last call. A written case costs about 35 and
+ * a round that writes nothing up to 60, but a flow of ten steps spent about 130 in its first round on a real product, its first run
+ * planning every step again (agentic runs). The cap was the whole case's then, every call in it, and left such a flow no second round:
+ * 12 of 22 cases ended at it with a draft nobody could revise.
  */
 export const ROUND_BUDGET = 160;
 /** Executor actions per session step: one intent is one to three actions; a looping executor is cut off here, not at the agent's 25 (seen on the stage: 25 calls on one step, 84 in a round). */
@@ -1094,7 +1095,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   const endpoints = parseEndpoints(await readFile(join(knowledgeDir, "api", "endpoints.md"), "utf8").catch(() => ""));
   /** A 402 or a provider out of reach met inside the session (a tool error to the kernel) stops the case once the writer's round ends. */
   let providerStop: ModelError | undefined;
-  /** The current case's round and the budget's count when it began: every call of the case goes through caseModels, which refuses a round's call past ROUND_BUDGET. */
+  /** The current case's round and the budget's count when it began: the writer's calls and its session's go through caseModels, which refuses a round's call past ROUND_BUDGET. */
   let round = 0;
   let roundStart = 0;
   const caseModels: Models = {
@@ -1585,8 +1586,6 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     }
     const calls = summary.modelCalls ?? 0;
     budget.charge(calls);
-    // The round's cap bounds the writer's work and one device's first run: what another device's costs is the run's budget's alone.
-    if (device !== project) roundStart += calls;
     const ran = json.stats.expected + json.stats.unexpected + json.stats.flaky;
     const error = failedSpecs(json).get(`${relative(testDir, d.file)}\n${testTitle(c)}`) ?? (ran === 0 ? `no test ran (omniqa test exited ${code}): the title ${JSON.stringify(testTitle(c))} was not found in ${d.rel}` : undefined);
     const stop = error === undefined ? undefined : firstRunStop(error);
@@ -1626,7 +1625,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       `First run on ${o.envName} (${[project, ...(s.also ?? [])].join(", ")}): passed in ${secs(run.ms)}, ${plural(run.calls, "model call")}`,
       ...(d.kind === "api" ? [] : [`Recorded steps (${relative(cwd, recordingPath(testDir, d.file))}):`, ...(await recordedLines(s.case, d))]),
     ].join("\n");
-    return caseModels.complete<ReviewVerdict>("reviewer", { system: system(reviewSkill), prompt: facts, schema: REVIEW_SCHEMA });
+    // By the run's budget and not the round's cap: a draft whose first run passed is always judged.
+    return budget.models.complete<ReviewVerdict>("reviewer", { system: system(reviewSkill), prompt: facts, schema: REVIEW_SCHEMA });
   }
 
   const setStatus = (id: string, status: CaseStatus, file?: string): Promise<void> => setCaseStatus(planFile, id, status, file);
@@ -1675,7 +1675,6 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           label: `write ${c.id}`,
           create: async (feedback) => {
             round++;
-            // The cap counts from none again, also after a round whose first run failed past it: that failure is what this round is for.
             roundStart = budget.used;
             draft = undefined;
             explored = [];
