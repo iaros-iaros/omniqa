@@ -148,6 +148,32 @@ test("a frame of another site whose script is busy for good does not hold the sn
   await page.setContent("<p>done</p>");
 });
 
+test("a page on its way to another document is read once that one is there: a look the navigation cut off, or one before the body came, is no answer; a document that gets no body fails at once", async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url === "/picture") return void res.setHeader("content-type", "image/svg+xml").end('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    res.setHeader("content-type", "text/html");
+    // The head is there, and the body half a second later: what a server that streams its page does while it makes the rest.
+    res.write(`<!doctype html><title>Result</title>${" ".repeat(2048)}`);
+    setTimeout(() => res.end("<body><button>Download</button></body>"), 500);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  await page.goto(`${origin}/result`, { waitUntil: "commit" });
+  assert.deepEqual((await takeSnapshot(page)).elements.map((e) => e.name), ["Download"]);
+  // The driver's words for a read whose document went under it: here once, on a page that is there when it is asked again.
+  let asked = 0;
+  const main = page.mainFrame();
+  const leaving = { mainFrame: () => ({ evaluate: (fn: () => unknown) => (asked++ === 0 ? Promise.reject(new Error("Execution context was destroyed, most likely because of a navigation.")) : main.evaluate(fn)) }), evaluate: page.evaluate.bind(page), waitForTimeout: page.waitForTimeout.bind(page) } as unknown as PageLike;
+  assert.deepEqual((await takeSnapshot(leaving)).elements.map((e) => e.name), ["Download"]);
+  assert.equal(asked, 2);
+  await page.goto(`${origin}/picture`);
+  const started = Date.now();
+  await assert.rejects(takeSnapshot(page), /^Error: omniqa: the page has no document body; is it still navigating\?$/);
+  assert.ok(Date.now() - started < 2_000, "nothing more is coming of a document that is complete");
+  await page.goto("about:blank");
+});
+
 test("visible text skips scripts and hidden content and the scroll flags reflect the page", async () => {
   await page.setContent(FIXTURE);
   const snap = await takeSnapshot(page);
