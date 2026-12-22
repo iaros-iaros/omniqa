@@ -211,6 +211,11 @@ export interface SuiteMailbox {
 
 const MAILBOX_PARTS = ["url", "user", "password", "id", "domain", "start"] as const;
 
+/** The helper a suite acts as the product's admin with, through the admin API: the file its functions are in. */
+export interface SuiteAdmin {
+  file: string;
+}
+
 export interface SuiteRead {
   commit?: string;
   accounts: SuiteAccount[];
@@ -218,6 +223,8 @@ export interface SuiteRead {
   practices: string[];
   /** null: the suite reads no mail; none: a read written before mailboxes were reported, made again at its commit. */
   mailbox?: SuiteMailbox | null;
+  /** null: no test acts as the product's admin; none: a read written before admin helpers were reported, made again at its commit. */
+  admin?: SuiteAdmin | null;
 }
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, 300);
@@ -232,6 +239,7 @@ export function renderSuiteRead(read: SuiteRead): string {
   const m = read.mailbox;
   if (m === null) lines.push("- mailbox: none");
   else if (m !== undefined) lines.push(`- mailbox: ${m.service}, in ${m.file}${MAILBOX_PARTS.map((k) => (m[k] === undefined ? "" : `; ${k} ${m[k].startsWith("$") ? m[k] : JSON.stringify(m[k])}`)).join("")}`);
+  if (read.admin !== undefined) lines.push(read.admin === null ? "- admin: none" : `- admin: in ${read.admin.file}`);
   return lines.join("\n");
 }
 
@@ -255,7 +263,9 @@ export function parseSuiteRead(text: string): SuiteRead | undefined {
   });
   const box = /^- mailbox: (?:none|([^,\n]+), in ([^;\n]+)((?:; [a-z]+ (?:"(?:[^"\\\n]|\\.)*"|\$[A-Z_][A-Z0-9_]*))*))$/m.exec(section);
   const mailbox = box === null ? undefined : box[1] === undefined ? null : mailboxOf(box[1], box[2] as string, box[3] as string);
-  return { ...(commit === undefined ? {} : { commit }), accounts, practices: [...section.matchAll(/^- practice: (.*)$/gm)].map((m) => m[1] as string), ...(mailbox === undefined ? {} : { mailbox }) };
+  const helper = /^- admin: (?:none|in (.+))$/m.exec(section);
+  const admin = helper === null ? undefined : helper[1] === undefined ? null : { file: helper[1] };
+  return { ...(commit === undefined ? {} : { commit }), accounts, practices: [...section.matchAll(/^- practice: (.*)$/gm)].map((m) => m[1] as string), ...(mailbox === undefined ? {} : { mailbox }), ...(admin === undefined ? {} : { admin }) };
 }
 
 /** A mailbox line's parts: `; url $MAILPIT_URL; domain "mail.shop.test"`. */
@@ -277,6 +287,16 @@ export async function suiteMailbox(cwd: string, product: Pick<Product, "test_rep
   return undefined;
 }
 
+/** The first admin helper the reads of the product's test repositories found, with the repository's name. */
+export async function suiteAdmin(cwd: string, product: Pick<Product, "test_repos">): Promise<(SuiteAdmin & { repo: string }) | undefined> {
+  for (const source of product.test_repos ?? []) {
+    const rel = testsKnowledgeFile(source);
+    const admin = parseSuiteRead(await readFile(join(cwd, KNOWLEDGE_DIR, rel), "utf8").catch(() => ""))?.admin;
+    if (admin) return { ...admin, repo: basename(rel, ".md") };
+  }
+  return undefined;
+}
+
 /** The accounts the reads of the product's test repositories found, each with the repository's name. */
 export async function suiteAccounts(cwd: string, product: Pick<Product, "test_repos">): Promise<(SuiteAccount & { repo: string })[]> {
   const found: (SuiteAccount & { repo: string })[] = [];
@@ -291,46 +311,39 @@ export async function suiteAccounts(cwd: string, product: Pick<Product, "test_re
 const str = (description: string): JsonSchema => ({ type: "string", description });
 const object = (properties: Record<string, JsonSchema>, required: string[] = Object.keys(properties)): JsonSchema => ({ type: "object", properties, required, additionalProperties: false });
 
-export interface ReadSuiteOptions {
-  /** The suite as the groundwork listed its titles: its tests file, the folder it was read from, its commit. */
-  tests: Pick<TestsResult, "name" | "file" | "dir" | "commit">;
-  product: Product;
-  models: Models;
+/** A suite as a model reads it: its files by path, each one's text with every secret blanked, the three tools that show them, and a transcript that hides the values of the suite's own .env files too. */
+export interface OpenSuite {
+  files: string[];
+  /** The values no tool shows: the ones it was opened with, and those of the suite's own .env files. */
+  secrets: string[];
+  textOf(path: string): Promise<string>;
+  /** list_files, search and read_file. */
+  tools: AgentTool[];
   transcript: Transcript;
-  /** Values no tool shows besides the suite's own (the project's keys and accounts). */
-  secrets?: string[];
-  log?: (line: string) => void;
 }
 
-/**
- * Read a suite whole and write what it says of its accounts above its titles. A suite whose commit was read already is not
- * read again. ponytail: a suite outside git has no commit, so it is read at every plan.
- */
-export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" | "unchanged" | "no report"; calls: number; read?: SuiteRead; why?: string }> {
-  const before = parseSuiteRead(await readFile(o.tests.file, "utf8"));
-  if (before !== undefined && o.tests.commit !== undefined && before.commit === o.tests.commit && before.mailbox !== undefined) return { status: "unchanged", calls: 0, read: before };
-  const { files } = await listFiles(o.tests.dir);
-  const secrets = [...(o.secrets ?? []), ...(await suiteSecrets(o.tests.dir))];
+/** Open the suite in `dir` for a model's read. `known`: values no tool shows besides the suite's own (the project's keys and accounts). */
+export async function openSuite(dir: string, to: Transcript, known: string[] = []): Promise<OpenSuite> {
+  const { files } = await listFiles(dir);
+  const secrets = [...known, ...(await suiteSecrets(dir))];
   const texts = new Map<string, string>();
   const textOf = async (path: string): Promise<string> => {
     if (!files.includes(path)) throw new Error(`${path}: not a file of the suite (list_files names them; a file git ignores is not read)`);
     let text = texts.get(path);
     if (text === undefined) {
-      const raw = await readFile(join(o.tests.dir, path)).catch(() => Buffer.alloc(0));
+      const raw = await readFile(join(dir, path)).catch(() => Buffer.alloc(0));
       text = raw.length > MAX_FILE || raw.subarray(0, 8_000).includes(0) ? "" : blankSecrets(raw.toString("utf8"), path, secrets);
       texts.set(path, text);
     }
     return text;
   };
-  const environments = Object.keys(o.product.environments);
   // The transcript records the model's answers too: a value of the suite's .env is hidden there as in what the tools show.
   const hide = (text: string): string => blankSecrets(text, "", secrets);
   const transcript: Transcript = {
-    file: o.transcript.file,
-    append: (entry) => o.transcript.append(JSON.parse(JSON.stringify(entry, (_key, value: unknown) => (typeof value === "string" ? hide(value) : value))) as Record<string, unknown>),
-    redact: (text) => hide(o.transcript.redact?.(text) ?? text),
+    file: to.file,
+    append: (entry) => to.append(JSON.parse(JSON.stringify(entry, (_key, value: unknown) => (typeof value === "string" ? hide(value) : value))) as Record<string, unknown>),
+    redact: (text) => hide(to.redact?.(text) ?? text),
   };
-  let made: SuiteRead | undefined;
   const tools: AgentTool[] = [
     {
       name: "list_files",
@@ -382,6 +395,33 @@ export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" |
         return [`${path}, lines ${from} to ${i} of ${lines.length}:`, ...out, ...(i < lines.length ? [`… read_file with from: ${i + 1} for the rest`] : [])].join("\n");
       },
     },
+  ];
+  return { files, secrets, textOf, tools, transcript };
+}
+
+export interface ReadSuiteOptions {
+  /** The suite as the groundwork listed its titles: its tests file, the folder it was read from, its commit. */
+  tests: Pick<TestsResult, "name" | "file" | "dir" | "commit">;
+  product: Product;
+  models: Models;
+  transcript: Transcript;
+  /** Values no tool shows besides the suite's own (the project's keys and accounts). */
+  secrets?: string[];
+  log?: (line: string) => void;
+}
+
+/**
+ * Read a suite whole and write what it says of its accounts above its titles. A suite whose commit was read already is not
+ * read again. ponytail: a suite outside git has no commit, so it is read at every plan.
+ */
+export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" | "unchanged" | "no report"; calls: number; read?: SuiteRead; why?: string }> {
+  const before = parseSuiteRead(await readFile(o.tests.file, "utf8"));
+  if (before !== undefined && o.tests.commit !== undefined && before.commit === o.tests.commit && before.mailbox !== undefined && before.admin !== undefined) return { status: "unchanged", calls: 0, read: before };
+  const { files, textOf, tools: reading, transcript } = await openSuite(o.tests.dir, o.transcript, o.secrets);
+  const environments = Object.keys(o.product.environments);
+  let made: SuiteRead | undefined;
+  const tools: AgentTool[] = [
+    ...reading,
     {
       name: "report",
       description: "What the suite says of its accounts, once, at the end: it ends the read.",
@@ -418,6 +458,7 @@ export async function readSuite(o: ReadSuiteOptions): Promise<{ status: "read" |
           domain: str("The environment variable the domain of the tests' addresses is read from (MAIL_DOMAIN), or the domain the file writes"),
           start: str("What every address's own part must start with, where the suite says the mail host takes no other (shop for shop_…@…); empty where any will do"),
         }),
+        admin: object({ file: str("The file of the suite whose functions act as the product's admin through its API for a test (a subscription given to a user, an account deleted), as list_files names it; empty where no test does") }),
       }, ["accounts", "practices"]),
       run: async (args) => {
         made = await checkReport(args as unknown as Report, files, textOf, o.tests.commit);
@@ -456,6 +497,7 @@ interface Report {
   accounts: { name: string; file: string; signIn: { field: string; value: string; variable: string }[]; environments: string[]; usedFor: string; changedBy: string }[];
   practices: string[];
   mailbox?: Record<"service" | "file" | (typeof MAILBOX_PARTS)[number], string>;
+  admin?: { file: string };
 }
 
 /**
@@ -481,8 +523,10 @@ async function checkReport(report: Report, files: string[], textOf: (path: strin
     accounts.push({ name, file: a.file, values, variables, environments: [...new Set(a.environments)], usedFor: oneLine(a.usedFor), changedBy: oneLine(a.changedBy) });
   }
   const mailbox = await checkMailbox(report.mailbox, files, textOf, problems);
+  const helper = report.admin?.file.trim() ?? "";
+  if (helper !== "" && !files.includes(helper)) problems.push(`admin: ${helper} is not a file of the suite`);
   if (problems.length > 0) throw new Error(problems.join("; "));
-  return { ...(commit === undefined ? {} : { commit }), accounts, practices: report.practices.map(oneLine).filter((p) => p !== "").slice(0, 5), mailbox };
+  return { ...(commit === undefined ? {} : { commit }), accounts, practices: report.practices.map(oneLine).filter((p) => p !== "").slice(0, 5), mailbox, admin: helper === "" ? null : { file: helper } };
 }
 
 /** A reported variable's name as product.yaml writes it, `$NAME`; none where it is no name. */

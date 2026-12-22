@@ -1,9 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAdmin, type AdminOptions } from "../src/admin.ts";
+import { parseProduct, type Models, type ModelRequest } from "@omniqa/core";
+import { adminLine, createAdmin, loadAdmin, type AdminOptions } from "../src/admin.ts";
+import { portAdmin } from "../src/admin-port.ts";
+import { loadSkill } from "../src/skills.ts";
 import { renderAuth } from "../src/writer.ts";
 import { flat, linkOmniqa, runCli, serve, shopSite } from "./helpers.ts";
 
@@ -131,6 +135,181 @@ test("an admin action runs as the admin account through the admin API: signed in
   await assert.rejects(createAdmin(options({ cwd: await projectWith() })).run("delete user"), { message: "omniqa: admin: .omniqa/admin.ts is missing: its default export is { account, signIn, actions }, what the product's admin does for a test (docs/reference.md#admin-actions)" });
   await assert.rejects(createAdmin(options({ cwd: await projectWith("export default { actions: {} };\n") })).run("delete user"), { message: "omniqa: admin: .omniqa/admin.ts must export default { account, signIn, actions }: the account of .omniqa/test-accounts.yaml that signs in, how it signs in, and each action as { does, run }" });
   await assert.rejects(createAdmin(options({ cwd: await projectWith('export default { account: "boss", signIn() {}, actions: { "delete user": { run() {} } } };\n') })).run("delete user"), { message: 'omniqa: admin: the action "delete user" of .omniqa/admin.ts must be { does, run }: what it does in a line, and the function that does it' });
+});
+
+/** The helper a team's tests act as the shop's admin with: its requests on a host of its own, a cookie from its sign-in, a password with a fallback. */
+const TEAM_HELPER = `import { config } from "../e2e/config";
+
+const adminUrl = () => config.baseUrl.replace("://", "://admin.");
+let cookie = "";
+async function adminCookie(): Promise<string> {
+  if (cookie) return cookie;
+  const r = await fetch(\`\${adminUrl()}/api/admin/login\`, { method: "POST", body: JSON.stringify({ login: "boss", password: process.env.SHOP_ADMIN_PASSWORD || "adm1n-pass" }) });
+  cookie = r.headers.getSetCookie().join("; ");
+  return cookie;
+}
+export async function addSubscription(userId: number, tier = "pro") {
+  return fetch(\`\${adminUrl()}/api/admin/users/\${userId}/subscriptions\`, { method: "POST", headers: { Cookie: await adminCookie() }, body: JSON.stringify({ tier: tier }) });
+}
+export async function deleteUser(userId: number) {
+  return fetch(\`\${adminUrl()}/api/admin/users/\${userId}\`, { method: "DELETE", headers: { Cookie: await adminCookie() } });
+}
+export async function createNews(title: string, picture: Blob) {
+  const form = new FormData();
+  form.append("title", title);
+  form.append("image", picture, "news.jpg");
+  return fetch(\`\${adminUrl()}/api/admin/news\`, { method: "POST", headers: { Cookie: await adminCookie() }, body: form });
+}
+`;
+
+const decide = (tool: string, args: Record<string, unknown>) => ({ tool, args: JSON.stringify(args), done: false, output: "" });
+
+/** A model that answers from a list, and keeps every prompt it was sent. */
+function scripted(answers: unknown[]): { models: Models; prompts: string[] } {
+  const prompts: string[] = [];
+  return { prompts, models: { complete: async <T>(_role: string, request: ModelRequest): Promise<T> => (prompts.push(`${request.system}\n${request.prompt}`), answers.shift() as T) } };
+}
+
+test("a model ports the team's admin helper to .omniqa/admin.ts: the file is written from the parts it answers, each body checked and never run, a draft that breaks a rule is sent again, and the file's actions run", async (t) => {
+  const box = await adminApi(t);
+  const site = "https://shop.test/";
+  const suite = join(await mkdtemp(join(tmpdir(), "omniqa-team-")), "shop-e2e");
+  await mkdir(join(suite, "helpers"), { recursive: true });
+  await writeFile(join(suite, "helpers", "admin.ts"), TEAM_HELPER);
+  execFileSync("git", ["-C", suite, "init", "-q"]);
+  execFileSync("git", ["-C", suite, "add", "-A"]);
+  execFileSync("git", ["-C", suite, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "suite"]);
+  const product = parseProduct(`name: Shop\nenvironments:\n  staging: { url: ${site} }\naccounts:\n  boss: { login: $ADMIN_USER, password: $ADMIN_PASSWORD }\n`, { ADMIN_USER: "boss", ADMIN_PASSWORD: "adm1n-pass" });
+  const subscription = { name: "add subscription", does: "gives the member a subscription", args: [{ name: "tier", takes: "pro or premium, default pro" }], run: 'const tier = (args.tier ?? "pro") as string;\nreturn api.post(`/api/admin/users/${member.id}/subscriptions`, { data: { tier: tier } });' };
+  const draft = {
+    account: "boss",
+    url: `return site === ${JSON.stringify(site)} ? ${JSON.stringify(box.url)} : site.replace("://", "://admin.");`,
+    signIn: 'return api.post("/api/admin/login", { data: { login: account.login, password: account.password } });',
+    actions: [subscription, { name: "delete member", does: "deletes the member's account, which signs in no more", args: [], run: "return api.delete(`/api/admin/users/${member.id}`);" }],
+    notPorted: [{ name: "createNews", why: "it uploads a picture,\nand an action's request client sends no file" }],
+  };
+  const port = (answers: unknown[]) => {
+    const { models, prompts } = scripted(answers);
+    const recorded: string[] = [];
+    return portAdmin({ tests: { name: "shop-e2e", dir: suite }, file: "helpers/admin.ts", product, models, transcript: { file: "", append: async (entry) => void recorded.push(JSON.stringify(entry)) }, secrets: ["adm1n-pass"] }).then((r) => ({ r, prompts, recorded }));
+  };
+
+  // A draft that breaks the rules is refused with each of them, and the model sends it again.
+  const broken = {
+    ...draft,
+    account: "The Boss",
+    signIn: 'return fetch("/api/admin/login", { method: "POST", body: process.env.SHOP_ADMIN_PASSWORD });',
+    actions: [
+      { ...subscription, name: "AddSubscription" },
+      { ...subscription, name: "escape", run: "return api.get(`/x`);\n}\nawait api.delete(`/everything`);\nasync function next() {" },
+      { ...subscription, name: "typo", run: "return api.post(`/x`, { data: { );" },
+      { ...subscription, name: "typo", args: [{ name: "valid until", takes: "a date" }], run: "return member.id;" },
+      { ...subscription, name: "blanked", does: " ", run: 'return api.post("/x", { data: { key: "…" } });' },
+    ],
+  };
+  const { r, prompts, recorded } = await port([decide("read_file", { path: "helpers/admin.ts" }), decide("write_admin", broken), decide("write_admin", draft)]);
+  assert.equal(r.calls, 3);
+  assert.match(prompts[0] ?? "", /^# Port the admin helper\n/);
+  assert.match(prompts[0] ?? "", /\nTask: Port helpers\/admin\.ts of shop-e2e to \.omniqa\/admin\.ts\. The product's environments: staging at https:\/\/shop\.test\/\. Its accounts: boss \(login, password\)\.\n/);
+  assert.match(prompts[1] ?? "", /login: "boss", password: process\.env\.SHOP_ADMIN_PASSWORD \|\| "…"/, "the helper is read with its password blanked");
+  for (const text of [...prompts, ...recorded]) assert.ok(!text.includes("adm1n-pass"), "no prompt and no line of the transcript holds the admin's password");
+  const refusal = prompts[2] ?? "";
+  for (const problem of [
+    'account "The Boss": an account\'s name is lowercase letters, digits and _',
+    "signIn: a body reads no environment variable: what the sign-in sends is the account's (account.password)",
+    "signIn: a request goes through api (api.post(path, { data })), which keeps the sign-in's cookies, never through fetch",
+    'action "AddSubscription": its name is one to four lowercase words (add subscription)',
+    'action "escape": its body does not parse as the body of one function: ',
+    'action "typo": its body does not parse as the body of one function: ',
+    'action "typo": named twice',
+    'action "typo": the argument "valid until" is no name (tier, days)',
+    'action "typo": its body makes no request through api',
+    'action "blanked": say what it does, in a line',
+    'action "blanked": a value the tools show as … is not known: no body holds a password, a token or a key',
+  ]) assert.ok(refusal.includes(problem), `${problem}\n${refusal.slice(refusal.indexOf("write_admin"))}`);
+
+  // The file: OmniQA's own frame around the bodies, the functions left out named at its end.
+  assert.deepEqual([r.why, r.ported?.account, r.ported?.actions, r.ported?.notPorted], [undefined, "boss", ["add subscription", "delete member"], [{ name: "createNews", why: "it uploads a picture, and an action's request client sends no file" }]]);
+  assert.equal(r.ported?.text, `// What the product's admin does for a test, through its admin API: a test's \`await admin("add subscription")\` runs the
+// action of that name on the account it signed up (docs/reference.md#admin-actions).
+// A model drafted this file from shop-e2e › helpers/admin.ts: read it before a test runs it.
+import type { AdminActions } from "omniqa/test";
+
+export default {
+  account: "boss",
+  url(site) {
+    return site === "https://shop.test/" ? ${JSON.stringify(box.url)} : site.replace("://", "://admin.");
+  },
+  async signIn(api, account) {
+    return api.post("/api/admin/login", { data: { login: account.login, password: account.password } });
+  },
+  actions: {
+    "add subscription": {
+      does: "gives the member a subscription",
+      args: { tier: "pro or premium, default pro" },
+      async run({ api, member }, args) {
+        const tier = (args.tier ?? "pro") as string;
+        return api.post(\`/api/admin/users/\${member.id}/subscriptions\`, { data: { tier: tier } });
+      },
+    },
+    "delete member": {
+      does: "deletes the member's account, which signs in no more",
+      async run({ api, member }) {
+        return api.delete(\`/api/admin/users/\${member.id}\`);
+      },
+    },
+  },
+} satisfies AdminActions;
+
+// Not ported from helpers/admin.ts:
+// - createNews: it uploads a picture, and an action's request client sends no file
+`);
+
+  // The file loads as a project's own and its actions run: signed in on the admin API's address, on the test's member.
+  const dir = await projectWith(r.ported?.text);
+  const loaded = await loadAdmin(dir);
+  assert.equal(adminLine(loaded?.actions ?? {}), 'Admin actions (.omniqa/admin.ts), run through the product\'s admin API, where "the member" is the account the test signed up: add subscription (tier: pro or premium, default pro): gives the member a subscription; delete member: deletes the member\'s account, which signs in no more');
+  const admin = createAdmin({ cwd: dir, environment: { name: "staging", url: site, mutations: true }, account: () => ({ login: "boss", password: "adm1n-pass" }), member: () => ({ id: "41", email: "m41@shop.test", username: "member41" }), url: () => site, reload: async () => undefined, redact: (text) => text });
+  assert.equal(await admin.run("add subscription", { tier: "premium" }), 'admin "add subscription": POST /api/admin/users/41/subscriptions answered HTTP 201');
+  assert.equal(await admin.run("delete member"), 'admin "delete member": DELETE /api/admin/users/41 answered HTTP 200');
+  assert.deepEqual(box.asked, ["POST /api/admin/login", "POST /api/admin/users/41/subscriptions", "DELETE /api/admin/users/41"]);
+  await admin.close();
+
+  // An admin API on the environment's own address has no url; an account the project lacks is named as the suite names it.
+  const plain = (await port([decide("write_admin", { ...draft, account: "admin_user", url: " ", notPorted: [] })])).r.ported;
+  assert.equal(plain?.account, "admin_user");
+  assert.match(plain?.text ?? "", /\n {2}account: "admin_user",\n {2}async signIn\(api, account\) \{\n/);
+  assert.match(plain?.text ?? "", /\n\} satisfies AdminActions;\n$/, "nothing is listed where every function was ported");
+
+  // No draft: the model's own word for it, or what stopped it.
+  assert.deepEqual((await port([{ tool: "", args: "{}", done: true, output: "the admin API takes a token in a header,\nwhich the request client cannot keep" }])).r, { calls: 1, why: "the model wrote none: the admin API takes a token in a header, which the request client cannot keep" });
+  // The value of a secret has no place in the file, whoever wrote it there: the draft is refused, and the transcript hides it.
+  const leaking = await port([decide("write_admin", { ...draft, signIn: 'return api.post("/api/admin/login", { data: { login: "boss", password: "adm1n-pass" } });' }), decide("write_admin", draft)]);
+  assert.match(leaking.prompts[1] ?? "", /write_admin failed: the draft holds the value of a secret: a body reads it from the account \(account\.password\), never as a text/);
+  assert.ok(!leaking.recorded.join("\n").includes("adm1n-pass") && !(leaking.r.ported?.text ?? "adm1n-pass").includes("adm1n-pass"));
+  // A draft without an action is refused too; refused twice in a row, the port ends and says why.
+  const none = decide("write_admin", { ...draft, actions: [] });
+  const again = await port([none, decide("write_admin", draft)]);
+  assert.match(again.prompts[1] ?? "", /write_admin failed: no action: port each function a test calls to have the admin do something for it/);
+  assert.equal(again.r.ported?.account, "boss");
+  assert.deepEqual((await port([none, none])).r, { calls: 2, why: "its draft was refused: no action: port each function a test calls to have the admin do something for it" });
+});
+
+test("the porter's instructions show the draft's JSON, which the port takes as it is, and say what a body is given and what it never holds", async () => {
+  const skill = await loadSkill("port-admin");
+  const example = /\n`write_admin` takes these names and no others[^\n]*:\n\n```json\n(\{[^\n]+\})\n```\n/.exec(skill)?.[1];
+  assert.ok(example !== undefined, "port-admin.md shows the JSON of a draft, as read-tests.md shows a report's");
+  assert.match(skill, /It is a draft: its owner reads it before a test runs it, and nothing you write is run before that\./);
+  assert.match(skill, /\nAn action acts on \*\*the member\*\*: the account the test signed up a moment ago\. Never a listed account, and never something a fixture of the suite made\./);
+  assert.match(skill, /\nA body reads no environment variable, imports nothing and never calls `fetch`: [^\n]*Never write a password, a token or a key into a body, and never guess a path or a field the suite does not show\.\n$/);
+  const suite = join(await mkdtemp(join(tmpdir(), "omniqa-team-")), "shop-e2e");
+  await mkdir(suite, { recursive: true });
+  await writeFile(join(suite, "admin.ts"), "export const addSubscription = (userId: number) => fetch(`/api/admin/users/${userId}/subscriptions`, { method: \"POST\" });\n");
+  execFileSync("git", ["-C", suite, "init", "-q"]);
+  const { models } = scripted([{ tool: "write_admin", args: example, done: false, output: "" }]);
+  const r = await portAdmin({ tests: { name: "shop-e2e", dir: suite }, file: "admin.ts", product: parseProduct("name: Shop\nenvironments:\n  staging: { url: https://shop.test/ }\n", {}), models, transcript: { file: "", append: async () => undefined } });
+  assert.deepEqual([r.why, r.ported?.account, r.ported?.actions, r.ported?.notPorted.map((n) => n.name)], [undefined, "admin", ["add subscription"], ["createNews"]]);
+  assert.match(r.ported?.text ?? "", /\n {2}url\(site\) \{\n {4}return site\.replace\(":\/\/", ":\/\/admin\."\);\n {2}\},\n/);
 });
 
 test("a test runs an admin action through the admin fixture: the member is the one its signUp signed up, the page shows what the admin did, and the admin's password shows nowhere; an environment that takes no change refuses the step", async (t) => {

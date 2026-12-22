@@ -326,15 +326,20 @@ export function upsertTest(source: string | undefined, id: string, block: string
 /** Bun's own transpiler: the one thing of Bun's, past its launch, that OmniQA calls by name. */
 declare const Bun: { Transpiler: new (options: { loader: "ts" }) => { transformSync(code: string): string } };
 
+/** TypeScript as Bun reads it, printed as JavaScript; what does not parse is thrown. Nothing is run. */
+export const transpile = (text: string): string => new Bun.Transpiler({ loader: "ts" }).transformSync(text);
+
+/** The first of what `transpile` threw: several errors come as one AggregateError, one comes as itself. */
+export const syntaxError = (err: unknown): { message?: string; position?: { line?: number } } => (err instanceof AggregateError ? err.errors[0] : err) as { message?: string; position?: { line?: number } };
+
 /** The file parsed as Bun reads TypeScript, never run: undefined when it parses, else its first error and the line it is on. */
 export async function checkSyntax(file: string): Promise<string | undefined> {
   // ponytail: a syntax check, not a type check; `tsc --noEmit -p` on the project's tsconfig is the upgrade when a wrong fixture name should fail here instead of at run time.
   try {
-    new Bun.Transpiler({ loader: "ts" }).transformSync(await readFile(file, "utf8"));
+    transpile(await readFile(file, "utf8"));
     return undefined;
   } catch (err) {
-    // Several errors come as one AggregateError; one comes as itself.
-    const first = (err instanceof AggregateError ? err.errors[0] : err) as { message?: string; position?: { line?: number } };
+    const first = syntaxError(err);
     return `SyntaxError: ${first.message ?? String(err)}${first.position?.line === undefined ? "" : ` (line ${first.position.line})`}`;
   }
 }

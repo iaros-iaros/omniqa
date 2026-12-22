@@ -4,7 +4,7 @@ import { listSkills, loadSkill, SKILLS_DIR } from "../src/skills.ts";
 
 test("the shipped skills load from the package by name", async () => {
   // Each is the instructions of an agent role the code loads by name: a file nothing loads is not shipped.
-  assert.deepEqual(await listSkills(), ["fix-test", "knowledge", "qa-agent", "read-tests", "review-answer", "review-knowledge", "review-plan", "review-tests", "test-plan", "write-tests"]);
+  assert.deepEqual(await listSkills(), ["fix-test", "knowledge", "port-admin", "qa-agent", "read-tests", "review-answer", "review-knowledge", "review-plan", "review-tests", "test-plan", "write-tests"]);
   assert.match(SKILLS_DIR, /packages\/omniqa\/skills\/$/);
   assert.match(await loadSkill("qa-agent"), /^# QA agent\n[\s\S]*never invent[\s\S]*production[\s\S]*secret/i);
   assert.match(await loadSkill("review-answer"), /^# Review an answer\n/);

@@ -96,7 +96,7 @@ export interface FakeModelServer {
   lastImage(role: string): Buffer | undefined;
   /** What the writer answers next. */
   writerAnswer: unknown;
-  /** Queue answers for a kernel role: `chat`, `planner` and `knowledge` (decisions; `planner` also answers the plan additions of a sync), `explain` (the chat role's explanation drafts), `review-answer`, `review-plan`, `review-knowledge` and `review-tests` (verdicts), `overview` (the map overview), `fix-test` (the fixer's decision), `find-accounts` (the accounts the plan stage's look through the documents finds); an answer may be a function of the prompt. Unscripted calls get a done / approve / unsure default. The `executor`, `verifier` and `reviewer` roles take a script too, ahead of their built-in behaviour; an executor decision without x and y gets the point of its element's marker in the screenshot (`withPoint`). */
+  /** Queue answers for a kernel role: `chat`, `planner` and `knowledge` (decisions; `planner` also answers the plan additions of a sync), `explain` (the chat role's explanation drafts), `review-answer`, `review-plan`, `review-knowledge` and `review-tests` (verdicts), `overview` (the map overview), `fix-test` (the fixer's decision), `find-accounts` (the accounts the plan stage's look through the documents finds), `port-admin` (the plan stage's port of the team's admin helper); an answer may be a function of the prompt. Unscripted calls get a done / approve / unsure default. The `executor`, `verifier` and `reviewer` roles take a script too, ahead of their built-in behaviour; an executor decision without x and y gets the point of its element's marker in the screenshot (`withPoint`). */
   script(role: string, answers: unknown[]): void;
   /** The last prompt a role received. */
   lastPrompt(role: string): string;
@@ -127,6 +127,8 @@ const KERNEL_DEFAULTS: Record<string, unknown> = {
   "find-accounts": { accounts: [] },
   // The plan stage's read of a test repository whole: unscripted, it ends with no report, and writes nothing.
   "read-tests": { tool: "", args: "{}", done: true, output: "unscripted" },
+  // The plan stage's port of the team's admin helper: unscripted, it ends without a draft, and no file is written.
+  "port-admin": { tool: "", args: "{}", done: true, output: "unscripted" },
   // A visual test's judge: unscripted, a changed page is routine; its prober and confirmer see what they are asked about.
   visual: { thought_process: "unscripted", status: "PASS", reason: "unscripted", evidence: "unscripted", present_in_baseline: true, present_in_new: true, defect_region: 0, box: { ymin: 0, xmin: 0, ymax: 0, xmax: 0 }, other_changes: [] },
   "visual-probe": { claimed_element_visible: true, what_is_there: "unscripted" },
@@ -179,7 +181,7 @@ function withPoint(decision: unknown, schema: { properties?: Record<string, unkn
   return { ...d, x: at?.x ?? -1, y: at?.y ?? -1 };
 }
 
-const ROLE_BY_SYSTEM: [RegExp, string][] = [[/^You write end-to-end tests/, "writer"], [/^You verify a claim/, "verifier"], [/^You review a self-healing/, "reviewer"], [/^You answer a question/, "ask"], [/^You operate a web page/, "executor"], [/^# QA agent/, "chat"], [/^# Review an answer/, "review-answer"], [/^# Test plan/, "planner"], [/^# Review a test plan/, "review-plan"], [/^# Knowledge creator/, "knowledge"], [/^# Review knowledge/, "review-knowledge"], [/^You write the overview/, "overview"], [/^# Write tests/, "write-tests"], [/^# Review tests/, "review-tests"], [/^# Fix a test/, "fix-test"], [/^You find the test accounts/, "find-accounts"], [/^# Read the team's tests/, "read-tests"], [/^You are a Senior QA Engineer/, "visual"], [/^You are a precise visual inspector/, "visual-probe"], [/^You annotate a visual comparison/, "visual-notes"]];
+const ROLE_BY_SYSTEM: [RegExp, string][] = [[/^You write end-to-end tests/, "writer"], [/^You verify a claim/, "verifier"], [/^You review a self-healing/, "reviewer"], [/^You answer a question/, "ask"], [/^You operate a web page/, "executor"], [/^# QA agent/, "chat"], [/^# Review an answer/, "review-answer"], [/^# Test plan/, "planner"], [/^# Review a test plan/, "review-plan"], [/^# Knowledge creator/, "knowledge"], [/^# Review knowledge/, "review-knowledge"], [/^You write the overview/, "overview"], [/^# Write tests/, "write-tests"], [/^# Review tests/, "review-tests"], [/^# Fix a test/, "fix-test"], [/^You find the test accounts/, "find-accounts"], [/^# Read the team's tests/, "read-tests"], [/^# Port the admin helper/, "port-admin"], [/^You are a Senior QA Engineer/, "visual"], [/^You are a precise visual inspector/, "visual-probe"], [/^You annotate a visual comparison/, "visual-notes"]];
 
 type Part = { type: string; text?: string; image_url?: { url: string } };
 

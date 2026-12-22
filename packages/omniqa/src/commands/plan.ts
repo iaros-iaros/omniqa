@@ -1,12 +1,14 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { ACCOUNTS_FILE, addAccounts, MAILBOX_FILE, mailboxShape, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, reachRepos, testsGitEnv, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, type MailService, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, launchBrowser, signsIn, type BrowserLike } from "@omniqa/web";
 import { accountEntries, accountsOwed, addedLine, findAccounts, productVars, type FoundAccount } from "../accounts.ts";
-import { readSuite, suiteAccounts, suiteMailbox, type SuiteMailbox } from "../team-tests.ts";
+import { ADMIN_FILE } from "../admin.ts";
+import { portAdmin } from "../admin-port.ts";
+import { readSuite, suiteAccounts, suiteAdmin, suiteMailbox, type SuiteMailbox } from "../team-tests.ts";
 import { SECRETS_PAGE } from "../jobs.ts";
 import { createPlanner, OutOfSteps } from "../planner.ts";
 import { pageRenderer, SAVE_IT } from "../knowledge.ts";
@@ -410,6 +412,36 @@ async function offerMailbox(cwd: string, o: StageOptions, product: Product): Pro
 }
 
 /**
+ * Where the project has no .omniqa/admin.ts and a read of the team's tests found the helper they act as the product's admin
+ * with: one question, and yes has a model port that helper to the file. The file is a draft: its row, the functions it
+ * leaves out, and what is left to do, a step each. A port that ends without a draft is said in a line, and the plan is made
+ * without the file. `suites` holds the folder each suite was read from, by its name. The end of piped input is a no.
+ */
+async function offerAdmin(cwd: string, o: StageOptions, product: Product, suites: Map<string, string>, port: (tests: { name: string; dir: string }, file: string) => ReturnType<typeof portAdmin>, redact: (text: string) => string): Promise<void> {
+  if (o.approve === true || existsSync(join(cwd, ADMIN_FILE))) return;
+  const found = await suiteAdmin(cwd, product);
+  const dir = found === undefined ? undefined : suites.get(found.repo);
+  if (found === undefined || dir === undefined) return;
+  say(o, heading("Admin"));
+  const from = `${found.repo} › ${found.file}`;
+  const answer = await o.reader.question(`${promptLine()}Your team's tests act as the product's admin through ${from}: write ${ADMIN_FILE} from it? [Y/n] `);
+  if (/^n/i.test((answer ?? "n").trim())) return;
+  const r = await port({ name: found.repo, dir }, found.file).catch((err: Error) => {
+    o.log(`the port of ${from} failed: ${firstLine(err.message)}`);
+    return { calls: 0, ported: undefined, why: "the model failed" };
+  });
+  if (r.ported === undefined) return void say(o, indented(`${ADMIN_FILE} was not written: ${redact(r.why ?? "the model wrote none")}. To plan the flows an admin starts, write it by hand (docs/reference.md#admin-actions).`));
+  const { text, account, actions, notPorted } = r.ported;
+  await writeFile(join(cwd, ADMIN_FILE), text);
+  // What a model wrote is its owner's to read before a test runs it; the account its actions sign in as is the project's to have.
+  const steps = [`read ${ADMIN_FILE} before a test runs it: a model drafted it from ${from}`, ...(product.accounts[account] === undefined ? [`add the account ${account} to ${ACCOUNTS_FILE}: the actions sign in as it`] : [])];
+  say(o, [
+    ...table([[ADMIN_FILE, `${plural(actions.length, "action")}, as ${account}: ${listed(actions)} (${plural(r.calls, "model call")})`], ...notPorted.map((n) => ["not ported", redact(`${n.name}: ${n.why}`)])], { paint: [key] }),
+    ...steps.flatMap((todoText, i) => step(i + 1, todoText)),
+  ]);
+}
+
+/**
  * What the plan stage says of the GitHub workflows that lacked a variable the product reads: a row for each one it wrote
  * again, then what is left to do, a step each: the secrets where GitHub keeps them, and for a workflow that is its
  * owner's the lines to paste.
@@ -537,10 +569,13 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
   const redact = redactor(secrets);
   const transcript = await openTranscript(join(cwd, RUNS_DIR), transcriptName("plan"), { redact });
   const unread: string[] = [];
+  /** The folder each suite of the team was read from, by its name: the port of its admin helper reads it there. */
+  const suites = new Map<string, string>();
   if (from === "plan") {
     say(o, heading("Groundwork"));
     // A suite of the team's own is read whole, once a commit: the accounts it signs in with, where each exists, what deletes one.
     const readTests = async (tests: TestsResult): Promise<string> => {
+      suites.set(basename(tests.file, ".md"), tests.dir);
       try {
         const r = await readSuite({ tests, product, models: real, transcript, secrets, log: o.progress ?? o.log });
         const accounts = r.read?.accounts.length ?? 0;
@@ -583,6 +618,8 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
       loadEnv = await tolerantEnv(cwd, env);
       product = await loadProduct(cwd, loadEnv);
     }
+    // The admin helper of the team's tests, ported where the project has no .omniqa/admin.ts: the plan is made with its actions.
+    await offerAdmin(cwd, o, product, suites, (tests, helper) => portAdmin({ tests, file: helper, product, models: real, transcript, secrets: [...secretValues(config, env), ...productSecrets(product)], log: o.progress ?? o.log }), redact);
     // A GitHub job reads only what its env names: OmniQA's own workflows are written again with what the product reads now.
     say(o, workflowLines(await passVars(cwd, product)));
   }

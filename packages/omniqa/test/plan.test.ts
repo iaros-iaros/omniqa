@@ -16,7 +16,7 @@ import { createPlanner, OutOfSteps, PLAN_BUDGET, PLAN_PART_CALLS, signInFacts } 
 const BUDGET = PLAN_BUDGET + PLAN_PART_CALLS;
 import { pageRenderer } from "../src/knowledge.ts";
 import type { LineReader } from "../src/prompt.ts";
-import { cleanEnv, cliPath, fakeModelServer, fakeProject, flat, gitIn, linkOmniqa, runCliLive, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
+import { cleanEnv, cliPath, fakeModelServer, fakeProject, filesHolding, flat, gitIn, linkOmniqa, runCliLive, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
 
 const decide = (tool: string, args: Record<string, unknown>) => ({ tool, args: JSON.stringify(args), done: false, output: "" });
 const done = (output: string) => ({ tool: "", args: "{}", done: true, output });
@@ -605,6 +605,86 @@ test("the plan stage offers the mailbox the team's tests read: yes writes it int
   const no = await runCliWith(["plan"], own, ["n"], env);
   assert.ok(no.stdout.includes(`› ${question}`), no.stdout);
   assert.equal(await readFile(yaml, "utf8"), original);
+});
+
+test("the plan stage offers to port the admin helper of the team's tests: yes has a model draft .omniqa/admin.ts from it, with what is left to do as steps, and the plan is made with its actions; no writes nothing, and neither does a port without a draft", async () => {
+  const own = await fakeProject(site.url, models);
+  const team = join(await mkdtemp(join(tmpdir(), "omniqa-suite-")), "shop-e2e");
+  await mkdir(join(team, "helpers"), { recursive: true });
+  await writeFile(join(team, ".gitignore"), ".env\n");
+  await writeFile(join(team, ".env"), "SHOP_ADMIN_PASSWORD=adm1n-secret-1\n");
+  await writeFile(join(team, "helpers", "admin.ts"), 'const admin = { email: "admin@shop.test", password: process.env.SHOP_ADMIN_PASSWORD || "adm1n-secret-1" };\nexport const givePlan = async (userId: number, plan = "pro") => fetch(`${process.env.SHOP_BASE_URL}/api/admin/users/${userId}/plan`, { method: "POST", headers: { cookie: await signIn(admin) }, body: JSON.stringify({ plan }) });\n');
+  await writeFile(join(team, "plan.spec.ts"), 'test("A member the admin gave a plan sees it on the home page", async () => { await givePlan(user.id); });\n');
+  await gitIn(team, "init", "-q");
+  await gitIn(team, "add", "-A");
+  await gitIn(team, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "suite");
+  const yaml = join(own, ".omniqa", "product.yaml");
+  await writeFile(yaml, `${await readFile(yaml, "utf8")}test_repos: [${team}]\n`);
+  const accounts = join(own, ".omniqa", "test-accounts.yaml");
+  const file = join(own, ".omniqa", "admin.ts");
+  const boss = { ...env, OMNIQA_BOSS_EMAIL: "admin@shop.test", OMNIQA_BOSS_PASSWORD: "b0ss-pass" };
+  const draft = {
+    account: "boss",
+    url: "",
+    signIn: 'return api.post("/login", { data: { email: account.email, password: account.password } });',
+    actions: [
+      { name: "give plan", does: "puts the member on a paid plan", args: [{ name: "plan", takes: "pro or team, default pro" }], run: 'return api.post(`/api/admin/users/${member.id}/plan`, { data: { plan: args.plan ?? "pro" } });' },
+      { name: "delete member", does: "deletes the member's account", args: [], run: "return api.delete(`/api/admin/users/${member.id}`);" },
+    ],
+    notPorted: [{ name: "createNews", why: "it uploads a picture, and the client sends no file" }],
+  };
+  /** One `omniqa plan` with the answers typed in, and what the planner's reviewer was told. */
+  const plan = async (answers: string[], vars: NodeJS.ProcessEnv, port?: unknown[]) => {
+    if (port !== undefined) models.script("port-admin", port);
+    models.script("planner", [decide("write_plan", devSuite), done("w")]);
+    models.script("review-plan", [approve]);
+    const ports = (): number => models.calls.filter((c) => c === "port-admin").length;
+    const earlier = ports();
+    const r = await runCliWith(["plan"], own, answers, vars);
+    return { r, facts: models.lastPrompt("review-plan"), ported: ports() - earlier };
+  };
+  const question = "Your team's tests act as the product's admin through shop-e2e › helpers/admin.ts: write .omniqa/admin.ts from it? [Y/n] ";
+  const line = String.raw`Admin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team, default pro\): puts the member on a paid plan; delete member: deletes the member's account`;
+
+  // Yes, in a project that has the account the helper signs in as: the file, its row, and the one thing left to do.
+  await writeFile(accounts, "boss: { email: $OMNIQA_BOSS_EMAIL, password: $OMNIQA_BOSS_PASSWORD }   # role admin\n");
+  models.script("read-tests", [decide("report", { accounts: [], practices: [], admin: { file: "helpers/admin.ts" } })]);
+  const yes = await plan(["y"], boss, [decide("read_file", { path: "helpers/admin.ts" }), decide("write_admin", draft)]);
+  assert.equal(yes.r.code, 0, yes.r.stderr);
+  assert.ok(yes.r.stdout.includes(`\n  Admin\n  › ${question}`), yes.r.stdout);
+  assert.match(flat(yes.r.stdout), / \.omniqa\/admin\.ts 2 actions, as boss: give plan and delete member \(2 model calls\) not ported createNews: it uploads a picture, and the client sends no file 1 read \.omniqa\/admin\.ts before a test runs it: a model drafted it from shop-e2e › helpers\/admin\.ts (?!2 )/);
+  const text = await readFile(file, "utf8");
+  assert.match(text, /^\/\/ What the product's admin does for a test[^]*\n {2}account: "boss",\n {2}async signIn\(api, account\) \{\n[^]*\n {4}"give plan": \{\n[^]*\n\} satisfies AdminActions;\n\n\/\/ Not ported from helpers\/admin\.ts:\n\/\/ - createNews: it uploads a picture, and the client sends no file\n$/);
+  assert.match(yes.facts, new RegExp(String.raw`\n${line}\. They sign in as the account boss, on a tier where it exists\n`), "the plan is made with the file's actions");
+  assert.match(models.lastPrompt("port-admin"), /password: process\.env\.SHOP_ADMIN_PASSWORD \|\| "…"/, "the helper is read with its password blanked");
+  assert.doesNotMatch(yes.r.stdout + yes.r.stderr + text + models.lastPrompt("port-admin"), /adm1n-secret-1|b0ss-pass/);
+  assert.deepEqual([...(await filesHolding(own, "adm1n-secret-1")), ...(await filesHolding(own, "b0ss-pass"))], []);
+
+  // The file is there: the next plan asks nothing, and no model is asked for it.
+  const next = await plan([], boss);
+  assert.doesNotMatch(next.r.stdout, /\n {2}Admin\n/);
+  assert.equal(next.ported, 0);
+  assert.equal(await readFile(file, "utf8"), text);
+
+  // Yes, without the account: the step that names it, and a plan that is told no test can run the actions yet.
+  await rm(file);
+  await rm(accounts);
+  const bare = await plan(["y"], env, [decide("write_admin", { ...draft, notPorted: [] })]);
+  assert.match(flat(bare.r.stdout), / \.omniqa\/admin\.ts 2 actions, as boss: give plan and delete member \(1 model call\) 1 read \.omniqa\/admin\.ts before a test runs it: a model drafted it from shop-e2e › helpers\/admin\.ts 2 add the account boss to \.omniqa\/test-accounts\.yaml: the actions sign in as it /);
+  assert.match(bare.facts, new RegExp(String.raw`\n${line}\. No test can run them yet: they sign in as the account boss, which \.omniqa\/test-accounts\.yaml does not have\n`));
+
+  // No: nothing is written, and no model is asked.
+  await rm(file);
+  const no = await plan(["n"], env);
+  assert.ok(no.r.stdout.includes(`› ${question}`), no.r.stdout);
+  assert.deepEqual([existsSync(file), no.ported], [false, 0]);
+  assert.doesNotMatch(no.facts, /Admin actions/);
+
+  // A port that ends without a draft: said in a line with how to go on, and the plan is made without the file.
+  const none = await plan(["y"], env, [done("the admin API takes a token in a header")]);
+  assert.equal(none.r.code, 0, none.r.stderr);
+  assert.match(flat(none.r.stdout), / \.omniqa\/admin\.ts was not written: the model wrote none: the admin API takes a token in a header\. To plan the flows an admin starts, write it by hand \(docs\/reference\.md#admin-actions\)\. /);
+  assert.equal(existsSync(file), false);
 });
 
 test("the plan stage offers a Mailosaur box by its server's id and its key; for a service OmniQA has no reader of it says how to read its letters in .omniqa/mailbox.ts", async () => {
