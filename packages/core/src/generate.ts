@@ -73,7 +73,7 @@ export interface CrawlPage {
   as: string;
   /** The page file under the crawl directory, e.g. `categories__widgets.md`. */
   file: string;
-  /** `link "About"` */
+  /** `link "About"`, `button "Pay" (disabled)` */
   elements: string[];
   forms: string[];
   consoleErrors: string[];
@@ -108,7 +108,7 @@ export async function readCrawl(crawlDir: string): Promise<CrawlPage[]> {
       as: / as (.+)$/.exec(field("crawled"))?.[1] ?? "guest",
       elements: lines("Elements").map((l) => {
         const m = /^e\d+ \| ([^|]+) \| ([^|]*)/.exec(l);
-        return m === null ? l : `${(m[1] as string).trim()} ${JSON.stringify((m[2] as string).trim())}`;
+        return m === null ? l : `${(m[1] as string).trim()} ${JSON.stringify((m[2] as string).trim())}${/ \| disabled(?= \||$)/.test(l) ? " (disabled)" : ""}`;
       }),
       forms: lines("Forms").map((l) => l.replace(/^- /, "")),
       consoleErrors: lines("Console errors").map((l) => l.replace(/^- /, "")),
