@@ -514,6 +514,39 @@ test("plan shows the executor the page before and after its last action", async 
   assert.match(a.calls[1]!.request.prompt, /Last action: the page went from http:\/\/app\/ to http:\/\/app\/cart\n/);
 });
 
+test("an action the page already answered, answered again, is held back once: one click is what \"click the Next button\" asks for on a wizard whose every page has a Next", async () => {
+  const wizard = (text: string) => page([el("e1", "button", "Next")], text);
+  const pages = () => [wizard("Choose a style"), wizard("Choose an age"), wizard("Choose a voice"), wizard("Choose a name")];
+  // Asked after its click, a real executor took the Next of each new page for the step's own until the step's budget ran out.
+  const once = agentWith({ pages: pages(), script: { executor: [d("click", "e1"), d("click", "e1"), d("done")] } });
+  await once.agent.do("click the Next button");
+  assert.equal(once.performed.length, 1, "the Next of the second page was not clicked");
+  assert.match(once.calls[2]!.request.prompt, /^Last attempt failed: click "Next" was held back: this step has done it already, and it changed what is on screen\. A control of the same name on the page now belongs to the page that action led to\. Answer done if the step is complete; answer the action again only if the step's words ask for it more than once\.$/m);
+  assert.equal((once.data.t![stepKey(0, "click the Next button")] as DoEntry).actions.length, 1, "and the test repeats one click");
+  // An executor that answers it again means it, and is not asked a second time.
+  const thrice = agentWith({ pages: pages(), script: { executor: [d("click", "e1"), d("click", "e1"), d("click", "e1"), d("click", "e1"), d("done")] } });
+  await thrice.agent.do("click the Next button three times");
+  assert.deepEqual([thrice.performed.length, thrice.calls.length], [3, 5], "one more call for a step that asks for the action more than once");
+  // An address the action changed is an answer too; another control, or the same one with another value, is another action.
+  const routed = agentWith({ pages: [wizard("Choose a style"), { ...wizard("Choose an age"), url: "http://app/2" }], script: { executor: [d("click", "e1"), d("click", "e1"), d("done")] } });
+  await routed.agent.do("click the Next button");
+  assert.match(routed.calls[2]!.request.prompt, /^Last attempt failed: click "Next" was held back: this step has done it already, and it changed the page's address\. /m);
+  const fields = page([el("e1", "textbox", "Guest"), el("e2", "button", "Add")]);
+  const other = agentWith({ pages: [fields, { ...fields, text: "Ada" }, { ...fields, text: "Ada, Grace" }, { ...fields, text: "Ada, Grace, +1" }], script: { executor: [d("fill", "e1", "Ada"), d("fill", "e1", "Grace"), d("click", "e2"), d("done")] } });
+  await other.agent.do("add Ada and Grace to the guests");
+  assert.deepEqual([other.performed.length, other.calls.length], [3, 4]);
+  // A control that changed nothing was not answered: the executor's own rules speak of it, and nothing is held back.
+  const dead = agentWith({ pages: [cartPage], script: { executor: [d("click", "e1"), d("click", "e1"), d("done")] } });
+  await dead.agent.do(INTENT);
+  assert.equal(dead.performed.length, 2);
+  // A recording that holds the repeat is the reference: a fresh plan of it is asked nothing more.
+  const next: Action = { verb: "click", targets: [{ kind: "text", value: "Next" }], fingerprint: { tag: "button", text: "Next" }, reaction: "screen" };
+  const TWICE = "click the Next button twice";
+  const kept = agentWith({ pages: pages(), replay: false, data: { t: { [stepKey(0, TWICE)]: { intent: TWICE, actions: [next, next] } } }, script: { executor: [d("click", "e1"), d("click", "e1")] } });
+  await kept.agent.do(TWICE);
+  assert.deepEqual([kept.performed.length, kept.calls.length], [2, 2]);
+});
+
 const CHIPS_HIT: Hit = { file: "crawl/chips.md", heading: "Elements", snippet: "[Buy] for $9.99", body: "e4 | button | Buy for $9.99" };
 const ROUTES_HIT: Hit = { file: "repos/x/map.md", heading: "Routes", snippet: "`/[chips]`", body: "- `/chips` (src/routes.tsx)" };
 

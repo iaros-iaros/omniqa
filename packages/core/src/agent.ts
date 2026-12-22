@@ -706,6 +706,9 @@ export function createAgent(o: AgentOptions): Agent {
     let lastError: string | undefined;
     let previous: Snapshot | undefined;
     let knowledge: string[] | undefined;
+    /** The actions of this plan the page answered, as the executor named them, with what the page did; and the ones it was asked about (below). */
+    const answered = new Map<string, Exclude<Reaction, "none">>();
+    const asked = new Set<string>();
     for (let i = 0; i < budget; i++) {
       let snapshot = await engine.snapshot();
       // A picture that moved while it was waited for is newer than what was read of the page: the elements are read again.
@@ -744,6 +747,17 @@ export function createAgent(o: AgentOptions): Agent {
         const reason = `${describeDecision(decision, element)} sends its form by ${JSON.stringify(sent)}, which ${forEnvironment(deniedBy(deny, [sent]) as string)}`;
         return { status: "blocked", actions, reason, denied: reason };
       }
+      // An action the page already answered, answered again, is held back once. On a wizard whose every page has a Next, an
+      // executor took the Next of each new page for the step's own until the budget ran out, and the test written from that
+      // session clicked once where the session had clicked through. Asked, an executor that means it (the step says "twice")
+      // answers the action again and it runs. A recording that holds the repeat is the reference, and nothing is asked.
+      const same = `${decision.verb} ${element?.role ?? ""} ${JSON.stringify(element?.name ?? "")} ${valueRead({ verb: decision.verb, value: decision.value }) ?? ""}`;
+      const did = answered.get(same);
+      if (did !== undefined && !asked.has(same) && held[actions.filter((a) => !PASSIVE.has(a.verb)).length] === undefined) {
+        asked.add(same);
+        lastError = `${describeDecision(decision, element)} was held back: this step has done it already, and it ${REACTED[did]}. A control of the same name on the page now belongs to the page that action led to. Answer done if the step is complete; answer the action again only if the step's words ask for it more than once.`;
+        continue;
+      }
       // An action on an element runs only at the point where the model sees it, which the engine confirms on the live page. The device
       // engine sends a press's key to the app, not to the node, so on a device project a press with a ref needs no point.
       const pointed = element !== undefined && ON_ELEMENT.has(decision.verb) && !(decision.verb === "press" && o.platform !== undefined);
@@ -768,6 +782,7 @@ export function createAgent(o: AgentOptions): Agent {
       if (!PASSIVE.has(action.verb)) {
         const was = held[actions.filter((a) => !PASSIVE.has(a.verb)).length];
         action = { ...action, reaction: await reacted(action, snapshot, was !== undefined && sameAction(was, action) ? was.reaction : undefined) };
+        if (action.reaction !== undefined && action.reaction !== "none") answered.set(same, action.reaction);
       }
       actions.push(action);
       // The plan has repeated its recording, each action answered as it was when recorded: the step is done as it was done before,
