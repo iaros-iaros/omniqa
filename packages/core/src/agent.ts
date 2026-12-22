@@ -181,6 +181,8 @@ export interface Engine {
    * to `replay`, which says so. An engine without it is not asked, and finds the element in the time it gives any other.
    */
   ready?(action: Action, ms: number): Promise<void>;
+  /** Whether a request the page made since the last action has no answer yet: the page is still working on it. An engine without it (a native app's requests are not seen) is not asked. */
+  pending?(): Promise<boolean>;
   /**
    * What a press of Enter on the element `ref` names (the focused one when it is empty) would send its form by: the words of
    * the form's submit button and the form's address; none when the element is in no form. The deny list reads a form sent by
@@ -213,7 +215,7 @@ export interface AgentOptions {
   settleTimeout?: number;
   /** How long one `wait` of the executor's stays for the page to change and come to rest, in ms. Default a minute. */
   waitTimeout?: number;
-  /** How long a step waits for a page that is still working, in ms: its `wait`s together, and in a replay the element that comes after one. Default WORK_WAIT. */
+  /** How long a page that is still working is waited for, in ms: by the `wait`s of a step together, by a replay for the element that comes after one, and by an action whose request has no answer yet. Default WORK_WAIT. */
   workTimeout?: number;
   /** Runs a wait for a page that is still working, `ms` at most: a test lifts its deadline around it. */
   waiting?: <T>(ms: number, work: () => Promise<T>) => Promise<T>;
@@ -713,20 +715,29 @@ export function createAgent(o: AgentOptions): Agent {
   }
 
   /**
-   * What the page did in answer to `action`, performed on `before`: the first difference within the miss timeout. `was` is the reaction the
-   * action is held to, its recorded one: none is not looked for, and one that is missing now ends the step. A recorded word is kept as it
-   * is, since whether the product answered is checked, not how.
-   * ponytail: the miss timeout is the wait, so a reaction slower than it fails the step as a slow element fails a replay; a setting of its own if that bites.
+   * What the page did in answer to `action`, performed on `before`: the first difference within the miss timeout, and past it for as long as
+   * a request the action led to has no answer (`Engine.pending`), and half a second more for the page to show the answer. `was` is the
+   * reaction the action is held to, its recorded one: none is not looked for, and one that is missing now ends the step. A recorded word is
+   * kept as it is, since whether the product answered is checked, not how.
+   * ponytail: a page that works with no request open (it asks every few seconds whether its result is there) and shows nothing meanwhile has the miss timeout; a setting of its own if that bites.
    */
   async function reacted(action: Action, before: Snapshot, was: Reaction | undefined): Promise<Reaction> {
     if (was === "none") return was;
-    const deadline = Date.now() + missTimeout;
-    for (;;) {
-      const now = reactionOf(before, await engine.snapshot());
-      if (now !== "none") return was ?? now;
-      if (Date.now() >= deadline) break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    const started = Date.now();
+    let until = started + missTimeout;
+    const change = async (most: number): Promise<Reaction> => {
+      for (;;) {
+        const now = reactionOf(before, await engine.snapshot());
+        if (now !== "none") return now;
+        if ((await engine.pending?.()) === true) until = Math.max(until, Date.now() + 500);
+        if (Date.now() >= Math.min(until, started + most)) return now;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    };
+    let now = await change(missTimeout);
+    // The miss timeout is the test's time, as it always was: only what goes past it is a wait for the page's work.
+    if (now === "none" && Date.now() < until) now = await waiting(workTimeout, () => change(workTimeout));
+    if (now !== "none") return was ?? now;
     if (was !== undefined) throw new NoReaction(`${describeAction(action)} changed nothing on the page; when recorded it ${REACTED[was]}`);
     return "none";
   }

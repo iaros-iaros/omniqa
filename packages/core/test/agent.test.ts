@@ -1508,6 +1508,57 @@ test("a reaction that comes late is waited for within the miss timeout, and an a
   assert.equal(snapshots, 0);
 });
 
+/** A page whose click asks for something: its request is unanswered for `looks` looks at the page (for good without a number), and the answer is shown at the next one where the page `shows` it. */
+function askingEngine(looks = Infinity, shows = true) {
+  let since: number | undefined;
+  const click = async (): Promise<Action> => {
+    since = 0;
+    return press("Add to cart");
+  };
+  const engine: Engine = {
+    async snapshot() {
+      if (since === undefined) return cartPage;
+      return ++since > looks && shows ? page([], "Cart: 1 item") : cartPage;
+    },
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    perform: click,
+    replay: async () => void (await click()),
+    pending: async () => since !== undefined && since <= looks,
+  };
+  return engine;
+}
+
+test("an answer the page is still waiting for is waited for past the miss timeout, and only that time is taken off the test's clock", async () => {
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  // The miss timeout is 0 here: without the request the first look would be the last.
+  const replayed = agentWith({ pages: [], engine: askingEngine(3), data: recorded("Add to cart"), waiting });
+  await replayed.agent.do(INTENT);
+  assert.deepEqual(lifted, [180_000]);
+  const planned = agentWith({ pages: [], engine: askingEngine(3), waiting, script: { executor: [d("click", "e1"), d("done")] } });
+  await planned.agent.do(INTENT);
+  assert.match(planned.calls[1]!.request.prompt, /^Last action: the address stayed and what is on screen changed$/m);
+  assert.deepEqual(planned.data, recorded("Add to cart"), "the reaction is recorded");
+  lifted.length = 0;
+  await agentWith({ pages: [], engine: askingEngine(2), data: recorded("Add to cart"), missTimeout: 5_000, waiting }).agent.do(INTENT);
+  assert.deepEqual(lifted, [], "an answer within the miss timeout is the test's own time");
+});
+
+test("a page whose answer came and changed nothing has a moment to show it, and then the action changed nothing; an answer that never comes is waited for as long as a page that works may take", async () => {
+  const silent = agentWith({ pages: [], engine: askingEngine(2, false), data: recorded("Add to cart") });
+  const started = performance.now();
+  await assert.rejects(silent.agent.do(INTENT), /click text "Add to cart" changed nothing on the page; when recorded it changed what is on screen$/);
+  const took = performance.now() - started;
+  assert.ok(took >= 500 && took < 5_000, `${took} ms`);
+  const lost = agentWith({ pages: [], engine: askingEngine(), data: recorded("Add to cart"), workTimeout: 700 });
+  const from = performance.now();
+  await assert.rejects(lost.agent.do(INTENT), /click text "Add to cart" changed nothing on the page; when recorded it changed what is on screen$/);
+  assert.ok(performance.now() - from >= 698, "the whole of its time");
+});
+
 test("only whether the page answered is checked: another kind of reaction passes, and one where none was recorded leaves the recording as it is", async () => {
   const moved = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart", "address") });
   await moved.agent.do(INTENT);

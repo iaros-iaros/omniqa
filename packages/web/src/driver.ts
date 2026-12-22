@@ -58,6 +58,8 @@ export interface LocatorLike extends QueryRoot {
 export type FrameLocatorLike = QueryRoot;
 
 export interface FrameLike extends QueryRoot {
+  /** The document the frame shows: another one after every navigation that brought a page. */
+  readonly documentId: string;
   evaluate<R>(fn: (arg: any) => R, arg?: unknown): Promise<R>;
   evaluateHandle(fn: (arg: any) => unknown, arg?: unknown): Promise<JSHandleLike>;
   url(): string;

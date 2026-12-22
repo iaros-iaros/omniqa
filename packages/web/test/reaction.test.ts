@@ -1,6 +1,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgent, stepKey, type Action, type Entry, type RecordingStore } from "@omniqa/core";
@@ -76,4 +78,17 @@ test("a control that is disabled while the page works is clicked once it is enab
   assert.deepEqual((await run(wizard(), [press("Next"), { verb: "wait" }, press("Continue")], 2_000)).reports, []);
   await assert.rejects(run(wizard(), [press("Next"), press("Continue")], 2_000), /^TimeoutError: locator\.click: Timeout 2000ms exceeded\. element is not enabled/);
   await assert.rejects(run(wizard(true), [press("Next"), { verb: "wait" }, press("Continue")], 2_000), /^Error: behavior changed at step 1 \([^)]*\): click role button "Continue" changed nothing on the page; when recorded it changed what is on screen$/);
+});
+
+test("a click whose request is answered after the miss timeout is waited for; where the answer changes nothing the step fails once it is there", async (t) => {
+  const server = createServer((_req, res) => void setTimeout(() => res.setHeader("access-control-allow-origin", "*").end("ok"), 2_000));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const form = (answered: string) => `<!doctype html><title>Shop</title><main><p id="state">One change to save</p>
+<button onclick="fetch('http://127.0.0.1:${(server.address() as AddressInfo).port}/save').then(() => { ${answered} })">Save</button></main>`;
+  assert.deepEqual((await run(form("state.textContent = 'Saved'"), press("Save"))).reports, []);
+  const started = performance.now();
+  await assert.rejects(run(form(""), press("Save")), /^Error: behavior changed at step 1 \([^)]*\): click role button "Save" changed nothing on the page; when recorded it changed what is on screen$/);
+  const took = performance.now() - started;
+  assert.ok(took >= 2_000 && took < 20_000, `${took} ms`);
 });

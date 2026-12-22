@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { devices } from "@omniqa/browser";
 import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { isFirefox, launchBrowser } from "./helpers.ts";
@@ -184,6 +185,61 @@ test("ready waits until a recorded element is there and enabled; one that has no
   await page.setContent("<main><button disabled>Continue</button></main>");
   const waited = await untilReady(300);
   assert.ok(waited >= 299 && waited < 5_000, `${waited} ms`);
+});
+
+test("pending: a request the page made since the last action has no answer yet. A script's and a document on its way count; what stays open by design, what carries nothing the page waits for, what was asked before the action and what a document that is gone had asked do not", async (t) => {
+  const asks: Record<string, string> = {
+    fetch: "fetch('/answer')",
+    xhr: "const x = new XMLHttpRequest(); x.open('GET', '/answer'); x.send();",
+    frame: "const f = document.createElement('iframe'); f.src = '/answer'; document.body.append(f);",
+    leave: "setTimeout(() => { location.href = '/answer'; }, 300);",
+    // Chrome never says how a request ended whose document was replaced.
+    gone: "fetch('/answer?never'); setTimeout(() => { location.href = '/quiet'; }, 300);",
+    events: "window.kept = new EventSource('/events');",
+    socket: "window.kept = new WebSocket('ws://' + location.host + '/socket');",
+    beacon: "navigator.sendBeacon('/answer', 'x');",
+    picture: "new Image().src = '/answer';",
+    nothing: "",
+  };
+  const server = createServer((req, res) => {
+    if (req.url === "/answer") return void setTimeout(() => res.end("ok"), 1_200);
+    if (req.url === "/answer?never") return;
+    if (req.url === "/events") return void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
+    res.setHeader("content-type", "text/html");
+    if (req.url === "/quiet") return void res.end("<!doctype html><title>Shop</title><p>Nothing is asked here</p>");
+    res.end(`<!doctype html><title>Shop</title>${Object.entries(asks).map(([name, script]) => `<button onclick="${script}">${name}</button>`).join(" ")}<script>fetch("/answer?never").catch(() => undefined);</script>`);
+  });
+  // A socket whose handshake is never answered.
+  server.on("upgrade", (_req, socket) => socket.on("error", () => undefined));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const seen = await Promise.all(Object.keys(asks).map(async (name) => {
+    const own = await browser.newPage();
+    t.after(() => own.context().close());
+    const asking = createWebEngine(own, { testIdAttribute: "data-testid", rootDir });
+    await own.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    // The page's own request, before any action. Firefox tells of it a moment after the page has loaded.
+    for (const until = Date.now() + 5_000; (await asking.pending?.()) !== true; await sleep(50)) assert.ok(Date.now() < until, `${name}: the page's own request is not seen`);
+    await asking.replay({ verb: "click", targets: [{ kind: "role", role: "button", name }] });
+    const said = [];
+    for (const until = Date.now() + 2_500; Date.now() < until; await sleep(50)) said.push(await asking.pending?.());
+    return [name, said.includes(true), said.at(-1)];
+  }));
+  assert.deepEqual(seen, [
+    ["fetch", true, false],
+    ["xhr", true, false],
+    ["frame", true, false],
+    ["leave", true, false],
+    ["gone", true, false],
+    ["events", false, false],
+    ["socket", false, false],
+    ["beacon", false, false],
+    ["picture", false, false],
+    ["nothing", false, false],
+  ]);
 });
 
 test("navigate also opens a host the product links to where its owner switched it on (tests: true in .omniqa/approved-hosts.yaml): that host and no other, and the refusal names what is allowed", async (t) => {

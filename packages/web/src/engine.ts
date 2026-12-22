@@ -1,5 +1,5 @@
 import { resolve, sep } from "node:path";
-import type { FrameLike, LocatorLike, PageLike } from "./driver.ts";
+import type { FrameLike, LocatorLike, PageLike, RequestLike } from "./driver.ts";
 import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
 import { cssPathOf, describeElement, frameRoot, hitTest, isDisabled, readNow, resolveTarget } from "./locators.ts";
@@ -59,6 +59,21 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
   const settle = () => page.waitForTimeout(100);
   /** Image pixels per CSS pixel of the last screenshot: a refusal gives the model its own point back in them. */
   let shot = 1;
+
+  /**
+   * What the page has asked for since the last action and has no answer to yet, each with the document that asked: Chrome never says
+   * how a request ended whose document was replaced. A script's requests and the documents on their way, told by what they are for:
+   * to Firefox an event stream, a socket and a beacon are documents too, and the first two stay open by design.
+   * ponytail: a long poll and a stream a script reads through fetch are requests like any other, so an action that changes nothing on a
+   * page that keeps one open takes three minutes to say so; a worker's requests are not seen. By how long an address has kept its
+   * requests open before, if that bites.
+   */
+  const asked = new Map<RequestLike, string>();
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() || ["xhr", "fetch"].includes(request.resourceType())) asked.set(request, page.mainFrame().documentId);
+  });
+  page.on("requestfinished", (request) => asked.delete(request));
+  page.on("requestfailed", (request) => asked.delete(request));
 
   // The model reads the page, and a page may hold text written for it. Two of its actions take a value that reaches past the
   // page, so code keeps each inside what a test is about: a file of the test directory, a page of the product.
@@ -128,6 +143,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
   };
 
   async function act(locator: LocatorLike, verb: Verb, value: string): Promise<void> {
+    asked.clear();
     try {
       switch (verb) {
         case "click":
@@ -161,6 +177,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
 
   async function pageAction(verb: Verb, value: string): Promise<Action> {
     await shoot({ verb, ...valued(value) });
+    asked.clear();
     switch (verb) {
       case "navigate":
         onProduct(value);
@@ -325,6 +342,11 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
         if ((await readNow(locator, isDisabled)) === false || Date.now() >= until) return;
         await settle();
       }
+    },
+
+    async pending(): Promise<boolean> {
+      const now = page.mainFrame().documentId;
+      return [...asked].some(([request, document]) => request.isNavigationRequest() || document === now);
     },
   };
 }
