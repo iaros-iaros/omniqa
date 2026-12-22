@@ -15,6 +15,8 @@ async function project(productYaml?: string): Promise<string> {
   return dir;
 }
 const TWO_ENVS = "name: D\nenvironments:\n  prod: { url: https://d, explore: false }\n  staging: { url: https://s.d, explore: true }\n";
+/** With an environment beside them whose runs are agentic. */
+const WITH_AGENTIC = `${TWO_ENVS}  agentic: { url: https://a.d, replay: false }\n`;
 
 const base = normalizeConfig({
   models: { default: { provider: "anthropic", model: "m" } },
@@ -36,7 +38,7 @@ test("runtimeOptions selects the environment from product.yaml and carries the p
     testIdAttribute: "data-class",
     models: base.models,
     defaultProject: "desktop",
-    environment: { name: "staging", url: "https://s.d", tier: "dev", explore: true, replay: false, mutations: true, deny: [] },
+    environment: { name: "staging", url: "https://s.d", tier: "dev", explore: true, replay: true, mutations: true, deny: [] },
     heal: false,
     product: TWO_ENVS,
     knowledgeDir: join(dir, ".omniqa", "knowledge"),
@@ -62,10 +64,12 @@ test("honours OMNIQA_ENV, OMNIQA_HEAL and OMNIQA_ALLOW_EXPLORE", async () => {
 });
 
 test("replay comes from product.yaml, OMNIQA_REPLAY (--replay, --no-replay) overrides it for one run, and replay off where explore is off is refused naming the environment", async () => {
-  const dir = await project(TWO_ENVS);
+  const dir = await project(WITH_AGENTIC);
   const replay = (env: Record<string, string>) => runtimeOptions(base, env, dir).environment?.replay;
-  assert.equal(replay({}), false, "staging explores, so it runs agentically by default");
-  assert.equal(replay({ OMNIQA_REPLAY: "1" }), true, "--replay: the cached mode for one run");
+  assert.equal(replay({}), true, "staging has no replay line, so its recordings replay");
+  assert.equal(replay({ OMNIQA_REPLAY: "0" }), false, "--no-replay: agentic for one run");
+  assert.equal(replay({ OMNIQA_ENV: "agentic" }), false, "replay: false");
+  assert.equal(replay({ OMNIQA_ENV: "agentic", OMNIQA_REPLAY: "1" }), true, "--replay: the cached mode for one run");
   assert.equal(replay({ OMNIQA_ENV: "prod" }), true, "prod is replay-only");
   assert.equal(replay({ OMNIQA_ENV: "prod", OMNIQA_REPLAY: "0", OMNIQA_ALLOW_EXPLORE: "prod" }), false, "--no-replay with --allow-explore");
   assert.throws(() => runtimeOptions(base, { OMNIQA_ENV: "prod", OMNIQA_REPLAY: "0" }, dir), /^Error: omniqa: replay is off for environment "prod" \(--no-replay\) but explore is off there: every step would plan through the model, so nothing could run; pass --allow-explore prod, set explore: true, or run with --replay$/);
@@ -81,11 +85,12 @@ test("replay said per device reaches a run as product.yaml has it and each proje
 });
 
 test("defaultRetries is 1 in CI when replay is off, so a nondeterministic miss is retried; cached runs and local runs retry nothing", async () => {
-  const dir = await project(TWO_ENVS);
+  const dir = await project(WITH_AGENTIC);
   const retries = (env: Record<string, string>) => defaultRetries(env, runtimeOptions(base, env, dir).environment, "desktop");
-  assert.equal(retries({ CI: "true" }), 1);
-  assert.equal(retries({}), 0, "locally a failure shows at once");
-  assert.equal(retries({ CI: "true", OMNIQA_REPLAY: "1" }), 0, "a replay is deterministic");
+  assert.equal(retries({ CI: "true", OMNIQA_ENV: "agentic" }), 1);
+  assert.equal(retries({ OMNIQA_ENV: "agentic" }), 0, "locally a failure shows at once");
+  assert.equal(retries({ CI: "true", OMNIQA_ENV: "agentic", OMNIQA_REPLAY: "1" }), 0, "a replay is deterministic");
+  assert.equal(retries({ CI: "true" }), 0, "staging has no replay line, so it replays");
   assert.equal(retries({ CI: "true", OMNIQA_ENV: "prod" }), 0);
 });
 
@@ -102,7 +107,7 @@ test("works without product.yaml, leaving the environment unset", async () => {
 
 test("hands the environment's deny list to the agent", async () => {
   const dir = await project("name: D\nenvironments:\n  staging: { url: https://s.d, explore: true, deny: [checkout, '/billing'] }\n");
-  assert.deepEqual(runtimeOptions(base, {}, dir).environment, { name: "staging", url: "https://s.d", tier: "dev", explore: true, replay: false, mutations: true, deny: ["checkout", "/billing"] });
+  assert.deepEqual(runtimeOptions(base, {}, dir).environment, { name: "staging", url: "https://s.d", tier: "dev", explore: true, replay: true, mutations: true, deny: ["checkout", "/billing"] });
 });
 
 test("projectOptions: a web project gets its descriptor, a device project its platform, app, device and runner, both the shared options", async () => {

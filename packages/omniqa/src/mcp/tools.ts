@@ -169,7 +169,7 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
     },
     {
       name: "omniqa_test",
-      description: "Run the suite, or the given files, with omniqa test: agentic or replayed as the environment's replay switch says (agentic by default: every step and assert through the models), heal on a miss where explore allows. Returns passed, failed, skipped, each failure's first error line and the heal lines. A real suite takes minutes.",
+      description: "Run the suite, or the given files, with omniqa test: replayed or agentic as the environment's replay switch says (replayed by default, the models asked only where a recording is missing or misses; agentic: every step and assert through the models), heal on a miss where explore allows. Returns passed, failed, skipped, each failure's first error line and the heal lines. A real suite takes minutes.",
       inputSchema: object({ project: PROJECT, env: ENV, files: { type: "array", items: { type: "string" }, description: "Test files or directories relative to the project (default: the whole suite)" }, heal: bool("Re-plan on a replay miss even where explore is off"), allowExplore: ALLOW }),
       async run(a) {
         const files = testFiles(cwd, (await loadConfig(cwd)).testDir, a.files);

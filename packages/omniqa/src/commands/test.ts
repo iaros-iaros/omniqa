@@ -477,7 +477,7 @@ const USAGE = `omniqa test [dev|prod] [e2e|api|visual]... [@tag]... [files or di
   --groups                The groups of the run's tests and how many tests each has; nothing runs
   --env <name>            The environment to run on
   --replay, --no-replay   Cached (recordings alone) or agentic (every step through the models) for this run; default:
-                          the environment's replay in product.yaml
+                          the environment's replay in product.yaml, cached where it does not say
   --heal                  Plan a step again when its recording no longer holds, also where the environment's explore is off
   --allow-explore <env>   Let the models plan steps on this environment for this run, whatever its explore says
   --max-calls <n>         Stop the run's model calls at n: the tests that would make more are skipped and listed

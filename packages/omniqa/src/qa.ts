@@ -215,7 +215,7 @@ export async function createQaAgent(o: QaOptions): Promise<QaAgent> {
     },
     {
       name: "run_tests",
-      description: "Run omniqa test (agentic or replayed as the environment's replay switch says, agentic by default; heal on a miss where explore allows) on the given project, environment and files, and return the run summary. Takes minutes. Heal on a production-tier environment whose explore is off needs the user's confirmation.",
+      description: "Run omniqa test (replayed or agentic as the environment's replay switch says, replayed by default; heal on a miss where explore allows) on the given project, environment and files, and return the run summary. Takes minutes. Heal on a production-tier environment whose explore is off needs the user's confirmation.",
       schema: object({ project: str("A project of omniqa.config.ts (default: every project)"), env: str("A product.yaml environment (default: the first with explore on, dev tier first, else the first)"), files: { type: "array", items: { type: "string" }, description: "Test files or directories relative to the project (default: the whole suite)" }, heal: bool("Re-plan on a replay miss even where explore is off") }),
       run: async (a) => {
         const envName = a.env as string | undefined;

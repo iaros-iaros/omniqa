@@ -14,7 +14,7 @@ environments:
 test("parses and applies environment defaults", () => {
   const p = parseProduct(minimal, {});
   assert.equal(p.name, "Demo");
-  assert.deepEqual(p.environments.staging, { url: "https://staging.demo.test", tier: "dev", replay: false, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
+  assert.deepEqual(p.environments.staging, { url: "https://staging.demo.test", tier: "dev", replay: true, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
   assert.deepEqual(p.accounts, {});
   assert.deepEqual(p.roles, []);
 });
@@ -62,7 +62,7 @@ test("api.mode picks how API tests reach the environment: request by default on 
 
 test("what an older product.yaml says of the security tests still loads and is not read: securityScan, its older name security, and phone under an environment", () => {
   const p = parseProduct(`${minimal}  a: { url: https://a.test, tier: production, securityScan: on, phone: "+15550100" }\n  b: { url: https://b.test, security: active, phone: $NOPE }\n  c: { url: https://c.test, securityScan: maybe, security: 1, phone: 15550100 }\n`, {});
-  assert.deepEqual(p.environments.a, { url: "https://a.test", tier: "prod", replay: false, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "page" } });
+  assert.deepEqual(p.environments.a, { url: "https://a.test", tier: "prod", replay: true, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "page" } });
   assert.deepEqual([p.environments.b, p.environments.c].map((e) => Object.keys(e ?? {}).filter((key) => ["securityScan", "security", "phone"].includes(key))), [[], []], "a variable that is not set and a value the switch never had are not asked about");
 });
 
@@ -260,32 +260,32 @@ test("environment tiers and the mutations switch default to dev and true, and ar
   assert.equal(p.environments.prod?.tier, "prod");
   assert.equal(p.environments.prod?.mutations, false);
   assert.equal(p.environments.prod?.explore, true, "production explores by default, like dev");
-  assert.deepEqual(p.environments.staging, { url: "https://s.d", tier: "dev", replay: false, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
+  assert.deepEqual(p.environments.staging, { url: "https://s.d", tier: "dev", replay: true, explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
   assert.equal(parseProduct("name: D\nenvironments:\n  prod: { url: https://d, tier: production, explore: false }\n", {}).environments.prod?.explore, false, "explore: false is the per-environment switch to replay only");
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, tier: live } }", {}), /product\.yaml: environments\.s\.tier must be prod or dev/);
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, mutations: no } }", {}), /environments\.s\.mutations must be true or false/);
 });
 
-test("replay defaults to off where the model may explore (agentic runs) and on where it may not; replay off with explore off is an error naming the environment", () => {
-  const p = parseProduct("name: D\nenvironments:\n  staging: { url: https://s.d }\n  prod: { url: https://d, tier: production }\n  frozen: { url: https://f.d, explore: false }\n  cached: { url: https://c.d, replay: true }\n", {});
-  assert.equal(p.environments.staging?.replay, false, "the trial default: every step plans and every assert verifies through the models");
-  assert.equal(p.environments.prod?.replay, false, "on both tiers");
-  assert.equal(p.environments.frozen?.replay, true, "a replay-only environment keeps replaying");
-  assert.equal(p.environments.cached?.replay, true, "replay: true is the cached mode");
+test("replay defaults to on, on both tiers and whether or not the model may explore; off (agentic runs) is a line's to say, and with explore off it is an error naming the environment", () => {
+  const p = parseProduct("name: D\nenvironments:\n  staging: { url: https://s.d }\n  prod: { url: https://d, tier: production }\n  frozen: { url: https://f.d, explore: false }\n  agentic: { url: https://a.d, replay: false }\n", {});
+  assert.equal(p.environments.staging?.replay, true, "the recordings replay: a model is asked only for a step without one or one that misses");
+  assert.equal(p.environments.prod?.replay, true, "on both tiers");
+  assert.equal(p.environments.frozen?.replay, true, "a replay-only environment too");
+  assert.equal(p.environments.agentic?.replay, false, "replay: false: every step plans and every assert verifies through the models");
   assert.throws(() => parseProduct("name: D\nenvironments:\n  prod: { url: https://d, replay: false, explore: false }\n", {}), /product\.yaml: environments\.prod: replay: false needs explore: true \(every step plans through the model, which explore: false forbids\), so nothing could run; set replay: true or explore: true/);
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, replay: off } }", {}), /environments\.s\.replay must be true or false/);
 });
 
-test("replay is said per device: a device its line names replays or plans as the line says and one it does not name plans every step; one value is every device's, and so is an environment's without explore; false for a device needs explore", () => {
-  const p = parseProduct("name: D\nenvironments:\n  staging: { url: https://s.d, replay: { desktop: false, mobile: true } }\n  frozen: { url: https://f.d, explore: false, replay: { desktop: true } }\n  short: { url: https://c.d, replay: true }\n  plain: { url: https://p.d }\n", {});
+test("replay is said per device: a device its line names replays or plans as the line says and one it does not name replays; one value is every device's, and so is an environment's without explore; false for a device needs explore", () => {
+  const p = parseProduct("name: D\nenvironments:\n  staging: { url: https://s.d, replay: { desktop: false, mobile: true } }\n  frozen: { url: https://f.d, explore: false, replay: { desktop: true } }\n  short: { url: https://c.d, replay: false }\n  plain: { url: https://p.d }\n  none: { url: https://n.d, replay: {} }\n", {});
   assert.deepEqual(p.environments.staging?.replay, { desktop: false, mobile: true });
   assert.equal(p.environments.frozen?.replay, true, "without explore every device replays, whichever its line names");
   const on = (env: string, device: string): boolean => replays(p.environments[env]!, device);
-  assert.deepEqual([on("staging", "desktop"), on("staging", "mobile"), on("staging", "firefox")], [false, true, false], "a device the line does not name plans every step");
+  assert.deepEqual([on("staging", "desktop"), on("staging", "mobile"), on("staging", "firefox")], [false, true, true], "a device the line does not name replays");
   assert.deepEqual([on("frozen", "desktop"), on("frozen", "mobile")], [true, true], "a replay-only environment replays on every device");
-  assert.deepEqual([on("short", "desktop"), on("short", "mobile")], [true, true], "one value is every device's");
-  assert.deepEqual([on("plain", "desktop"), on("plain", "mobile")], [false, false]);
-  assert.deepEqual(["staging", "frozen", "plain"].map((env) => replayWords(p.environments[env]!.replay)), ["desktop off, mobile on", "on", "off"], "as omniqa status says it");
+  assert.deepEqual([on("short", "desktop"), on("short", "mobile")], [false, false], "one value is every device's");
+  assert.deepEqual([on("plain", "desktop"), on("plain", "mobile")], [true, true]);
+  assert.deepEqual(["staging", "frozen", "short", "plain", "none"].map((env) => replayWords(p.environments[env]!.replay)), ["desktop off, mobile on", "on", "off", "on", "on"], "as omniqa status says it, a line that names no device too");
   assert.throws(() => parseProduct("name: D\nenvironments:\n  prod: { url: https://d, explore: false, replay: { desktop: true, mobile: false } }\n", {}), /product\.yaml: environments\.prod: replay: false for mobile needs explore: true \(every step plans through the model, which explore: false forbids\), so nothing could run; set replay: true or explore: true/);
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, replay: { desktop: sometimes } } }", {}), /environments\.s\.replay\.desktop must be true or false/);
   assert.throws(() => parseProduct("name: D\nenvironments: { s: { url: x, replay: [desktop] } }", {}), /environments\.s\.replay must be true or false, or a device's name with true or false each: \{ desktop: false, mobile: true \}/);

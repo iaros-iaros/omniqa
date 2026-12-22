@@ -26,8 +26,8 @@ export interface Environment {
   /** production: the same powers as dev behind its deny list, heals and new tests reach git through pull requests only. Default dev. */
   tier: "prod" | "dev";
   /**
-   * true: replay the recordings, model calls only for a step without one or one that misses (the cached mode). false: every run plans each step through the executor and verifies each assert through the verifier, the recordings staying the reference (agentic runs, the user's trial since 2026-10-23). Default: false where explore is on, true where it is off; false needs explore.
-   * Said per device, a project of omniqa.config.ts by its name (`{ desktop: false, mobile: true }`, what omniqa init writes), where a device the line does not name is false; one value is every device's, and without explore it is true whichever devices the line names. `replays` reads it.
+   * true, the default: replay the recordings, model calls only for a step without one or one that misses (the cached mode). false: every run plans each step through the executor and verifies each assert through the verifier, the recordings staying the reference (agentic runs); it needs explore.
+   * Said per device, a project of omniqa.config.ts by its name (`{ desktop: false, mobile: true }`; omniqa init writes a true for each), where a device the line does not name is true; one value is every device's, and without explore it is true whichever devices the line names. `replays` reads it.
    */
   replay: boolean | Record<string, boolean>;
   /** First runs and heals allowed here: the model may plan a step without a recording and re-plan one whose recording misses. Default true on both tiers; false makes the environment replay-only. */
@@ -225,10 +225,10 @@ function parseHttpAuth(path: string, v: unknown, env: Env): Environment["httpAut
   return { username: resolveVar(`${path}.username`, v.username, env), password: resolveVar(`${path}.password`, v.password, env) };
 }
 
-/** `replay`: one value for every device, or a device's name with its value each; absent, what `explore` leaves. */
+/** `replay`: one value for every device, or a device's name with its value each; absent, every device replays. */
 function parseReplay(path: string, v: unknown, explore: boolean): Environment["replay"] {
   const needs = (who: string): never => fail(`${path}: replay: false${who} needs explore: true (every step plans through the model, which explore: false forbids), so nothing could run; set replay: true or explore: true`);
-  if (v === undefined) return !explore;
+  if (v === undefined) return true;
   if (typeof v === "boolean") return v || explore ? v : needs("");
   if (!isRecord(v)) fail(`${path}.replay must be true or false, or a device's name with true or false each: { desktop: false, mobile: true }`);
   for (const [device, on] of Object.entries(v)) {
@@ -238,11 +238,11 @@ function parseReplay(path: string, v: unknown, explore: boolean): Environment["r
   return explore ? (v as Record<string, boolean>) : true;
 }
 
-/** Whether a device (a project of omniqa.config.ts, by its name) replays its recordings on an environment: what the environment's `replay` says of it, false for one its line does not name. */
-export const replays = (e: Pick<Environment, "replay">, device: string): boolean => (typeof e.replay === "boolean" ? e.replay : e.replay[device] ?? false);
+/** Whether a device (a project of omniqa.config.ts, by its name) replays its recordings on an environment: what the environment's `replay` says of it, true for one its line does not name. */
+export const replays = (e: Pick<Environment, "replay">, device: string): boolean => (typeof e.replay === "boolean" ? e.replay : e.replay[device] ?? true);
 
 /** `replay` in a line's words: `on`, `off`, or each device's (`desktop off, mobile on`). */
-export const replayWords = (replay: Environment["replay"]): string => (typeof replay === "boolean" ? (replay ? "on" : "off") : Object.entries(replay).map(([device, on]) => `${device} ${on ? "on" : "off"}`).join(", ") || "off");
+export const replayWords = (replay: Environment["replay"]): string => (typeof replay === "boolean" ? (replay ? "on" : "off") : Object.entries(replay).map(([device, on]) => `${device} ${on ? "on" : "off"}`).join(", ") || "on");
 
 function parseEnvironment(name: string, v: unknown, env: Env): Environment {
   const path = `environments.${name}`;

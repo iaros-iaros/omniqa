@@ -353,7 +353,7 @@ interface Note {
 /**
  * What a test says under its line: the steps that changed its recording (recorded, healed, verified again) and whatever
  * else was noted (a teardown that failed, a screenshot not taken). A planned or a verified step, a search and a step explored
- * on production are every run's routine: the line of what is running says them as they happen, the report keeps them
+ * on production are an agentic run's routine: the line of what is running says them as they happen, the report keeps them
  * and the summary counts the last.
  */
 function notes(annotations: AttemptRecord["annotations"]): Note[] {
