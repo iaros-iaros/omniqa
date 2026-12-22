@@ -738,15 +738,18 @@ export interface Writer {
 
 /**
  * The writer's decisions per round: the knowledge reads, the session steps, write_test. A flow of ten steps takes about 25 and one of
- * twenty about 40, so a round ends on its own well before this; the case's cap (CASE_BUDGET) is the limit that binds a runaway round.
+ * twenty about 40, so a round ends on its own well before this; the cap on all its model calls (ROUND_BUDGET) is the limit that binds a runaway round.
  */
 export const WRITER_BUDGET = 48;
 /**
- * Model calls one case may spend in all (counted as WriteResult.calls: the writer, the session, the first runs, the reviewer); at the
- * cap the case ends (needs-human, with the last draft the reviewer judged where there is one) and the run goes on. A written case costs about 35 and a round that writes nothing up to 60, but a flow of ten
- * steps costs about 70 a round once its first run plans every step again (agentic runs): the cap leaves such a flow a second round.
+ * Model calls one round of a case may spend: the writer, its session, the first run on the writer's own device and the reviewer together.
+ * The next round counts from none again, WRITER_ROUNDS of them at most. A round that reaches the cap ends the case (needs-human, with
+ * the last draft the reviewer judged where there is one) and the run goes on. A written case costs about 35 and a round that writes
+ * nothing up to 60, but a flow of ten steps spent about 130 in its first round on a real product, its first run planning every step
+ * again (agentic runs). The cap was the whole case's then and left such a flow no second round: 12 of 22 cases ended at it with a
+ * draft nobody could revise.
  */
-export const CASE_BUDGET = 160;
+export const ROUND_BUDGET = 160;
 /** Executor actions per session step: one intent is one to three actions; a looping executor is cut off here, not at the agent's 25 (seen on the stage: 25 calls on one step, 84 in a round). */
 export const SESSION_STEP_BUDGET = 8;
 export const WRITER_MAX_TOKENS = 8_000;
@@ -1091,11 +1094,12 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   const endpoints = parseEndpoints(await readFile(join(knowledgeDir, "api", "endpoints.md"), "utf8").catch(() => ""));
   /** A 402 or a provider out of reach met inside the session (a tool error to the kernel) stops the case once the writer's round ends. */
   let providerStop: ModelError | undefined;
-  /** The budget's count when the current case began: every call of the case goes through caseModels, which refuses the one past CASE_BUDGET. */
-  let caseStart = 0;
+  /** The current case's round and the budget's count when it began: every call of the case goes through caseModels, which refuses a round's call past ROUND_BUDGET. */
+  let round = 0;
+  let roundStart = 0;
   const caseModels: Models = {
     async complete<T>(role: Role, req: ModelRequest): Promise<T> {
-      if (budget.used - caseStart >= CASE_BUDGET) throw new GaveUp(`case cap of ${CASE_BUDGET} model calls reached`);
+      if (budget.used - roundStart >= ROUND_BUDGET) throw new GaveUp(`round ${round} reached its cap of ${ROUND_BUDGET} model calls`);
       return budget.models.complete<T>(role, req);
     },
   };
@@ -1117,7 +1121,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   /**
    * A session that does not open and a step the product does not take are the writer's to read, whole, and to go on from:
    * two of them in a row are no end of its round, as two calls it got wrong are. What stops the case passes as it is.
-   * ponytail: only the round's decisions and the case's cap bound a writer that words a dead step again and again; count a
+   * ponytail: only the round's decisions and its cap bound a writer that words a dead step again and again; count a
    * page's failed steps here if a run shows one that does.
    */
   const walked = <T>(step: Promise<T>): Promise<T> =>
@@ -1581,8 +1585,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     }
     const calls = summary.modelCalls ?? 0;
     budget.charge(calls);
-    // The case's cap bounds the writer's work and one device's first runs, as it did: what another device's cost is the run's budget's alone.
-    if (device !== project) caseStart += calls;
+    // The round's cap bounds the writer's work and one device's first run: what another device's costs is the run's budget's alone.
+    if (device !== project) roundStart += calls;
     const ran = json.stats.expected + json.stats.unexpected + json.stats.flaky;
     const error = failedSpecs(json).get(`${relative(testDir, d.file)}\n${testTitle(c)}`) ?? (ran === 0 ? `no test ran (omniqa test exited ${code}): the title ${JSON.stringify(testTitle(c))} was not found in ${d.rel}` : undefined);
     const stop = error === undefined ? undefined : firstRunStop(error);
@@ -1634,11 +1638,10 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       lastRecording = undefined;
       helpersWritten = [];
       providerStop = undefined;
-      caseStart = budget.used;
+      round = 0;
       const c = s.case;
       const t0 = Date.now();
       const by = { writer: 0, session: 0, run: 0, reviewer: 0 };
-      let round = 0;
       let roundLine = "";
       let previous: Draft | undefined;
       let judged: Judged | undefined;
@@ -1672,6 +1675,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           label: `write ${c.id}`,
           create: async (feedback) => {
             round++;
+            // The cap counts from none again, also after a round whose first run failed past it: that failure is what this round is for.
+            roundStart = budget.used;
             draft = undefined;
             explored = [];
             failedStep = undefined;
@@ -1735,7 +1740,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           throw err;
         }
         const why = firstLine((err as Error).message);
-        // A later round that ends without a test (the writer wrote none, the case's cap was reached) keeps the last draft the reviewer
+        // A later round that ends without a test (the writer wrote none, the round reached its cap) keeps the last draft the reviewer
         // judged, as the rounds running out do: the file and its recording as that draft's first run left them, a later unreviewed draft gone.
         const kept = judged as Judged | undefined;
         if (kept !== undefined) {
@@ -1749,7 +1754,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           await restore(sidecar, untouched.recording);
           log(`${c.id}: the draft of ${relative(cwd, own)} and its recording were restored (the writer gave up before an approval)`);
         }
-        // The writer's own end without a test (it says so, its decisions ran out, the case's cap) is its answer about the case, and the next run would spend the same calls
+        // The writer's own end without a test (it says so, its decisions ran out, the round's cap) is its answer about the case, and the next run would spend the same calls
         // for the same answer: the row says needs-human, with no file, until `--case` names it. Any other failure (two failed calls in a row and a round in which no session opened among them) is no answer, and the case stays planned.
         // A case that has its test (written before, named again by `--case`) keeps that test and its row.
         if (err instanceof GaveUp && existing === undefined) {

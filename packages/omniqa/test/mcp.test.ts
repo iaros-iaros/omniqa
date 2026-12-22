@@ -296,7 +296,7 @@ test("omniqa_plan_review serves the review page while the server runs and closes
 test("omniqa_write runs the writer as a child and returns its summary", async () => {
   await writePlan(join(dir, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [{ title: "A guest opens the shop", type: "e2e", priority: "P0", tier: "dev", tags: [], mutating: false, preconditions: "", knowledge: ["crawl/home.md"], routes: ["/"] }] }] }, { product: "Shop", date: "2026-10-22" }));
   const c = mcpClient(dir);
-  assert.equal(await c.text("omniqa_write", { dryRun: true, priority: "P0" }), "write: 1 case on staging (desktop); budget 400 model calls\n  shop-1 P0 dev e2e → tests/dev/e2e/shop.e2e.ts: A guest opens the shop\ndry run: nothing written");
+  assert.equal(await c.text("omniqa_write", { dryRun: true, priority: "P0" }), "write: 1 case on staging (desktop); budget 480 model calls\n  shop-1 P0 dev e2e → tests/dev/e2e/shop.e2e.ts: A guest opens the shop\ndry run: nothing written");
   assert.match(await c.fails("omniqa_write", { env: "prod" }), /explore is off for "prod": the writer walks and first-runs a case there/);
   assert.equal(await c.close(), 0);
   await rm(join(dir, "tests", "plan.md"));
