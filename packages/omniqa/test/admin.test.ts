@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAdmin, type AdminOptions } from "../src/admin.ts";
 import { renderAuth } from "../src/writer.ts";
-import { flat, linkOmniqa, runCli, serve } from "./helpers.ts";
+import { flat, linkOmniqa, runCli, serve, shopSite } from "./helpers.ts";
 
 /**
  * A stand-in admin API: it signs boss in with a cookie, and with the cookie gives a member a plan or deletes one. What it
@@ -178,4 +178,35 @@ test("admin-1: a plan from the admin", async ({ page, signUp, admin }) => {
   assert.equal(refused.code, 1, refused.stdout + refused.stderr);
   assert.match(flat(refused.stdout), /omniqa: admin: refused on staging: mutations are off \(mutations: false in product\.yaml\)/);
   assert.equal(box.asked.length, asked);
+});
+
+test("the logIn fixture signs in the account the test signed up, with what its signUp returned: again after a sign-out, and with a failure expected, whose error it returns", async (t) => {
+  const site = await shopSite();
+  t.after(() => site.close());
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-admin-"));
+  await linkOmniqa(dir);
+  const init = await runCli(["init", "--yes", "--name", "Shop", "--url", site.url], dir);
+  assert.equal(init.code, 0, init.stderr);
+  await mkdir(join(dir, "tests", "dev", "api"), { recursive: true });
+  await mkdir(join(dir, "tests", "dev", "e2e"), { recursive: true });
+  await writeFile(join(dir, "tests", "dev", "api", "_auth.ts"), renderAuth(undefined, { method: "POST", path: "/api/signup", body: "json", fields: { email: "email", password: "password" } }));
+  await writeFile(join(dir, "tests", "dev", "e2e", "again.e2e.ts"), `import { test, expect } from "omniqa/test";
+
+test("again-1: the member signs in again", async ({ page, signUp, logIn }) => {
+  await page.goto("/");
+  const member = await signUp();
+  await page.goto("/logout");
+  await expect(page.getByText("Welcome, guest")).toBeVisible();
+  await logIn(member);
+  await page.goto("/");
+  await expect(page.getByText("Logged in as " + member.email)).toBeVisible();
+  await page.goto("/logout");
+  const error = await logIn(member, { password: "wrong-pw", expect: "failure" });
+  expect(error).toBe("Wrong email or password");
+  await expect(logIn(member, { expect: "failure" })).rejects.toThrow("omniqa: the login as the account the test signed up succeeded, but a failure was expected");
+});
+`);
+  const r = await runCli(["test", "--reporter=list", "tests/dev/e2e/again.e2e.ts"], dir, { OPENAI_API_KEY: "invalid" });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(site.requests.filter((request) => request === "POST /login").length, 3, site.requests.join(", "));
 });

@@ -23,8 +23,8 @@ export interface AgentFixtures {
   /** Override the agent-device client of a device project, e.g. `test.use({ deviceClient: fake })`. */
   deviceClient: DeviceClient | undefined;
   agent: Agent;
-  /** Log in as a product.yaml account by name, through the crawl's login heuristic (crawl.login_path, default /login). `{ password: "wrong", expect: "failure" }` signs in with that password instead, expects the failure and resolves to the error the page shows ("" on a plain success). */
-  logIn: (account: string, o?: LoginOptions) => Promise<string>;
+  /** Log in as a product.yaml account by name, or as the account the test signed up, by what its signUp returned (`const member = await signUp(); … await logIn(member)`), through the crawl's login heuristic (crawl.login_path, default /login). `{ password: "wrong", expect: "failure" }` signs in with that password instead, expects the failure and resolves to the error the page shows ("" on a plain success); `{ expect: "failure" }` alone expects the product to refuse the account's own password (an account its admin deleted). */
+  logIn: (account: string | { email: string; password: string }, o?: LoginOptions) => Promise<string>;
   /** Sign a throwaway account up through the sign-up spec of tests/<tier>/api/_auth.ts (written by omniqa write's write_signup) on the page's context, reload the page and return the credentials; refused where mutations are off, on either tier. `overrides` replace generated fields. After the test, passed or failed, the account is deleted through the spec's teardown (a refused deletion is a warning in the report). */
   signUp: (overrides?: Record<string, string>) => Promise<{ email: string; password: string }>;
   /** Run an action of `.omniqa/admin.ts` as the product's admin, through the admin API (web projects): `admin("add subscription", { tier: "pro" })`. The file's account signs in once a test; the action acts on the account the test's signUp signed up, and the page is reloaded after it. Refused where mutations are off; an answer that is not ok fails the test with what the admin API said. Resolves to what it did. */
@@ -170,6 +170,9 @@ const pathOf = (url: string): string => {
 /** The request client with each call on film: the method, the path, the status that came back. */
 const filmedApi = (api: APIRequestContext, film: Filming["film"]): APIRequestContext => heardApi(api, (method, response) => film.request(method, pathOf(response.url()), response.status()));
 
+/** How a line names the account a test signed up: it has no name in product.yaml. */
+const SIGNED_UP = "the account the test signed up";
+
 /** The account a test's signUp signed up, by the test's info: what its admin steps act on. */
 const members = new WeakMap<TestInfo, { id?: string; email: string; username: string }>();
 
@@ -298,16 +301,19 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
   },
   logIn: async (s) => {
     const omniqa = options().omniqa;
-    return async (account: string, o: LoginOptions = {}): Promise<string> => {
+    return async (account: string | { email: string; password: string }, o: LoginOptions = {}): Promise<string> => {
       if (omniqa.device !== undefined) throw new Error(`omniqa: logIn is not available on device project ${JSON.stringify(omniqa.device.platform)}: native apps have no login form at crawl.login_path`);
       if (omniqa.environment === undefined || omniqa.product === undefined) throw new Error("omniqa: logIn needs .omniqa/product.yaml in the project; run omniqa init");
       const product = parseProduct(omniqa.product, process.env);
-      const fields = product.accounts[account];
+      // What a signUp returned is an account of the test's own: no name of product.yaml, and never quoted in an error.
+      const own = typeof account !== "string";
+      if (own && (typeof account?.email !== "string" || typeof account.password !== "string")) throw new Error("omniqa: logIn takes the name of a product.yaml account, or what the test's signUp returned ({ email, password })");
+      const fields = own ? { email: account.email, password: account.password } : product.accounts[account];
       if (fields === undefined) throw new Error(`omniqa: account ${JSON.stringify(account)} is not in product.yaml`);
-      if (!accountOn(product, account, omniqa.environment.name)) throw new Error(`omniqa: account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${omniqa.environment.name}`);
+      if (!own && !accountOn(product, account, omniqa.environment.name)) throw new Error(`omniqa: account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${omniqa.environment.name}`);
       const page = await s.get<PageLike>("page");
       try {
-        return await expectLogin(page, urlFor(omniqa) as string, product.crawl.loginPath, fields, account, { ...o, ...(product.crawl.signedIn === undefined ? {} : { signedIn: product.crawl.signedIn }) });
+        return await expectLogin(page, urlFor(omniqa) as string, product.crawl.loginPath, fields, own ? SIGNED_UP : account, { ...o, ...(product.crawl.signedIn === undefined ? {} : { signedIn: product.crawl.signedIn }) });
       } catch (err) {
         throw new Error(`omniqa: ${(err as Error).message}`, { cause: err });
       }
