@@ -319,23 +319,25 @@ Tiers: dev, prod
 ```
 
 One table per suite; a case has an id (`<suite>-<n>`), a title, a type (`e2e` or `api`), a priority (`P0`, `P1`, `P2`),
-the one tier it runs on (`dev` or `prod`), its tags, the devices its test runs on (an e2e case: [devices](#the-devices-of-a-test);
+the one tier it runs on (`dev` or `prod`), its tag, the devices its test runs on (an e2e case: [devices](#the-devices-of-a-test);
 an api case has none), `read-only` or `mutating`, preconditions (account role, data), the
 knowledge sections and routes it depends on, a status and, once written, its test file. A case runs on one tier: a stage
 and production are two products to test, so the dev tier is planned broadly and the prod tier with the critical journeys
 alone, and a journey wanted on both is two cases with their own ids (two cases of a suite may carry one title on
-different tiers). The tags are the groups a case belongs to (`@cart`, `@auth`): the planner gives every case one to
-three, the same tag for the same area of the product in every suite, kind and tier, and a tag is `@` and lowercase
-letters, digits and dashes. The statuses: `planned`; `written` (the writer wrote and the reviewer
+different tiers). A case's tag is its group (`@cart`, `@auth`): the planner gives every case one, the area of the product
+it belongs to most, the same tag for the same area in every suite, kind and tier, and a tag is `@` and lowercase
+letters, digits and dashes. A row of an earlier OmniQA's plan, or one a hand edited, may carry several (`@cart @auth`):
+it loads and runs as before, and the first is its group. The statuses: `planned`; `written` (the writer wrote and the reviewer
 approved its test, `file` names it); `skipped` (unchecked on the plan review page: the writer
 writes it only when `--case` names it, a re-plan never reintroduces it, `checkPlan` ignores it; or accepted in `tests/accepted-cases.yaml`, [Test writer](#test-writer)); `needs-human` (the reviewer never approved it: its test is a `test.fixme`
 with the last feedback as a comment; or the writer ended without a test, and the row names no file). A re-plan keeps the id, the title as it was spelled, the status and the file of every
 case whose title and tier match a case of the previous plan (one of its own suite first, then of any other), its devices, and the tags of one that has its test, gives a case that
 plan did not have its suite's next free number, never one a case keeps or a test on disk carries (`omniqa plan add` and a
 sync's proposals number the same way), and re-appends a skipped case the planner dropped; the planner's prompt lists
-the skipped titles as excluded.
+the skipped titles as excluded. A case without a test whose row carried several tags has one after a re-plan, the first,
+so it stays in its group.
 Edit it by hand freely: the parser matches columns by their header names, ignores bold and backticks, gives a row without
-an id its suite's next free number and skips sections without a table. `write_plan` validates a plan before it is written: a mutating case cannot run on a
+an id its suite's next free number and skips sections without a table. `write_plan` validates a plan before it is written: every case carries one tag, a mutating case cannot run on a
 production tier whose environments are read-only, `api` cases need `scope.api`, every case names a knowledge section (an
 existing file under `.omniqa/knowledge`) or a route, and tiers must exist among the environments. Its optional `leftOut`,
 what the plan leaves out, is no part of the file: `state.json` keeps it (`plan.leftOut`), absent where there is none.
@@ -457,7 +459,7 @@ and prints the `omniqa write --case <id>` command in the terminal and on the pag
 (default 30) end the page. `omniqa plan add "<suite-slug>: <title>" [--type e2e|api] [--tier dev|prod]
 [--tag @name]... [--priority P0|P1|P2] [--note "…"]` does the same from the terminal (a new slug creates the suite; a
 dev case is marked mutating, a prod case read-only; `--tier` names the one tier, and without `--tag` the case takes the
-tags every case of its suite carries), the QA agent's `propose_plan({ add })` from a
+tag every case of its suite carries; with more than one `--tag` it carries them all, and the first is its group), the QA agent's `propose_plan({ add })` from a
 conversation, and `omniqa write --case a,b` writes the additions like any other planned case.
 
 ## Project README
@@ -969,15 +971,16 @@ word (`omniqa test prod`); else, where every file named sits in one tier's folde
 (`omniqa test tests/prod/e2e/landing.e2e.ts` runs on production); else the first dev-tier environment that explores.
 
 A tag is a group of tests with a name: `test("cart-1: …", { tag: ["@cart"] }, …)`, or on a `test.describe`. The
-planner gives every case its tags, the same tag for the same area of the product in every suite, kind and tier, and
+planner gives every case one tag, the same one for the same area of the product in every suite, kind and tier, and
 `omniqa test @cart` runs the group; several tags, like several kinds, mean any of them. A test is written with the tags
 of its plan row and keeps the ones its file has when it is written again. A tag is renamed on the
 [plan review page](#plan-review-page), in the plan and in the tests already written, or by hand in both.
 
-A test's group is its first tag, the one the plan's page and the coverage's page show it under (a `test.describe` block's
-tags come before the test's own, and a device's mark is no tag); a test with no tag is in the group `untagged`. So a test is
-in one group, where a tag word takes every test that carries the tag: `omniqa test --group @cart` runs the tests whose first
-tag is `@cart`, and the groups' runs together are the suite's, each test once. `omniqa test --groups` lists the groups of
+A test's group is its tag, so for the tests OmniQA writes `omniqa test @cart` and `omniqa test --group @cart` run the
+same ones. A test written by hand, or from the row of an earlier OmniQA's plan, may carry several: its group is the first,
+the one the plan's page and the coverage's page show it under (a `test.describe` block's tags come before the test's own,
+and a device's mark is no tag), while a tag word takes every test that carries the tag. A test with no tag is in the group
+`untagged`. So a test is in one group, and the groups' runs together are the suite's, each test once. `omniqa test --groups` lists the groups of
 the run's tests (the tier, the kinds and the files narrow it as they narrow a run) with how many tests each has, and runs
 nothing:
 

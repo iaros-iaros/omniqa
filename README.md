@@ -50,7 +50,7 @@ Status: pre-release. Apache-2.0.
    kinds (end-to-end always; API and visual tests if you choose them, there or later with `omniqa add api` or `omniqa add visual`),
    the devices they run on (a desktop browser window, a phone, or both), models, and anything else the agents should know. No test account is asked for: the plan stage looks for them in the
    repositories and the documentation and asks before it adds one.
-2. **Test plan** (`omniqa plan`): a planner proposes suites and cases and tags each case with its area (`@cart`), a
+2. **Test plan** (`omniqa plan`): a planner proposes suites and cases and gives each case one tag, its area (`@cart`), a
    reviewer checks them, you approve or adjust them on a page in your browser, where a case is unchecked, a tag
    renamed and a device taken off a case (again later with `omniqa plan review`). A case is an action and the product's
    reaction (`A guest adds a widget to the cart`); that a button is there is a step of such a case, never a case of its own,

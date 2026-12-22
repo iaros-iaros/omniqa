@@ -592,7 +592,7 @@ alone; init prints the `include:` line to add). That file runs nothing itself. I
 a tier's job only starts the tier's own file: `.github/workflows/omniqa-dev.yml` and `omniqa-prod.yml` (called workflows), or
 `.omniqa/ci/dev.yml` and `prod.yml` (child pipelines). A tier's file has a job per test type: `e2e`, and `api` with API tests.
 The `e2e` job is a job for each group of the tier's e2e tests, so a long suite is many short jobs and not one that runs out
-of time. A test's group is its first tag (`@auth`; `untagged` where it carries none), so every test is in one group. The
+of time. A test's group is its tag (`@auth`; the first where it has several, `untagged` where it has none), so every test is in one group. The
 `e2e groups` job lists the groups (`omniqa test dev e2e --groups`), and each group then has a job named as the group is, which
 runs `omniqa test dev e2e --group @auth`. The list is a job of its own because neither host lets a job decide while it runs
 which jobs there are: a GitHub matrix takes its values from a job that ended before it, and a GitLab job that starts a
