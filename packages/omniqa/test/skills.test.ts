@@ -94,6 +94,12 @@ test("a login step is asked only for an account product.yaml has; a sign-in the 
   assert.match(write, /\n- Repeatable: [^\n]*the first run[^\n]*`click the first free time`[^\n]*not by the value you saw/);
 });
 
+test("the writer knows what a disabled row is, and that a step waits for a page that is still working: it writes the next click and no step that only waits", async () => {
+  const write = await loadSkill("write-tests");
+  assert.match(write, /\n- A step the product does not take [^\n]*A row marked `disabled` takes no action yet: [^\n]*a field to fill, a box to tick[^\n]*a step of the flow/);
+  assert.match(write, /\n- A page that is still working when the next step comes [^\n]*`disabled`[^\n]*three minutes at most[^\n]*on every run[^\n]*no step that only waits/);
+});
+
 test("the planner promises of an API case only what its test asserts, never a value inside a successful answer (a health check titled with the values of its fields ended needs-human)", async () => {
   assert.match(await loadSkill("test-plan"), /No claim about the console, a network request, timing, the body of a successful HTML answer or a value inside a successful JSON answer \(a test asserts its keys, never what they hold\): /);
 });

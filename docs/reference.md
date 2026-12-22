@@ -1441,7 +1441,8 @@ element the executor chose, its fingerprint holding the way replay checks it; sc
 the same radio or checkbox are one action, since a model takes either to select it, and a value a model answers with a
 click counts for nothing, since a click reads none) ends there: the executor is not asked
 whether anything is left to do, so it cannot go on into the next step or add an action nothing needs, and the recording
-is left alone. Where the product now needs one more action in that step, the next step meets the page as it was left and
+is left alone. (A recording that ended in a wait is repeated with it: the executor is asked once more, and waits where the
+page is still working.) Where the product now needs one more action in that step, the next step meets the page as it was left and
 is healed there. A step that does not goes to the reviewer exactly as a replay miss does: test rot rewrites the
 recording (under the test: `healed  step 2 on desktop after 3 model calls (test rot: …)` with `this run planned the step afresh
 and differs from the recording at action 1: …`), a behaviour change fails the test, unsure fails and asks for a human. The
@@ -1627,8 +1628,13 @@ changed: a scroll the action caused is one) or `"none"`. A scroll and a wait hav
 url.
 
 Every run holds an action to it, cached or agentic, on the web and on a device. An action recorded with a reaction that
-changes nothing within `missTimeout` fails its step, and nothing more is done in it:
+changes nothing fails its step, and nothing more is done in it:
 `behavior changed at step 1 ("click the Contact us link"): click role link "Contact us" changed nothing on the page; when recorded it changed the page's address`.
+The change is waited for within `missTimeout` (five seconds) and, on the web, past it for as long as a request the page made
+since the action has no answer, three minutes at most: an answer that takes a while is no change of behaviour. An event
+stream and a socket stay open by design and do not count. A long poll does: on a page that keeps one open, an action that
+changes nothing takes the three minutes to fail. A page that asks every few seconds whether its result is there, and shows
+nothing meanwhile, has `missTimeout`.
 Code decides this, so no reviewer is asked and nothing heals it; `omniqa sync` hands the case to the fixer as it does every
 behaviour change, and it is a regression unless the deploy's commits explain it. Only whether the page answered is
 checked: `address` against `screen` is not compared, and a reaction where `none` was recorded changes nothing.
@@ -1707,11 +1713,34 @@ e45 | clickable | Blue widget
 
 The outermost element with the hand is the row, once, named by the first 80 characters of its words (its picture's `alt`,
 where it has no words); a link or a button inside it keeps its own row. A page that shows the hand everywhere (a rule on
-the body), a label whose box has a row, an element the page hides or disables and one without a word are no rows. A click
+the body), a label whose box has a row, an element the page hides and one without a word are no rows. A click
 on such a row is recorded on the one element inside it that shows its words, where there is one, so a replay finds it by
 those words wherever the page has moved it; a control whose words another element shows too is found by its place in the
 page alone, and a `data-testid` on it is what holds then. What a click on it does is not known, so a read-only environment
 (`mutations: false`) refuses it like a button's. A crawled page's file lists these rows with the others.
+
+**A disabled control, and a page that is still working.** A control the page has disabled (`disabled`, its own or its
+fieldset's, or `aria-disabled="true"` on it or around it) is a row like any other, and says so:
+
+```
+e12 | button | Continue | disabled
+```
+
+An action on such a row is not tried: the executor reads that it is disabled, and the two ways on. Where the page needs
+something first (a field to fill, a box to tick), it does that. Where the page is working (it says that it generates or
+sends, it shows a spinner, it disabled the control because of what was just done), it answers `wait`: the page is looked
+at, with no model call, until it has changed and come to rest, a minute at most, and then the executor is asked again. The
+waits of one step stay three minutes at most together; a further one is refused, and the executor is told to say what the
+page is still doing (`blocked`).
+
+A recorded `wait` says that the page was working there, and a replay goes by it. The wait itself is over once the network
+is idle, five seconds at most, so a page that has become fast is not waited for. Then, on the web, the element of the next
+action, in that step or in a later one, has three minutes to be there and enabled, and an assert that comes before it has
+as long for its recorded evidence. Where the recording has no wait, an element has `missTimeout`: a broken flow fails as
+fast as it did.
+
+None of these waits counts against the test's time (`--timeout`), nor does the time past `missTimeout` that an action's
+answer takes ([a step's reaction](#a-steps-reaction)).
 
 **An assert that waits.** A result the product is still making when the step runs (a generated image, an export, a
 payment being confirmed) is no failure of the test that asks about it a moment early. Such an assert says how long its
