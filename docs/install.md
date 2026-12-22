@@ -540,6 +540,10 @@ git repository), then the interview (section 4.2) and `cd` into the folder.
 - **A mailbox**: not asked either. Where your team's tests read their letters in Mailpit, MailHog, Mailosaur or Mailtrap,
   the plan stage offers the same mailbox, and for another service it says how to read it; else add `mailbox:` to
   `.omniqa/product.yaml` for the flows a letter proves ([a mailbox](reference.md#a-mailbox)).
+- **What the product's admin does**: not asked either. Where your team's tests have a helper that acts as the admin through
+  the admin API (a subscription given to a user, an account deleted), the plan stage offers to write `.omniqa/admin.ts`
+  from it, a draft for you to read; else write the file for the flows an admin starts
+  ([admin actions](reference.md#admin-actions)).
 - **Models**: section 6.
 - **Anything else the agents should know**: what the questions above could not take (production signs in through Google
   only; test accounts have no payment method), one note a line; it lands outside the comment of `.omniqa/instructions.md`,

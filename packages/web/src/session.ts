@@ -1,7 +1,7 @@
 import type { APIRequestContext } from "@omniqa/browser";
 import type { BrowserLike, ContextOptions } from "./driver.ts";
 import type { Engine } from "@omniqa/core";
-import { expectLogin, fillCode, fillWho, type LoginOptions } from "./crawl.ts";
+import { expectLogin, fillCode, fillWho, SIGNED_UP, type LoginOptions } from "./crawl.ts";
 import { createWebEngine } from "./engine.ts";
 import { pageApi } from "./page-api.ts";
 import { contextOptionsFor, seedContext, type ContextSeed } from "./seed.ts";
@@ -32,8 +32,10 @@ export interface SessionPage {
   /** The request API over the page's own fetch (its cookies, Origin and Referer): what a sign-up or an API call from the session goes through. */
   api: APIRequestContext;
   goto(path: string): Promise<void>;
-  /** Log in as a product.yaml account through the crawl's login heuristic; with `expect: "failure"` (a wrong password) the error the page shows is returned. */
-  logIn(account: string, o?: LoginOptions): Promise<string>;
+  /** Log in as a product.yaml account, or with the fields of an account the session signed up, through the crawl's login heuristic; with `expect: "failure"` (a wrong password, an account the product refuses) the error the page shows is returned. */
+  logIn(account: string | Record<string, string>, o?: LoginOptions): Promise<string>;
+  /** Reads the page again: what changed outside it (an admin's action) shows. */
+  reload(): Promise<void>;
   /** Types an address into the page's email field: a mail step. */
   fillEmail(address: string): Promise<void>;
   /** Types a one-time code into the page's field or boxes for it, then presses Enter: a mail step. */
@@ -75,9 +77,12 @@ export function createBrowserSession(browser: BrowserLike, o: SessionOptions): B
           await page.goto(path);
         },
         async logIn(account, options = {}) {
-          const fields = o.accounts[account];
+          const fields = typeof account === "string" ? o.accounts[account] : account;
           if (fields === undefined) throw new Error(`account ${JSON.stringify(account)} is not in product.yaml`);
-          return expectLogin(page, baseUrl, o.loginPath, fields, account, { ...options, ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }) });
+          return expectLogin(page, baseUrl, o.loginPath, fields, typeof account === "string" ? account : SIGNED_UP, { ...options, ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }) });
+        },
+        async reload() {
+          await page.reload();
         },
         fillEmail: (address) => fillWho(page, "email", address),
         fillCode: (code) => fillCode(page, code),

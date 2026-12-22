@@ -99,12 +99,62 @@ test("renderE2eTest renders the password flows (a wrong-password login expecting
   assert.match(signup, /async \(\{ page, agent, signUp \}\) => \{\n  await page\.goto\("\/"\);\n  await signUp\(\);\n  await agent\.assert\("the page says Signed in"\);\n\}\);$/);
   const checked = renderE2eTest(plan.suites[0]!.cases[1]!, [{ kind: "goto", value: "/" }, { kind: "wrongPassword", value: "free" }, { kind: "loginError", value: "is incorrect." }]);
   assert.match(checked, /async \(\{ page, logIn \}\) => \{\n  await page\.goto\("\/"\);\n  const loginError = await logIn\("free", \{ password: "wrong-password", expect: "failure" \}\);\n  expect\(loginError\)\.toMatch\(\/is incorrect\\\.\/\);\n\}\);$/, "a loginError step checks the text logIn returned: a toast that is gone before the page is read still counts");
-  assert.throws(() => checkSteps([{ kind: "goto", value: "/" }, { kind: "loginError", value: "incorrect" }], ["free"]), /^Error: refused: step 2: loginError checks the error a wrongPassword step returned; put the wrongPassword step before it$/);
-  assert.throws(() => checkSteps([{ kind: "goto", value: "/" }, { kind: "wrongPassword", value: "free" }, { kind: "wrongPassword", value: "free" }], ["free"]), /^Error: refused: step 3: one wrongPassword step per test$/);
+  assert.throws(() => checkSteps([{ kind: "goto", value: "/" }, { kind: "loginError", value: "incorrect" }], ["free"]), /^Error: refused: step 2: loginError checks the error a wrongPassword or loginRefused step returned; put that step before it$/);
+  assert.throws(() => checkSteps([{ kind: "goto", value: "/" }, { kind: "wrongPassword", value: "free" }, { kind: "wrongPassword", value: "free" }], ["free"]), /^Error: refused: step 3: one wrongPassword or loginRefused step per test$/);
   assert.equal(checkSteps([{ kind: "goto", value: "/" }, { kind: "wrongPassword", value: "free" }, { kind: "loginError", value: "incorrect" }], ["free"]).length, 3, "a loginError is the assertion a test needs");
   const rule = "a case on the read-only production tier may only follow links and read";
   assert.equal(readOnlyViolation([{ kind: "goto", value: "/" }, { kind: "wrongPassword", value: "free" }], new Map()), `step 2 ("wrong password as free") signs in with a wrong password, which types into a form: ${rule}`);
   assert.equal(readOnlyViolation([{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }], new Map()), `step 2 ("sign up") creates an account: ${rule}`);
+});
+
+test("renderE2eTest renders an admin step and the sign-in of the account the test signed up; checkSteps takes an admin step where .omniqa/admin.ts has its action, with the arguments the action names; readOnlyViolation names them", () => {
+  const member = makePlan().suites[0]!.cases[1]!;
+  const goto = { kind: "goto", value: "/" };
+  const signUp = { kind: "signUp", value: "" };
+  const title = { kind: "expectTitle", value: "Shop" };
+  const steps = [goto, signUp, { kind: "admin", value: "give plan", args: { plan: "team" } }, { kind: "assert", value: "the page says Plan: team" }, { kind: "loginAgain", value: "" }, { kind: "admin", value: "delete member" }, { kind: "loginRefused", value: "" }, { kind: "loginError", value: "Wrong email or password" }] as TestStep[];
+  const [head, ...body] = renderE2eTest(member, steps).split("\n");
+  assert.match(head!, /async \(\{ page, agent, logIn, signUp, admin \}\) => \{$/);
+  assert.deepEqual(body, [
+    '  await page.goto("/");',
+    "  const member = await signUp();",
+    '  await admin("give plan", { plan: "team" });',
+    '  await agent.assert("the page says Plan: team");',
+    "  await logIn(member);",
+    '  await admin("delete member");',
+    '  const loginError = await logIn(member, { expect: "failure" });',
+    "  expect(loginError).toMatch(/Wrong email or password/);",
+    "});",
+  ]);
+  const plain = renderE2eTest(member, [goto, signUp, { kind: "admin", value: "give plan", args: { "valid until": "2030-01-01", months: 3, trial: true } }, { kind: "loginRefused", value: "" }, title] as TestStep[]);
+  assert.ok(plain.includes('\n  await admin("give plan", { "valid until": "2030-01-01", months: 3, trial: true });\n  await logIn(member, { expect: "failure" });\n'), plain);
+  assert.ok(renderE2eTest(member, [goto, signUp, { kind: "admin", value: "delete member" }, title] as TestStep[]).includes("\n  await signUp();\n"), "a sign-up that no later step signs in again keeps no name");
+  const actions = { "give plan": { args: { plan: "pro or team, default pro" } }, "delete member": {} };
+  const admined = (raw: unknown[]) => checkSteps(raw, ["free"], ["s3cret-value"], false, actions);
+  assert.deepEqual(admined(steps), steps);
+  // A model sends the arguments as it sends a tool's: a JSON object in a text.
+  assert.deepEqual(admined([goto, signUp, { kind: "admin", value: "give plan", args: '{"plan": "team"}' }, title])[2], { kind: "admin", value: "give plan", args: { plan: "team" } });
+  assert.deepEqual(admined([goto, signUp, { kind: "admin", value: "delete member", args: " " }, title])[2], { kind: "admin", value: "delete member" }, "the empty text a model sends for no arguments is none");
+  assert.deepEqual(admined([goto, signUp, { kind: "admin", value: "delete member", args: "{}" }, title])[2], { kind: "admin", value: "delete member" });
+  const plan = (args: unknown, value = "give plan") => [goto, signUp, { kind: "admin", value, args }, title];
+  assert.throws(() => checkSteps(plan({ plan: "team" }), ["free"]), { message: "refused: step 3: an admin step runs an action of .omniqa/admin.ts, and the project has no such file" });
+  assert.throws(() => admined(plan(undefined, "close account")), { message: 'refused: step 3: no admin action "close account" in .omniqa/admin.ts; its actions: give plan, delete member' });
+  assert.throws(() => admined(plan({ level: "team" })), { message: 'refused: step 3: the admin action "give plan" takes plan, not level' });
+  assert.throws(() => admined(plan({ plan: "team" }, "delete member")), { message: 'refused: step 3: the admin action "delete member" takes no arguments, not plan' });
+  for (const args of ["team", '["team"]', '{"plan": ', ["team"], 3]) assert.throws(() => admined(plan(args)), { message: `refused: step 3: args is the action's arguments as a JSON object, {"plan": "pro"}, not ${JSON.stringify(args)}` });
+  assert.throws(() => admined(plan({ plan: { name: "team" } })), { message: "refused: step 3: an argument is a text, a number, true or false, and plan is none of them" });
+  assert.throws(() => admined(plan({ plan: "s3cret-value" })), /^Error: refused: step 3: it carries an account value or a secret/, "an argument is checked like a value");
+  assert.throws(() => admined([goto, { kind: "login", value: "free", args: { plan: "team" } }, title]), { message: "refused: step 2: only an admin step takes args" });
+  assert.equal(admined([goto, { kind: "login", value: "free", args: "" }, title])[1]!.args, undefined, "the empty one a model sends for another kind is none");
+  for (const kind of ["loginAgain", "loginRefused"]) assert.throws(() => admined([goto, { kind, value: "" }, title]), { message: `refused: step 2: ${kind} signs in the account a signUp step created; put the signUp step before it` });
+  assert.throws(() => admined([goto, signUp, { kind: "wrongPassword", value: "free" }, { kind: "loginRefused", value: "" }, title]), { message: "refused: step 4: one wrongPassword or loginRefused step per test" });
+  assert.throws(() => admined([goto, signUp, signUp, { kind: "loginAgain", value: "" }, title]), { message: "refused: step 3: one signUp step in a test that signs its account in again" }, "the sign-in reads the one name the signUp step keeps its account in");
+  assert.equal(admined([goto, signUp, signUp, title]).length, 4);
+  assert.equal(admined([goto, signUp, { kind: "loginRefused", value: "" }, { kind: "loginError", value: "deleted" }]).length, 4, "the error of a refused sign-in is the assertion a test needs");
+  const rule = "a case on the read-only production tier may only follow links and read";
+  assert.equal(readOnlyViolation([goto, { kind: "admin", value: "give plan", args: { plan: "team" } }] as TestStep[], new Map()), `step 2 ("admin give plan") changes the product through its admin API: ${rule}`);
+  assert.equal(readOnlyViolation([goto, { kind: "loginAgain", value: "" }] as TestStep[], new Map()), `step 2 ("sign in again") signs in, which types into a form: ${rule}`);
+  assert.equal(readOnlyViolation([goto, { kind: "loginRefused", value: "" }] as TestStep[], new Map()), `step 2 ("sign in again, refused") signs in, which types into a form: ${rule}`);
 });
 
 /** checkSteps where product.yaml has a mailbox, one account and one secret. */
@@ -1472,6 +1522,69 @@ test("the writer walks a mail flow: its session signs up at an address of the ma
   assert.equal(made.length, 2);
   for (const email of made) assert.match(email, /^shop_[a-z0-9]+@mail\.test$/, "the session and the first run signed up at addresses of the mailbox");
   assert.deepEqual(await filesHolding(project, "m4il-pass"), [], "the mailbox's password is nowhere in the project");
+});
+
+/** The sample shop's admin for a test: a plan for the member, the member deleted. */
+const SHOP_ADMIN = `import type { AdminActions } from "omniqa/test";
+
+export default {
+  account: "boss",
+  signIn: (api, account) => api.post("/login", { data: { email: account.email, password: account.password } }),
+  actions: {
+    "give plan": {
+      does: "puts the member on a paid plan",
+      args: { plan: "pro or team, default pro" },
+      run: ({ api, member }, { plan = "pro" }) => api.post(\`/api/admin/users/\${member.id}/plan\`, { data: { plan } }),
+    },
+    "delete member": {
+      does: "deletes the member's account, which signs in no more",
+      run: ({ api, member }) => api.delete(\`/api/admin/users/\${member.id}\`),
+    },
+  },
+} satisfies AdminActions;
+`;
+
+test("the writer walks an admin flow: its session signs an account up, runs actions of .omniqa/admin.ts on it and signs it in again, write_test writes the admin steps and the sign-in, and the first run does the same with no model call", async (t) => {
+  const productFile = join(project, ".omniqa", "product.yaml");
+  const productYaml = await readFile(productFile, "utf8");
+  await writeFile(productFile, productYaml.replace("\nroles: [member]\n", "\n  boss: { email: $OMNIQA_BOSS_EMAIL, password: $OMNIQA_BOSS_PASSWORD }\nroles: [member, admin]\n"));
+  await writeFile(join(project, ".omniqa", "admin.ts"), SHOP_ADMIN);
+  t.after(async () => {
+    await writeFile(productFile, productYaml);
+    await rm(join(project, ".omniqa", "admin.ts"));
+  });
+  const boss = { OMNIQA_BOSS_EMAIL: "admin@shop.test", OMNIQA_BOSS_PASSWORD: "b0ss-pass" };
+  const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A member the admin deleted cannot sign in", tiers: ["dev"], priority: "P1", note: "a new account, signed up in the test; the admin deletes it" }]);
+  await writePlan(join(project, "tests", "plan.md"), next);
+  const id = added[0]!.id;
+  const steps = [{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }, { kind: "admin", value: "give plan", args: '{"plan": "team"}' }, { kind: "assert", value: "the page says Plan: team" }, { kind: "admin", value: "delete member", args: "" }, { kind: "loginRefused", value: "" }, { kind: "loginError", value: "Wrong email or password" }];
+  models.script("write-tests", [decide("open_session", { signUp: true }), decide("admin", { action: "give plan", args: '{"plan": "team"}' }), decide("assert", { claim: "the page says Plan: team" }), decide("admin", { action: "give plan", args: '{"plan": "gold"}' }), decide("admin", { action: "delete member" }), decide("login_again", {}), decide("login_again", { refused: true }), decide("close", {}), decide("write_test", { steps }), done("written")]);
+  models.script("review-tests", [approve]);
+  const asked = site.requests.length;
+  const earlier = new Set(site.accounts.keys());
+  const r = await runCli(["write", "--case", id], project, boss);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`\\n  ${id} round 1: writer 10 calls, session 1 call → tests/dev/e2e/shop\\.e2e\\.ts \\(7 steps, 1 recorded\\); first run passed \\(0 model calls\\); reviewer approve — fine\\n`));
+  const lines = await transcriptLines();
+  const [gave, refused, deleted] = lines.filter((l) => l.tool === "admin");
+  assert.match(String(gave!.result), new RegExp(`^admin "give plan": POST /api/admin/users/\\d+/plan answered HTTP 200\\nPage: ${site.url}/ — Shop$`), "what the admin API answered, and the page read again");
+  assert.match(String(refused!.error), /^admin failed: omniqa: admin "give plan": POST \/api\/admin\/users\/\d+\/plan answered HTTP 422: \{"error":"no plan \\"gold\\""\}$/, "an answer that is not ok is the step's failure, with what the admin API said");
+  assert.match(String(deleted!.result), /^admin "delete member": DELETE \/api\/admin\/users\/\d+ answered HTTP 200\nPage: /);
+  const [again, turnedAway] = lines.filter((l) => l.tool === "login_again");
+  assert.equal(again!.error, "login_again failed: could not log in as the account the test signed up: the password field is still shown (Wrong email or password)", "a deleted member signs in no more");
+  assert.match(String(turnedAway!.result), /^the sign-in was refused as expected: Wrong email or password\nPage: /);
+  const file = await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8");
+  assert.ok(file.includes(`async ({ page, agent, logIn, signUp, admin }) => {\n  await page.goto("/");\n  const member = await signUp();\n  await admin("give plan", { plan: "team" });\n  await agent.assert("the page says Plan: team");\n  await admin("delete member");\n  const loginError = await logIn(member, { expect: "failure" });\n  expect(loginError).toMatch(/Wrong email or password/);\n});`), file);
+  assert.match(models.lastPrompt("write-tests"), /\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team, default pro\): puts the member on a paid plan; delete member: deletes the member's account, which signs in no more\.\n/);
+  // The session and the first run each signed the admin in once, on a client of its own.
+  const since = site.requests.slice(asked);
+  assert.equal(since.filter((request) => /^(POST|DELETE) \/api\/admin\/users\/\d+(\/plan)?$/.test(request)).length, 5, since.join(", "));
+  assert.deepEqual([...site.accounts.keys()].filter((key) => !earlier.has(key)), [], "the admin deleted the session's member and the first run's");
+  assert.deepEqual(await filesHolding(project, "b0ss-pass"), [], "the admin's password is nowhere in the project");
+  const calls = models.calls.length;
+  const replay = await runCli(["test", "--grep", `${id}: `, "tests/dev/e2e/shop.e2e.ts"], project, { ...boss, OPENAI_API_KEY: "invalid" });
+  assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+  assert.equal(models.calls.length, calls, "the admin test replays keyless");
 });
 
 test("write_api_test writes the sign-up endpoint through apiSignUp: a fresh account, and an account's email for the taken case; both replay keyless", async () => {

@@ -14,6 +14,9 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 //                                            message is kept and shown back as text
 //   /cart, GET /api/cart, POST /api/cart/coupon  a member's cart and its coupon, on a page nothing links to: a rule of the shop's
 //                                            own (a coupon applies once)
+//   POST /api/admin/users/{id}/plan, DELETE /api/admin/users/{id}  what the admin does to an account that signed up: a plan
+//                                            ({ plan: "pro" | "team" }), which the member's home page then shows, and its
+//                                            deletion, after which it signs in no more. The admin alone, from the shop's own pages
 const SHOP = `<!doctype html><title>Shop</title><meta name="viewport" content="width=device-width, initial-scale=1">
 <h1>Shop</h1>
 <nav><button id="menu">Menu</button><a href="/about">About</a></nav>
@@ -79,6 +82,8 @@ const ITEMS = [{ id: 1, name: "Widget" }];
 /** A cart holds one Widget at this price, and a coupon takes its amount off, once. */
 const PRICE = 100;
 const COUPONS = new Map([["WELCOME10", 10]]);
+/** The plans the admin puts a member on. */
+const PLANS = ["pro", "team"];
 /** The files the shop hands out: by name, from this list and from nowhere else. */
 const FILES = new Map([["terms.txt", "Terms of the sample shop: it sells one Widget, to anyone.\n"]]);
 /** A path of the shop itself: where the shop sends a visitor on to. Another site's address, with its scheme or without, is not one. */
@@ -119,6 +124,8 @@ export function createShop() {
   const messages = [];
   /** The members who signed out and have not signed in since: a session ends on the server, not only in the browser that held it. */
   const signedOut = new Set();
+  /** The plan the admin put a member on, by email. */
+  const plans = new Map();
   /** The coupons each member's cart has taken, in order: one that was applied twice is in it twice. */
   const applied = new Map();
   const totalOf = (email) => Math.max(0, PRICE - (applied.get(email) ?? []).reduce((off, code) => off + COUPONS.get(code), 0));
@@ -254,6 +261,26 @@ export function createShop() {
       if (crossSite(req)) return json(res, 403, { error: "cross-site request" });
       return json(res, 200, { ok: true });
     }
+    // What the admin does to an account that signed up: a plan, its deletion.
+    const managed = /^\/api\/admin\/users\/([^/]+)(\/plan)?$/.exec(path);
+    if (managed !== null && (managed[2] === undefined ? req.method === "DELETE" : req.method === "POST")) {
+      return readBody(req, (body) => {
+        if (member === undefined) return json(res, 401, { error: "login required" });
+        if (member !== ADMIN_EMAIL) return json(res, 403, { error: "admins only" });
+        if (crossSite(req)) return json(res, 403, { error: "cross-site request" });
+        const email = accounts.get(managed[1]);
+        if (email === undefined) return json(res, 404, { error: "no such user" });
+        if (managed[2] === undefined) {
+          accounts.delete(managed[1]);
+          deleted.add(email);
+          return json(res, 200, { isDeleted: true });
+        }
+        const { plan } = JSON.parse(body || "{}");
+        if (!PLANS.includes(plan)) return json(res, 422, { error: `no plan ${JSON.stringify(plan)}` });
+        plans.set(email, plan);
+        json(res, 200, { plan });
+      });
+    }
     // A member's account, deleted by the form of its account page: the member's own session alone, for the account the form names,
     // from the shop's own pages.
     if (req.method === "POST" && path === "/account/delete") {
@@ -354,7 +381,7 @@ export function createShop() {
       // A browser that loaded the page carries this cookie; GET /api/secret is for such clients only.
       res.setHeader("set-cookie", "visited=1; Path=/");
       // A member's links come last on the page, the admin's after them.
-      res.end(SHOP.replace("WHO", member === undefined ? "Welcome, guest" : `Logged in as ${member}`).replace("STATE", member === undefined ? "" : "\n<p>Signed in</p>") + (member === undefined ? "" : `\n<p><a href="/orders">Your orders</a>${member === ADMIN_EMAIL ? ' <a href="/admin">Users</a>' : ""} <a href="/logout">Log out</a></p>`));
+      res.end(SHOP.replace("WHO", member === undefined ? "Welcome, guest" : `Logged in as ${member}`).replace("STATE", member === undefined ? "" : `\n<p>Signed in</p>${plans.has(member) ? `\n<p>Plan: ${plans.get(member)}</p>` : ""}`) + (member === undefined ? "" : `\n<p><a href="/orders">Your orders</a>${member === ADMIN_EMAIL ? ' <a href="/admin">Users</a>' : ""} <a href="/logout">Log out</a></p>`));
     } else {
       res.statusCode = 404;
       res.end(`<!doctype html><title>404</title><meta name="viewport" content="width=device-width, initial-scale=1"><p>Not here</p>`);

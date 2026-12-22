@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { budgeted, buildPlan, createModels, loadConfig, loadProduct, openTranscript, parsePlan, readState, writePlan, type ChangeSet, type Plan, type PlanCase } from "@omniqa/core";
 import { createFixer, parseSteps } from "../src/fixer.ts";
@@ -73,6 +73,10 @@ test("parseSteps reads back the writer's own lines, a fixme block included, and 
   const steps: TestStep[] = [{ kind: "goto", value: "/cart?x=1" }, { kind: "login", value: "free" }, { kind: "wrongPassword", value: "free" }, { kind: "loginError", value: "is incorrect." }, { kind: "signUp", value: "" }, { kind: "mailFill", value: "" }, { kind: "mailCode", value: "" }, { kind: "mailCode", subject: "Your code (1/2)", value: "" }, { kind: "mailOpen", subject: "Approved / done", value: "Sign in" }, { kind: "mailOpen", value: "Confirm email" }, { kind: "mailExpect", subject: "Welcome", value: 'say "hi"' }, { kind: "mailExpect", subject: "Welcome", value: "" }, { kind: "do", value: 'click "Add to cart"' }, { kind: "assert", value: "the cart shows one item" }, { kind: "expectUrl", value: "/cart?x=1" }, { kind: "expectUrl", value: "/" }, { kind: "expectTitle", value: "Shop" }];
   assert.deepEqual(parseSteps(renderE2eTest(c, steps)), steps);
   assert.deepEqual(parseSteps(renderE2eTest(c, steps, "needs a look\nand another")), steps);
+  // An admin flow: the sign-up keeps its name for the sign-in after it, an admin step its arguments as it wrote them.
+  const flow: TestStep[] = [{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }, { kind: "admin", value: "give plan", args: { plan: "team", "valid until": "2030-01-01", months: 3, trial: true, note: 'a "gift", for: you' } }, { kind: "admin", value: 'close "it"' }, { kind: "loginAgain", value: "" }, { kind: "loginRefused", value: "" }, { kind: "loginError", value: "Wrong email or password" }];
+  assert.deepEqual(parseSteps(renderE2eTest(c, flow)), flow);
+  assert.deepEqual(parseSteps(renderE2eTest(c, flow.slice(0, -1))), flow.slice(0, -1), "a refused sign-in whose error no step checks");
   assert.equal(parseSteps('test("s-1: x", async ({ page }) => {\n  await page.goto("/");\n  await page.click("button");\n});'), undefined);
   assert.equal(parseSteps(""), undefined);
   assert.deepEqual(parseSteps('test("s-1: x", async ({ page }) => {\n  await page.goto("/");\n  await expect(page).toHaveURL(/^https?:\\/\\/[^/]+\\/?([?#]|$)/);\n});'), [{ kind: "goto", value: "/" }, { kind: "expectUrl", value: "/" }], "the root regex of earlier tests reads back as the root, so a rewrite renders it as a path check");
@@ -176,7 +180,11 @@ test("proposeCases plans the cases a change added from its hunks: each case stan
 
   const planFile = join(project, "tests", "plan.md");
   const untouched = [await readFile(planFile, "utf8"), (await stat(planFile)).mtimeMs];
+  // Where the project says what its admin does for a test, the cases of a change are proposed knowing it.
+  await writeFile(join(project, ".omniqa", "admin.ts"), `export default { account: "boss", signIn: () => undefined, actions: { "give plan": { does: "puts the member on a paid plan", args: { plan: "pro or team" }, run: () => undefined }, "delete member": { does: "deletes the member's account", run: () => undefined } } };\n`);
   assert.deepEqual(await proposeCases(o).then((x) => [x.added, x.leftOut, x.dropped]), [[], [], []], "a change that adds no functionality gets no case");
+  await rm(join(project, ".omniqa", "admin.ts"));
+  assert.match(models.lastPrompt("planner"), /\nSign-in: [^\n]+\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\. No test can run them yet: they sign in as the account boss, which \.omniqa\/test-accounts\.yaml does not have\nThe change:\n/);
   assert.deepEqual([await readFile(planFile, "utf8"), (await stat(planFile)).mtimeMs], untouched, "and the plan file is not written");
 
   const many = await proposeCases(o);

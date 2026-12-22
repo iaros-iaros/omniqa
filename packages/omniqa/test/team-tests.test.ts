@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ingestTests, parseProduct, SUITE_READ_HEADING, type Models, type ModelRequest } from "@omniqa/core";
 import { loadSkill } from "../src/skills.ts";
-import { blankSecrets, parseSuiteRead, readSuite, suiteAccounts, suiteSecrets } from "../src/team-tests.ts";
+import { blankSecrets, parseSuiteRead, readSuite, suiteAccounts, suiteAdmin, suiteSecrets } from "../src/team-tests.ts";
 
 const CONFIG = `// The accounts the suite signs in with; don't share them.
 export const accounts = {
@@ -133,6 +133,7 @@ test("readSuite reads the whole suite through its tools with every password blan
     "- account admin, in e2e/config.ts: login $OMNIQA_ADMIN_LOGIN, password $OMNIQA_ADMIN_PASSWORD; on dev only; used for: the dev tests sign in as it; changed by: none",
     "- practice: a test that deletes an account makes it first (createUser) and deletes that one",
     "- mailbox: none",
+    "- admin: none",
   ].join("\n"), "a value the file does not hold is no value: a variable takes its place, as one for a password the suite reads from none");
   for (const secret of SECRETS) assert.ok(!text.includes(secret));
   const read = parseSuiteRead(text);
@@ -145,6 +146,7 @@ test("readSuite reads the whole suite through its tools with every password blan
     ],
     practices: ["a test that deletes an account makes it first (createUser) and deletes that one"],
     mailbox: null,
+    admin: null,
   });
   assert.deepEqual((await suiteAccounts(cwd, product)).map((a) => [a.repo, a.name]), [["shop-e2e", "pro_buyer"], ["shop-e2e", "staff"], ["shop-e2e", "admin"]]);
   // The same commit: what was read stands, and no model is asked; listed again, the titles keep it.
@@ -210,6 +212,48 @@ test("the read reports the mailbox the tests read letters from by the names of i
   assert.equal((await readSuite({ tests: await ingestTests({ source: dir, knowledgeDir: named.knowledgeDir }), product, models: kept.models, transcript })).status, "unchanged");
 });
 
+test("the read reports the helper the tests act as the product's admin with, by its file; a read written before admin helpers were reported is made again at its commit", async () => {
+  const dir = await suite();
+  await mkdir(join(dir, "helpers"), { recursive: true });
+  await writeFile(join(dir, "helpers", "admin.ts"), 'export const givePlan = (userId: number, plan = "pro") => fetch(`${process.env.SHOP_BASE_URL}/api/admin/users/${userId}/plan`, { method: "POST", body: JSON.stringify({ plan }) });\n');
+  execFileSync("git", ["-C", dir, "add", "-A"]);
+  execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "admin"]);
+  const product = parseProduct(`name: Shop\nenvironments:\n  dev: { url: https://dev.shop.example.test }\ntest_repos: [${dir}]\n`, {});
+  const report = (admin?: { file: string }) => decide("report", { accounts: [], practices: [], ...(admin === undefined ? {} : { admin }) });
+  /** One read into a project of its own. */
+  const read = async (answers: unknown[]) => {
+    const cwd = await mkdtemp(join(tmpdir(), "omniqa-project-"));
+    const knowledgeDir = join(cwd, ".omniqa", "knowledge");
+    const tests = await ingestTests({ source: dir, knowledgeDir });
+    const { models, prompts } = scripted(answers);
+    return { r: await readSuite({ tests, product, models, transcript }), file: tests.file, prompts, cwd, knowledgeDir };
+  };
+  const found = await read([decide("read_file", { path: "helpers/admin.ts" }), report({ file: "helpers/admin.ts" })]);
+  assert.deepEqual(found.r.read?.admin, { file: "helpers/admin.ts" });
+  const text = await readFile(found.file, "utf8");
+  assert.match(text, /\n- mailbox: none\n- admin: in helpers\/admin\.ts\n/);
+  assert.deepEqual(parseSuiteRead(text)?.admin, found.r.read?.admin);
+  assert.deepEqual(await suiteAdmin(found.cwd, product), { file: "helpers/admin.ts", repo: "shop-e2e" });
+  // A suite without one, by a report that names none or an empty file: said as none, and no project is offered a port.
+  for (const answer of [report(), report({ file: "" })]) {
+    const none = await read([answer]);
+    assert.equal(none.r.read?.admin, null);
+    assert.match(await readFile(none.file, "utf8"), /\n- admin: none\n/);
+    assert.equal(await suiteAdmin(none.cwd, product), undefined);
+  }
+  // A file the suite does not have is refused, and the report is sent again.
+  const refused = await read([report({ file: "helpers/nope.ts" }), report({ file: "helpers/admin.ts" })]);
+  assert.match(refused.prompts.at(-1) ?? "", /admin: helpers\/nope\.ts is not a file of the suite/);
+  assert.deepEqual(refused.r.read?.admin, { file: "helpers/admin.ts" });
+  // A read written before admin helpers were reported has no admin line: at its commit it is made again, once.
+  await writeFile(found.file, text.replace(/\n- admin: [^\n]*/, ""));
+  assert.equal(parseSuiteRead(await readFile(found.file, "utf8"))?.admin, undefined);
+  const again = scripted([report({ file: "helpers/admin.ts" })]);
+  assert.equal((await readSuite({ tests: await ingestTests({ source: dir, knowledgeDir: found.knowledgeDir }), product, models: again.models, transcript })).status, "read");
+  assert.equal(again.prompts.length, 1);
+  assert.equal((await readSuite({ tests: await ingestTests({ source: dir, knowledgeDir: found.knowledgeDir }), product, models: scripted([]).models, transcript })).status, "unchanged");
+});
+
 test("readSuite writes nothing when the model makes no report, and refuses a report of an account the suite does not have", async () => {
   const dir = await suite();
   const knowledgeDir = join(await mkdtemp(join(tmpdir(), "omniqa-project-")), ".omniqa", "knowledge");
@@ -232,11 +276,16 @@ test("the reader's instructions show the report's JSON, which the read takes as 
   const example = /`report` takes `(\{.*?\})`/.exec(skill)?.[1];
   assert.ok(example !== undefined, "read-tests.md shows the JSON of a report, as test-plan.md shows write_plan's");
   assert.match(skill, /An account the suite has but no test signs in as is left out/);
-  const tests = await ingestTests({ source: await suite(), knowledgeDir: join(await mkdtemp(join(tmpdir(), "omniqa-project-")), ".omniqa", "knowledge") });
+  assert.match(skill, /\n- The helper the tests act as the product's admin with, [^\n]*through the product's admin API[^\n]*: the file its functions are in\. The account it signs in as is one of the accounts you report[^\n]*\n/);
+  const dir = await suite();
+  await mkdir(join(dir, "e2e", "helpers"), { recursive: true });
+  await writeFile(join(dir, "e2e", "helpers", "admin.ts"), "export const deleteUser = (id: number) => fetch(`/api/admin/users/${id}`, { method: \"DELETE\" });\n");
+  const tests = await ingestTests({ source: dir, knowledgeDir: join(await mkdtemp(join(tmpdir(), "omniqa-project-")), ".omniqa", "knowledge") });
   const { models } = scripted([{ tool: "report", args: example, done: false, output: "" }]);
   const r = await readSuite({ tests, product: parseProduct(PRODUCT, {}), models, transcript });
   assert.equal(r.status, "read");
   assert.deepEqual(r.read?.accounts.map((a) => [a.name, a.values, a.variables, a.environments]), [["member1", { username: "member1" }, { password: "SHOP_MEMBER_PASSWORD" }, ["prod"]]]);
+  assert.deepEqual(r.read?.admin, { file: "e2e/helpers/admin.ts" });
 });
 
 test("a report the read refuses is sent again: the read keeps calls for it, and says why it wrote nothing when it cannot", async () => {

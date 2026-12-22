@@ -4,7 +4,7 @@ import { listSkills, loadSkill, SKILLS_DIR } from "../src/skills.ts";
 
 test("the shipped skills load from the package by name", async () => {
   // Each is the instructions of an agent role the code loads by name: a file nothing loads is not shipped.
-  assert.deepEqual(await listSkills(), ["fix-test", "knowledge", "qa-agent", "read-tests", "review-answer", "review-knowledge", "review-plan", "review-tests", "test-plan", "write-tests"]);
+  assert.deepEqual(await listSkills(), ["fix-test", "knowledge", "port-admin", "qa-agent", "read-tests", "review-answer", "review-knowledge", "review-plan", "review-tests", "test-plan", "write-tests"]);
   assert.match(SKILLS_DIR, /packages\/omniqa\/skills\/$/);
   assert.match(await loadSkill("qa-agent"), /^# QA agent\n[\s\S]*never invent[\s\S]*production[\s\S]*secret/i);
   assert.match(await loadSkill("review-answer"), /^# Review an answer\n/);
@@ -39,6 +39,25 @@ test("the writer, the reviewer and the fixer know the mail steps: a letter is re
   assert.match(review, /a message in another system, an email where the product summary names no mailbox/);
   assert.match(await loadSkill("fix-test"), /or a mail step \(mailFill, mailOpen, mailExpect, mailCode, which keep their `subject`\)[^\n]*at least one assert, expectUrl, expectTitle or mailExpect remains/);
   assert.match(await loadSkill("read-tests"), /\n- The mailbox the tests read letters from, [^\n]*\(Mailpit, MailHog, Mailosaur, Mailtrap or another\)[^\n]*the environment variables the suite reads its address, its user and its password, API key or token from, the variable of the service's id of the box[^\n]*what every address's own part must start with[^\n]*Names only/, "the read of the team's tests finds the mailbox the offer comes from");
+});
+
+test("the writer, the reviewer and the fixer know the admin steps: an action of .omniqa/admin.ts is run through the admin API on the account the test signed up, which then signs in again, and proves nothing by itself", async () => {
+  const write = await loadSkill("write-tests");
+  assert.match(write, /\nWhere the task lists admin actions \(the project's `\.omniqa\/admin\.ts`\), [^\n]*`open_session` with `signUp`, then `admin` with the action[^\n]*never in the page[^\n]*the page is read again after it[^\n]*Only the listed actions exist[^\n]*`login_again`[^\n]*"loginRefused"[^\n]*"loginError"/);
+  assert.match(write, /`admin\(action, args\?\)` \(where there is `\.omniqa\/admin\.ts`\), `login_again\(refused\?\)`, `close`/);
+  assert.match(write, /signUp, loginAgain, loginRefused, admin \(`\{"kind": "admin", "value": "add subscription", "args": "\{\\"tier\\": \\"pro\\"\}"\}`\), do, assert/);
+  const review = await loadSkill("review-tests");
+  assert.match(review, /`signUp` \(then `loginAgain`, or `loginRefused` with `loginError <text>`: that account signs in again\), `admin <action>` \(an action of the project's `\.omniqa\/admin\.ts`\), `do`/);
+  assert.match(review, /\n- Admin: an `admin` step runs an action of `\.omniqa\/admin\.ts` [^\n]*through the product's admin API[^\n]*it proves nothing by itself[^\n]*what the member sees or can do after it/);
+  assert.match(await loadSkill("fix-test"), /signUp, loginAgain, loginRefused, admin \(an action of the project's `\.omniqa\/admin\.ts`, which no product change rewrites: the step stays as it is, with its `args`\), do, assert/);
+});
+
+test("the planner plans a flow that needs what the product's admin does where .omniqa/admin.ts has the action, and leaves it out with the action that would allow it where it has none; the plan reviewer asks the same", async () => {
+  const plan = await loadSkill("test-plan");
+  assert.match(plan, /\n- Admin: what the product's admin does [^\n]*is no step a user takes[^\n]*the Admin actions line \(of `read_product`, or of the task\)[^\n]*on a new account it signs up[^\n]*on a tier where mutations are on and the account the line names exists[^\n]*`a new account, signed up in the test; admin: add subscription`[^\n]*Where the line says no test can run them yet, each such flow is in `leftOut` with the account it names[^\n]*Without the line, or where it lists no action for the flow, the flow is in `leftOut`, with the action `\.omniqa\/admin\.ts` would need\.\n/);
+  assert.match(plan, /an environment the product is not yet tested on, an action in `\.omniqa\/admin\.ts`\. Leave it out/, "what would allow a flow that is left out");
+  const review = await loadSkill("review-plan");
+  assert.match(review, /\n- Admin: where the facts carry an Admin actions line, [^\n]*belong in the plan[^\n]*A case that needs an admin action the line does not list, any such case where the line says no test can run them yet, or where the facts carry no line, cannot be written: it leaves the plan\.\n/);
 });
 
 test("the planner plans the flows a letter proves where the product has a mailbox, on an account signed up in the test, and leaves them out without one; the plan reviewer asks for them", async () => {

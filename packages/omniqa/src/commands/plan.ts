@@ -1,18 +1,21 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { stderr, stdin, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { ACCOUNTS_FILE, addAccounts, MAILBOX_FILE, mailboxShape, changelogGitEnv, createModels, docSources, git, ingest, ingestDocs, ingestTests, knowledgeCommit, reachRepos, testsGitEnv, KNOWLEDGE_DIR, knowledgeStamp, loadConfig, loadProduct, modelFor, openTranscript, planPath, PRODUCT_FILE, readAccounts, readPlan, readState, recordKnowledge, recordOnboarding, recordPlan, redactor, renderPlanSummary, resolveEnvironmentUrl, RUNS_DIR, secretValues, stampMaps, summarizePlan, transcriptName, withReview, writeCoverageFile, type AccountEntry, type ModelRequest, type Models, type OnboardingStage, type Plan, type PlanCase, type PlanState, type Product, type Reviewed, type ReviewVerdict, type Role, type TestsResult, type Transcript, type MailService, productSecrets } from "@omniqa/core";
 import { contextOptionsFor, crawlSite, launchBrowser, signsIn, type BrowserLike } from "@omniqa/web";
 import { accountEntries, accountsOwed, addedLine, findAccounts, productVars, type FoundAccount } from "../accounts.ts";
-import { readSuite, suiteAccounts, suiteMailbox, type SuiteMailbox } from "../team-tests.ts";
+import { ADMIN_FILE } from "../admin.ts";
+import { portAdmin } from "../admin-port.ts";
+import { readSuite, suiteAccounts, suiteAdmin, suiteMailbox, type SuiteMailbox } from "../team-tests.ts";
 import { SECRETS_PAGE } from "../jobs.ts";
 import { createPlanner, OutOfSteps } from "../planner.ts";
 import { pageRenderer, SAVE_IT } from "../knowledge.ts";
 import { selectCases, writingEnvironment } from "../writer.ts";
 import { lineReader, type LineReader } from "../prompt.ts";
 import { envNames, runDoctor } from "./doctor.ts";
+import { passVars } from "./init.ts";
 import { planAdd } from "./plan-add.ts";
 import { askOnPage, planReview, reviewPlan } from "./plan-review.ts";
 import { writeBudget, writeCases } from "./write.ts";
@@ -341,6 +344,9 @@ const indented = (text: string): string[] => wrap(text, width() - 4).map((line) 
 /** A value in product.yaml: a variable as it is, anything else quoted. */
 const yamlValue = (v: string): string => (v.startsWith("$") ? v : JSON.stringify(v));
 
+/** A step of what is left to do, behind its number. */
+const step = (n: number, text: string): string[] => table([[String(n), text]], { paint: [dim, todo] });
+
 /** `A, B and C`. */
 const listed = (names: string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
@@ -371,7 +377,7 @@ async function offerMailbox(cwd: string, o: StageOptions, product: Product): Pro
   const service = (Object.keys(OFFERED) as (keyof typeof OFFERED)[]).find((s) => read.service.toLowerCase().includes(s));
   if (service === undefined) {
     const steps = [`write ${MAILBOX_FILE}, which reads a test's letters (docs/reference.md#a-mailbox)`, `add mailbox: { service: custom, address: ${JSON.stringify(address(read.domain ?? "<domain>"))} } to ${PRODUCT_FILE}`];
-    say(o, [...indented(`Your team's tests read mail through ${read.service} (${read.repo} › ${read.file}), which OmniQA has no reader of. To plan the flows a letter proves:`), ...table(steps.map((step, i) => [String(i + 1), step]), { paint: [dim, todo] })]);
+    say(o, [...indented(`Your team's tests read mail through ${read.service} (${read.repo} › ${read.file}), which OmniQA has no reader of. To plan the flows a letter proves:`), ...steps.flatMap((text, i) => step(i + 1, text))]);
     return false;
   }
   const { name, keys, needs } = OFFERED[service];
@@ -394,14 +400,62 @@ async function offerMailbox(cwd: string, o: StageOptions, product: Product): Pro
   await writeFile(file, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`);
   await nameVars(cwd, names);
   const ci = (await readState(cwd)).onboarding?.answers?.ci;
-  // The password, the key or the token: masked where the CI host can.
+  // The password, the key or the token: masked where the CI host can. On GitHub the names go into the workflows, and their
+  // secrets are said with them (workflowLines).
   const masked = written.some(([, part]) => part === "password") ? `, ${(found.password as string).slice(1)} masked` : "";
   const steps = [
     ...(names.length === 0 ? [] : [`copy the values of ${listed(names)} from the .env of ${found.repo} into .env`]),
-    ...(names.length === 0 ? [] : ci === "gitlab" ? [`add them under ${SECRETS_PAGE.gitlab}${masked}`] : ci === "github" ? [`add them under ${SECRETS_PAGE.github}, and to the env of the test jobs in .github/workflows (${names[0]}: \${{ secrets.${names[0]} }})`] : []),
+    ...(names.length === 0 || ci !== "gitlab" ? [] : [`add them under ${SECRETS_PAGE.gitlab}${masked}`]),
   ];
-  say(o, [...table([[PRODUCT_FILE, line]], { paint: [key] }), ...table(steps.map((step, i) => [String(i + 1), step]), { paint: [dim, todo] })]);
+  say(o, [...table([[PRODUCT_FILE, line]], { paint: [key] }), ...steps.flatMap((todoText, i) => step(i + 1, todoText))]);
   return true;
+}
+
+/**
+ * Where the project has no .omniqa/admin.ts and a read of the team's tests found the helper they act as the product's admin
+ * with: one question, and yes has a model port that helper to the file. The file is a draft: its row, the functions it
+ * leaves out, and what is left to do, a step each. A port that ends without a draft is said in a line, and the plan is made
+ * without the file. `suites` holds the folder each suite was read from, by its name. The end of piped input is a no.
+ */
+async function offerAdmin(cwd: string, o: StageOptions, product: Product, suites: Map<string, string>, port: (tests: { name: string; dir: string }, file: string) => ReturnType<typeof portAdmin>, redact: (text: string) => string): Promise<void> {
+  if (o.approve === true || existsSync(join(cwd, ADMIN_FILE))) return;
+  const found = await suiteAdmin(cwd, product);
+  const dir = found === undefined ? undefined : suites.get(found.repo);
+  if (found === undefined || dir === undefined) return;
+  say(o, heading("Admin"));
+  const from = `${found.repo} › ${found.file}`;
+  const answer = await o.reader.question(`${promptLine()}Your team's tests act as the product's admin through ${from}: write ${ADMIN_FILE} from it? [Y/n] `);
+  if (/^n/i.test((answer ?? "n").trim())) return;
+  const r = await port({ name: found.repo, dir }, found.file).catch((err: Error) => {
+    o.log(`the port of ${from} failed: ${firstLine(err.message)}`);
+    return { calls: 0, ported: undefined, why: "the model failed" };
+  });
+  if (r.ported === undefined) return void say(o, indented(`${ADMIN_FILE} was not written: ${redact(r.why ?? "the model wrote none")}. To plan the flows an admin starts, write it by hand (docs/reference.md#admin-actions).`));
+  const { text, account, actions, notPorted } = r.ported;
+  await writeFile(join(cwd, ADMIN_FILE), text);
+  // What a model wrote is its owner's to read before a test runs it; the account its actions sign in as is the project's to have.
+  const steps = [`read ${ADMIN_FILE} before a test runs it: a model drafted it from ${from}`, ...(product.accounts[account] === undefined ? [`add the account ${account} to ${ACCOUNTS_FILE}: the actions sign in as it`] : [])];
+  say(o, [
+    ...table([[ADMIN_FILE, `${plural(actions.length, "action")}, as ${account}: ${listed(actions)} (${plural(r.calls, "model call")})`], ...notPorted.map((n) => ["not ported", redact(`${n.name}: ${n.why}`)])], { paint: [key] }),
+    ...steps.flatMap((todoText, i) => step(i + 1, todoText)),
+  ]);
+}
+
+/**
+ * What the plan stage says of the GitHub workflows that lacked a variable the product reads: a row for each one it wrote
+ * again, then what is left to do, a step each: the secrets where GitHub keeps them, and for a workflow that is its
+ * owner's the lines to paste.
+ */
+function workflowLines(files: Awaited<ReturnType<typeof passVars>>): string[] {
+  if (files.length === 0) return [];
+  const names = [...new Set(files.flatMap((f) => f.names))];
+  const left = files.filter((f) => !f.written);
+  return [
+    ...heading("Workflows"),
+    ...table(files.filter((f) => f.written).map((f) => [f.rel, `passes ${listed(f.names)} to its jobs`]), { paint: [key] }),
+    ...step(1, `add the secret${names.length === 1 ? "" : "s"} ${listed(names)} under ${SECRETS_PAGE.github}, ${names.length === 1 ? "" : "each "}with the value it has in .env`),
+    ...left.flatMap((f, i) => [...step(i + 2, `add to ${f.rel}, under env: in each of its jobs (the file was changed since OmniQA wrote it, so it is left as it is):`), ...f.names.map((name) => `          ${name}: \${{ secrets.${name} }}`)]),
+  ];
 }
 
 const firstLine = (text: string) => text.split("\n")[0] || "failed";
@@ -515,10 +569,13 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
   const redact = redactor(secrets);
   const transcript = await openTranscript(join(cwd, RUNS_DIR), transcriptName("plan"), { redact });
   const unread: string[] = [];
+  /** The folder each suite of the team was read from, by its name: the port of its admin helper reads it there. */
+  const suites = new Map<string, string>();
   if (from === "plan") {
     say(o, heading("Groundwork"));
     // A suite of the team's own is read whole, once a commit: the accounts it signs in with, where each exists, what deletes one.
     const readTests = async (tests: TestsResult): Promise<string> => {
+      suites.set(basename(tests.file, ".md"), tests.dir);
       try {
         const r = await readSuite({ tests, product, models: real, transcript, secrets, log: o.progress ?? o.log });
         const accounts = r.read?.accounts.length ?? 0;
@@ -561,6 +618,10 @@ export async function planStage(cwd: string, env: NodeJS.ProcessEnv, from: Onboa
       loadEnv = await tolerantEnv(cwd, env);
       product = await loadProduct(cwd, loadEnv);
     }
+    // The admin helper of the team's tests, ported where the project has no .omniqa/admin.ts: the plan is made with its actions.
+    await offerAdmin(cwd, o, product, suites, (tests, helper) => portAdmin({ tests, file: helper, product, models: real, transcript, secrets: [...secretValues(config, env), ...productSecrets(product)], log: o.progress ?? o.log }), redact);
+    // A GitHub job reads only what its env names: OmniQA's own workflows are written again with what the product reads now.
+    say(o, workflowLines(await passVars(cwd, product)));
   }
   const planner = await createPlanner({ cwd, env: loadEnv, config, product, models, transcript, log: o.progress ?? o.log });
   try {
