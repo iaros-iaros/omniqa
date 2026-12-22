@@ -5,6 +5,7 @@ import { accountNotes, buildPlan, carryStatuses, currentRef, describeAccount, re
 import { signsIn } from "@omniqa/web";
 import { hasKnowledge, indexProject } from "./commands/reindex.ts";
 import { newCaseDevices } from "./devices.ts";
+import { adminLine, loadAdmin } from "./admin.ts";
 import { loadSkill } from "./skills.ts";
 
 export interface PlannerOptions {
@@ -123,6 +124,12 @@ const planContext = (product: Product, config: OmniqaConfig): PlanContext => ({
   ...(product.accountEnvironments === undefined ? {} : { accounts: product.accountEnvironments }),
 });
 
+/** The line that says what the product's admin does for a test, where the project has `.omniqa/admin.ts`: a flow that needs an action is planned by it. */
+async function adminFacts(cwd: string): Promise<string[]> {
+  const admin = await loadAdmin(cwd);
+  return admin === undefined ? [] : [adminLine(admin.actions)];
+}
+
 export function signInFacts(product: Pick<Product, "accounts" | "accountEnvironments">, pages: Pick<CrawlPage, "route" | "forms">[]): string {
   // The login step signs in with what an account holds, a password or a one-time code; an account with neither is one no test signs in as.
   const accounts = Object.keys(product.accounts).filter((name) => signsIn(product.accounts[name] as Record<string, string>));
@@ -216,6 +223,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
     `Scope: e2e${o.config.scope.api ? ", api" : ""}`,
     productSummary(o.product).split("\n")[1] as string,
     await signIn(),
+    ...(await adminFacts(o.cwd)),
     "Routes from the crawl:",
     await routes(),
     "Knowledge files (path › sections):",
@@ -232,7 +240,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
   const tools: AgentTool[] = [
     {
       name: "read_product",
-      description: "The product under test: environments with tier, read-only flag and explore, projects, scope, accounts with their roles and field names (never values), how a test can sign in (the Sign-in line), repositories and documentation sources.",
+      description: "The product under test: environments with tier, read-only flag and explore, projects, scope, accounts with their roles and field names (never values), how a test can sign in (the Sign-in line), what the product's admin does for a test where the project says it (the Admin actions line), repositories and documentation sources.",
       schema: object({}),
       run: async () => {
         const notes = accountNotes(readProduct(o.cwd));
@@ -242,6 +250,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
           `Scope: e2e${o.config.scope.api ? ", api" : ""}`,
           `Accounts: ${accounts.join("; ") || "none"}${o.product.roles.length === 0 ? "" : `; roles: ${o.product.roles.join(", ")}`}`,
           await signIn(),
+          ...(await adminFacts(o.cwd)),
           `Repositories: ${(o.product.repos ?? []).join(", ") || "none"}`,
           ...((o.product.test_repos ?? []).length === 0 ? [] : [`Tests the team already has: ${(o.product.test_repos ?? []).map(testsKnowledgeFile).join(", ")}`]),
           `Documentation: ${(await docSources(o.cwd, o.product)).map((d) => d.label).join("; ") || "none"}`,
@@ -460,6 +469,7 @@ export async function proposeCases(o: ProposeOptions): Promise<{ plan: Plan; add
     `Scope: e2e${o.config.scope.api ? ", api" : ""}`,
     productSummary(o.product).split("\n")[1] as string,
     signInFacts(o.product, await readCrawl(join(knowledgeDir, "crawl")).catch(() => [])),
+    ...(await adminFacts(o.cwd)),
     "The change:",
     ...changeSetLines(o.changeSet),
     changeHunks(o.changeSet, { first: o.mapped, cap: PROPOSAL_HUNKS }),

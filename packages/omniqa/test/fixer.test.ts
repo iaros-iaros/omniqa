@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { budgeted, buildPlan, createModels, loadConfig, loadProduct, openTranscript, parsePlan, readState, writePlan, type ChangeSet, type Plan, type PlanCase } from "@omniqa/core";
 import { createFixer, parseSteps } from "../src/fixer.ts";
@@ -180,7 +180,11 @@ test("proposeCases plans the cases a change added from its hunks: each case stan
 
   const planFile = join(project, "tests", "plan.md");
   const untouched = [await readFile(planFile, "utf8"), (await stat(planFile)).mtimeMs];
+  // Where the project says what its admin does for a test, the cases of a change are proposed knowing it.
+  await writeFile(join(project, ".omniqa", "admin.ts"), `export default { account: "boss", signIn: () => undefined, actions: { "give plan": { does: "puts the member on a paid plan", args: { plan: "pro or team" }, run: () => undefined }, "delete member": { does: "deletes the member's account", run: () => undefined } } };\n`);
   assert.deepEqual(await proposeCases(o).then((x) => [x.added, x.leftOut, x.dropped]), [[], [], []], "a change that adds no functionality gets no case");
+  await rm(join(project, ".omniqa", "admin.ts"));
+  assert.match(models.lastPrompt("planner"), /\nSign-in: [^\n]+\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\nThe change:\n/);
   assert.deepEqual([await readFile(planFile, "utf8"), (await stat(planFile)).mtimeMs], untouched, "and the plan file is not written");
 
   const many = await proposeCases(o);

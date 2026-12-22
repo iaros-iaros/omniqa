@@ -370,6 +370,29 @@ test("a planner round with the user's feedback that fails at the approval questi
   await recordOnboarding(dir, "tests");
 });
 
+test("the planner and its reviewer are told the admin actions of .omniqa/admin.ts where the project has the file, and nothing of an admin where it has none", async () => {
+  const own = await fakeProject(site.url, models);
+  const config = await loadConfig(own);
+  /** A planner's facts for its reviewer, and what its read_product answers. */
+  const told = async (name: string): Promise<[string, string]> => {
+    const transcript = await openTranscript(join(own, ".omniqa", "runs"), `${name}.jsonl`);
+    const planner = await createPlanner({ cwd: own, env, config, product: await loadProduct(own, env), models: createModels(config.models, { env }), transcript });
+    try {
+      models.script("planner", [decide("read_product", {}), done("nothing")]);
+      await assert.rejects(planner.draft(), /the planner finished without writing a plan/);
+      const lines = (await readFile(transcript.file, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+      return [await planner.facts(), String(lines.find((l) => l.tool === "read_product")!.result)];
+    } finally {
+      planner.close();
+    }
+  };
+  for (const text of await told("no-admin")) assert.ok(!text.includes("Admin actions"), text);
+  await writeFile(join(own, ".omniqa", "admin.ts"), `export default { account: "boss", signIn: () => undefined, actions: { "give plan": { does: "puts the member on a paid plan", args: { plan: "pro or team" }, run: () => undefined }, "delete member": { does: "deletes the member's account", run: () => undefined } } };\n`);
+  const [facts, product] = await told("admin");
+  assert.match(facts, /\nSign-in: [^\n]+\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\nRoutes from the crawl:\n/);
+  assert.match(product, /\nSign-in: [^\n]+\nAdmin actions \(\.omniqa\/admin\.ts\), run through the product's admin API, where "the member" is the account the test signed up: give plan \(plan: pro or team\): puts the member on a paid plan; delete member: deletes the member's account\nRepositories: /);
+});
+
 test("signInFacts tells the planner and its reviewer how a test can sign in: as a product.yaml account, by typing where the crawl saw no password field, or not at all where it saw one and no account exists", () => {
   const page = (route: string, forms: string[]) => ({ route, path: route, title: "", as: "guest", file: "x.md", elements: [], forms, consoleErrors: [] });
   const login = page("/login", ['form 1 (POST /login): fields: text "Email" (name=email), password "Password" (name=password); submit: Log in']);
