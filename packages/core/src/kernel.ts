@@ -303,7 +303,14 @@ function parseArgs(text: string): unknown {
   }
 }
 
-/** The tool loop: one decision per step on the named role, args validated before run, results fed back as text, every step a transcript line. Stops on done, on the budget, or on the second error in a row. */
+/**
+ * What a tool throws where the call was right and what it worked on failed (a step the product did not take). The agent reads
+ * the whole message as the step's error and goes on from it: it is none of the two errors in a row that end a run, which are
+ * calls an agent got wrong.
+ */
+export class ToolFailure extends Error {}
+
+/** The tool loop: one decision per step on the named role, args validated before run, results fed back as text, every step a transcript line. Stops on done, on the budget, or on the second error in a row (a ToolFailure aside). */
 export async function runAgent(o: RunAgentOptions): Promise<AgentRun> {
   const started = Date.now();
   const budget = o.budget ?? DEFAULT_AGENT_BUDGET;
@@ -351,6 +358,8 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentRun> {
     const step: AgentStep = { step: n, decision, ...metered, ms: { model: Date.now() - t0, tool: 0 } };
     /** The result as the transcript keeps it: redacted, then cut. */
     let kept: string | undefined;
+    /** The step's error is a call the agent got wrong (a tool that is not there, arguments it does not take, a tool's refusal), not a failure of what a tool worked on. */
+    let wrong = true;
     if (decision.done) {
       steps.push(step);
       await o.transcript.append({ kind: "step", ...step });
@@ -374,16 +383,17 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentRun> {
           if (o.transcript.redact !== undefined) kept = clip(o.transcript.redact(result));
           if (!used.includes(tool.name)) used.push(tool.name);
         } catch (err) {
-          step.error = `${tool.name} failed: ${firstLine((err as Error).message)}`;
+          wrong = !(err instanceof ToolFailure);
+          step.error = `${tool.name} failed: ${wrong ? firstLine((err as Error).message) : (err as Error).message}`;
         }
         step.ms.tool = Date.now() - t1;
       }
     }
     steps.push(step);
     await o.transcript.append({ kind: "step", ...step, ...(kept === undefined ? {} : { result: kept }) });
-    o.log?.(step.error ?? `${tool?.name}: ok in ${step.ms.tool} ms`);
+    o.log?.(step.error === undefined ? `${tool?.name}: ok in ${step.ms.tool} ms` : firstLine(step.error));
     if (step.error === undefined && tool?.final === true) return finish("done", step.result as string);
-    if (step.error === undefined) {
+    if (step.error === undefined || !wrong) {
       failedBefore = false;
     } else if (failedBefore) {
       return finish("error", step.error);
