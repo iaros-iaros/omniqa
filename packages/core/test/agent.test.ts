@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DevicePlatform, Role } from "../src/config.ts";
@@ -495,7 +495,7 @@ function slowResult(ms: number, opts: { data?: Record<string, Record<string, Ent
     async complete<T>(_role: Role, request: ModelRequest): Promise<T> {
       asked.push(request.prompt);
       const shown = request.prompt.includes("Your image is ready");
-      return { holds: shown, evidence: shown ? "Your image is ready" : "", reasoning: shown ? "shown" : "the image is still being generated" } as T;
+      return { holds: shown, pending: !shown, evidence: shown ? "Your image is ready" : "", reasoning: shown ? "shown" : "the image is still being generated" } as T;
     },
   };
   const { store, data } = memoryStore(opts.data);
@@ -540,6 +540,61 @@ test("an assert with a timeout and a recording waits that long for its recorded 
   await anew.agent.assert(IMAGE, { timeout: 3_000 });
   assert.ok(Date.now() - started < 1_500, `passed when the result came, not when the time was up: ${Date.now() - started} ms`);
   assert.deepEqual(anew.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Your image is ready" });
+});
+
+/**
+ * An assert on a clock of the test's own, which each wait moves on by its length at once: a look is where the rule puts it, whatever
+ * the machine does meanwhile. `at` is when each look was, in seconds; one look more than there are `answers` fails in the fake model.
+ */
+async function looksOf(claim: string, timeout: number | undefined, answers: unknown[], opts: { data?: Record<string, Record<string, Entry>>; replay?: boolean } = {}) {
+  let now = 0;
+  const clock = [mock.method(Date, "now", () => now), mock.method(globalThis, "setTimeout", (go: () => void, ms: number) => { now += ms; queueMicrotask(go); })];
+  try {
+    const at: number[] = [];
+    const engine: Engine = { async snapshot() { return page([], "Your gallery"); }, async screenshot() { at.push(now / 1000); return { png: SHOT, scale: 1 }; }, perform: () => Promise.reject(new Error("unused")), replay: () => Promise.reject(new Error("unused")) };
+    const a = agentWith({ pages: [], engine, missTimeout: 5_000, settleTimeout: 0, script: { executor: answers }, ...opts });
+    const ended = await a.agent.assert(claim, { timeout }).then(() => "passed", (err: Error) => err.message);
+    return { at, ended };
+  } finally {
+    for (const stub of clock) stub.mock.restore();
+  }
+}
+
+test("an assert with a timeout stops waiting once nothing is being made: looks in a row at a page at rest, the last the miss timeout after the first or later, end it with an error that says so", async () => {
+  // A claim worded for something the page would never show waited its whole time: seven asserts of one run five minutes each.
+  const IMAGE = "the generated image is displayed";
+  const step = 'step 1 ("the generated image is displayed")';
+  const rest = { holds: false, pending: false, evidence: "", reasoning: "the gallery is empty" };
+  const busy = { holds: false, pending: true, evidence: "", reasoning: "the image is still being generated" };
+  const shown = { holds: true, pending: false, evidence: "Your image is ready", reasoning: "shown" };
+  // The second look comes 2 s after the first, sooner than a product may need to show that it has started: the third ends the wait.
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [rest, rest, rest]), { at: [0, 2, 6], ended: `assertion failed at ${step}: nothing on the page was still being made, so the wait ended after 6 s of its 180 s: the gallery is empty` });
+  assert.deepEqual((await looksOf(IMAGE, 450_000, [rest, rest])).at, [0, 5], "a second look that is 5 s after the first ends it");
+  // A result on its way is waited for, and a look that says it is starts the count anew.
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [busy, busy, busy, busy, busy, shown]), { at: [0, 2, 6, 14, 30, 60], ended: "passed" });
+  const started = await looksOf(IMAGE, 180_000, [rest, busy, rest, rest]);
+  assert.deepEqual(started.at, [0, 2, 6, 14]);
+  assert.match(started.ended, /so the wait ended after 14 s of its 180 s: the gallery is empty$/);
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [rest, rest, busy, rest, shown]), { at: [0, 2, 6, 14, 30], ended: "passed" });
+  // One that is on its way to the end, and one with less time than the count takes, have their whole time and fail with the verifier's words alone.
+  assert.deepEqual(await looksOf(IMAGE, 180_000, Array.from({ length: 10 }, () => busy)), { at: [0, 2, 6, 14, 30, 60, 90, 120, 150, 180], ended: `assertion failed at ${step}: the image is still being generated` });
+  const short = await looksOf(IMAGE, 4_500, Array.from({ length: 10 }, () => rest));
+  assert.deepEqual([short.at.at(-1), short.ended], [4.5, `assertion failed at ${step}: the gallery is empty`]);
+  // Without a timeout there is nothing to wait for: one look, whatever it says of the page.
+  for (const look of [rest, busy]) assert.deepEqual(await looksOf(IMAGE, undefined, [look]), { at: [0], ended: `assertion failed at ${step}: ${look.reasoning}` });
+  // A recorded evidence that is gone: with replay off it has the miss timeout first and the looks follow, on a replay the wait for it takes the whole time.
+  const data = { t: { [stepKey(0, IMAGE)]: { claim: IMAGE, evidence: "Your image is ready" } } };
+  const gone = `behavior changed at ${step}: evidence "Your image is ready" is gone and the claim no longer holds`;
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [rest, rest, rest], { data, replay: false }), { at: [5, 7, 11], ended: `${gone}: nothing on the page was still being made, so the wait ended after 11 s of its 180 s: the gallery is empty` });
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [rest], { data }), { at: [180], ended: `${gone}: the gallery is empty` });
+});
+
+test("the verifier is asked whether the page is still working on what the claim is about, and told to go by the page, not by the claim", async () => {
+  const a = agentWith({ pages: [page([], "Cart: 1 item")], script: { executor: [{ holds: true, pending: false, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await a.agent.assert(CLAIM);
+  const { schema, system } = a.calls[0]!.request;
+  assert.deepEqual([schema.properties!.pending!.type, schema.required], ["boolean", ["holds", "pending", "evidence", "reasoning"]], "a strict-mode schema lists every property as required");
+  assert.match(system, /\npending is true while the page shows that it is still working on what the claim is about: a loader, a spinner, [^\n]*\. It is false when the page is at rest: go by what the page shows, never by what the claim expects to come\.\n/);
 });
 
 test("assert re-verifies on a miss when exploration is allowed and fails as stale when it is not", async () => {

@@ -68,6 +68,8 @@ export const VERDICT_SCHEMA: JsonSchema = {
 
 export interface Verification {
   holds: boolean;
+  /** The page shows that it is still working on what the claim is about: an assert with a timeout goes on waiting for it. */
+  pending: boolean;
   evidence: string;
   reasoning: string;
 }
@@ -76,10 +78,11 @@ export const VERIFICATION_SCHEMA: JsonSchema = {
   type: "object",
   properties: {
     holds: { type: "boolean" },
+    pending: { type: "boolean", description: "True while the page shows that it is still working on what the claim is about; false when the page is at rest" },
     evidence: { type: "string", description: "An exact quote of visible page text that proves the claim; empty when it does not hold" },
     reasoning: { type: "string" },
   },
-  required: ["holds", "evidence", "reasoning"],
+  required: ["holds", "pending", "evidence", "reasoning"],
   additionalProperties: false,
 };
 
@@ -233,8 +236,8 @@ export interface AgentOptions {
 export interface AssertOptions {
   /**
    * How long the claim may take to come true, in ms: a result the product is still making (a generated image, an export). The
-   * page is looked at again until the claim holds or the time is up, and a replay waits that long for its recorded evidence.
-   * Without it the page is looked at once.
+   * page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and a replay waits
+   * that long for its recorded evidence. Without it the page is looked at once.
    */
   timeout?: number;
 }
@@ -269,7 +272,8 @@ An element the re-plan acted on is the recorded one only where the evidence show
 Be conservative: a step that no longer completes, or completes something different, is not test rot. Answer as JSON with the verdict and a two-sentence reasoning.`;
 
 export const VERIFIER_SYSTEM = `You verify a claim about the current web page for an end-to-end test. You see a screenshot of the page as it is on screen, the page's url and title, its interactive elements and its visible text; the url and title count as visible evidence, so a claim about the page's address or about which page is shown is proven by them. The element table counts as visible evidence too: a textbox's value, a checkbox's state, a link's target and an element's label are what the page shows, not hidden metadata. The screenshot decides for quotes of the page's text: one whose words the screenshot does not show (behind a dialog, covered, cut off) does not prove a claim, while the url, the title and the table's own attributes (a field's value, a checkbox's state, a link's target, a label) still count.
-Answer as JSON: holds (true only when the page proves the claim), evidence (an exact quote of the visible text, a table row, the url or the title that proves it; empty when it does not hold) and reasoning.
+Answer as JSON: holds (true only when the page proves the claim), pending, evidence (an exact quote of the visible text, a table row, the url or the title that proves it; empty when it does not hold) and reasoning.
+pending is true while the page shows that it is still working on what the claim is about: a loader, a spinner, typing dots, a progress bar, a text that says so ("generating", "uploading", "a minute left"), a control disabled while it works. It is false when the page is at rest: go by what the page shows, never by what the claim expects to come.
 A claim about something being absent cannot be proven from text alone: answer holds=false unless the page explicitly confirms it.`;
 
 export const ASK_SYSTEM = `You answer a question about a product for a QA engineer, from the knowledge hits provided (repository maps, crawled page inventories, memories of earlier test runs) and the product description.
@@ -962,21 +966,35 @@ export function createAgent(o: AgentOptions): Agent {
       // A claim with a timeout is looked at again until it holds or its time is up: about ten looks whatever the time, close
       // together at first (a result that is nearly there) and a sixth of the time apart at most. A model call each: a replay,
       // which waited for the recorded evidence above, pays none of them.
+      // The wait ends before its time once nothing is being made: a claim worded for something the page would never show took all
+      // of it, five minutes on a page at rest. A product may need a moment before it shows that it has started, so one such look
+      // is not enough: it takes looks in a row, the last of them the miss timeout after the first or later.
+      // ponytail: a product that makes its result without a sign of it on the page is at rest to the verifier, and its assert ends
+      // early; an option that waits the whole time whatever the page shows if one needs it.
       let v: Verification;
+      let restSince: number | undefined;
+      let early = "";
       for (let gap = wait / 90; ; gap = Math.min(gap * 2, wait / 6)) {
         // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
         const shot = await screenshot();
         if (shot.moved) snapshot = await engine.snapshot();
+        const seen = Date.now();
         v = await models.complete<Verification>("executor", { system: withProduct(`${VERIFIER_SYSTEM}${platformLine}`), prompt: verifierPrompt(claim, snapshot), schema: VERIFICATION_SCHEMA, images: [shot.png] });
         const left = until - Date.now();
         if (v.holds || left <= 0) break;
+        if (v.pending) restSince = undefined;
+        else if (restSince === undefined) restSince = seen;
+        else if (seen - restSince >= missTimeout) {
+          early = `nothing on the page was still being made, so the wait ended after ${Math.floor((wait - left) / 1000)} s of its ${wait / 1000} s: `;
+          break;
+        }
         await new Promise((resolve) => setTimeout(resolve, Math.min(gap, left)));
         snapshot = await engine.snapshot();
       }
       // A recorded claim whose evidence is gone and that no longer holds is the assert's "behavior changed": the changelog sync hands it to the fixer.
       // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
-      if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} is gone and the claim no longer holds: ${v.reasoning}`));
-      if (!v.holds) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${v.reasoning}`));
+      if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} is gone and the claim no longer holds: ${early}${v.reasoning}`));
+      if (!v.holds) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}`));
       // ponytail: evidence the model misquoted is stored as is; the next run re-verifies instead of replaying. Validate against snapshot.text if that costs too much.
       const evidence = redact(v.evidence);
       if (!shown) await store.set(title, key, { claim, evidence });

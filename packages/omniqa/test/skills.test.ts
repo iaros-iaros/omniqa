@@ -77,6 +77,12 @@ test("the test reviewer takes a value the facts show the product fixes as stable
   assert.match(await loadSkill("review-tests"), /^# Review tests\n\n[^\n]*the facts you are given: [^\n]*the knowledge sections the case cites \(clipped\)/);
 });
 
+test("the writer and the reviewer know that an assert with a timeout stops waiting once nothing is being made, which the writer answers with another claim or another step, not with more time (seven asserts of one run waited five minutes each for something the page would never show)", async () => {
+  const waits = /\n- A result the product is still making [^\n]*/.exec(await loadSkill("write-tests"))?.[0] ?? "";
+  assert.match(waits, /It passes as soon as the result is there, and fails before its time once nothing on the page is still being made \(the error says so\)\. More time would not have helped then: read `snapshot`, and change the claim[^\n]*or the step before it/);
+  assert.match(await loadSkill("review-tests"), /`assert` \(a claim about visible text; with `\{ timeout: … \}` [^\n]*it passes as soon as the claim holds and fails once nothing on the page is still being made\)/);
+});
+
 test("a login step is asked only for an account product.yaml has; a sign-in the case states for any other actor is typed, and a step is phrased so the next run can repeat it (a product signing in by phone and one-time code lost five passing tests to the reviewer, a sixth to a booked time slot)", async () => {
   const preconditions = /\n- Preconditions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
   assert.match(preconditions, /an account of product\.yaml \(the facts list them\) is honoured by a `login` step/);

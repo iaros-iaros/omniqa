@@ -47,7 +47,7 @@ export const models = {
       const want = words(lines[0].slice("Claim: ".length)).filter((w) => w.length > 2);
       const scored = lines.slice(lines.indexOf("Visible text:") + 1).map((l) => ({ l, score: words(l).filter((w) => want.includes(w)).length }));
       const evidence = scored.filter((x) => x.score > 0).sort((a, b) => b.score - a.score)[0]?.l ?? "";
-      return { holds: evidence !== "", evidence, reasoning: evidence ? "quoted" : "nothing on the page mentions it" };
+      return { holds: evidence !== "", pending: p.includes("Working on it"), evidence, reasoning: evidence ? "quoted" : "nothing on the page mentions it" };
     }
     const [, verb, label, value] = /^Step: (\\w+) "([^"]+)"(?: with "([^"]*)")?/.exec(p) ?? [];
     const want = words(label ?? "");

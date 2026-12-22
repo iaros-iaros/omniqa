@@ -1724,7 +1724,21 @@ await agent.assert("the generated image is displayed", { timeout: 180_000 });
 `timeout` is in milliseconds. Through the models the verifier looks at the page again until the claim holds or the time is
 up, about ten times at most whatever the time (first after a ninetieth of it, then twice as long each time, a sixth of it at
 most apart: every 30 seconds at the end of three minutes), so a result that is there passes at once and one that never
-comes fails with the verifier's last reason. A replay (`replay: true`) waits that long for its recorded evidence instead, with no model call:
+comes fails with the verifier's last reason.
+
+The wait ends before its time once nothing is being made. At each look the verifier also says whether the page shows that it
+is still working on the result: a loader, a progress bar, a text such as "generating" or "uploading", a control disabled
+while it works. Where looks in a row find the claim unproven on a page at rest, the last of them five seconds or more after
+the first (a product may need a moment before it shows that it has started), the assert fails and says why:
+
+```
+assertion failed at step 3 ("the generated image is displayed"): nothing on the page was still being made, so the wait ended after 6 s of its 180 s: the gallery is empty
+```
+
+The claim is then worded for something this page does not show, or the step before it started nothing. A product that makes
+its result without a sign of it on the page is at rest to the verifier too, and an assert on that result ends early.
+
+A replay (`replay: true`) waits for its recorded evidence instead, as long as the `timeout` says, with no model call:
 the words the verifier quoted when the step was recorded. Where the result is worded anew on every run (a generated text, a
 time, a number), those words never come back, so the replay waits the whole time before the verifier looks again: claim what
 the page says the same way each time (`the page says the image is ready`), not what the result holds.
@@ -2191,7 +2205,7 @@ of the same name run from the project directory (`omniqa.config.ts`, `.omniqa/pr
 | `omniqa_test` | `omniqa test` with the JSON reporter: passed / failed / skipped, each failure's first error line, the heal lines (`project`, `env`, `files`, `heal`, `allowExplore`; `files` takes test files and directories under the test directory, never a flag) |
 | `omniqa_generate` | `omniqa generate` from the crawl, a markdown spec file or a scenario (`fromCrawl`, `ticket`, `scenario`, `project`, `env`, `maxTests`, `force`, `allowExplore`): the written files and the dropped titles |
 | `omniqa_crawl` | `omniqa crawl` (`env`, `maxPages`): page counts and the changed-pages summary |
-| `omniqa_open`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence (`assert` with a `timeout` in milliseconds waits that long for a result the product is still making, and the spec's line keeps it), `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
+| `omniqa_open`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence (`assert` with a `timeout` in milliseconds waits that long at most, while the page shows that the result is still being made, and the spec's line keeps it), `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
 
 The browser tools honour the environment's `explore` flag, `deny` list and `mutations` switch exactly as tests do: on an explore-off
 environment a step without a recording is refused, not planned; on a read-only one a mutating step is refused before it is performed.

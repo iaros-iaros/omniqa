@@ -166,10 +166,11 @@ function decide(role: string, prompt: string, answers: { writerAnswer: unknown; 
  * An executor decision as a model that reads the screenshot answers it, when the request's schema asks for a point: x and y it already
  * has stay; an element's are the centre of its marker in the screenshot (see MARKERS); without an element or a marker, -1.
  */
-/** A strict-mode model fills every field of a verdict: a scripted one that leaves needsHuman out means false. */
-function withNeedsHuman(answer: unknown, schema: { properties?: Record<string, unknown> } | undefined): unknown {
-  if (!("needsHuman" in (schema?.properties ?? {})) || typeof answer !== "object" || answer === null || "needsHuman" in answer) return answer;
-  return { ...answer, needsHuman: false };
+/** A strict-mode model fills every field of its answer: a verdict that leaves needsHuman out, or a verification that leaves pending out, means false. */
+function withFlags(answer: unknown, schema: { properties?: Record<string, unknown> } | undefined): unknown {
+  if (typeof answer !== "object" || answer === null) return answer;
+  const leftOut = ["needsHuman", "pending"].filter((flag) => flag in (schema?.properties ?? {}) && !(flag in answer));
+  return leftOut.length === 0 ? answer : { ...answer, ...Object.fromEntries(leftOut.map((flag) => [flag, false])) };
 }
 
 function withPoint(decision: unknown, schema: { properties?: Record<string, unknown> } | undefined, image: Buffer | undefined): unknown {
@@ -220,7 +221,7 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
         res.end(JSON.stringify({ error: { message: state.failStatus === 402 ? "insufficient credits" : "failed on purpose", code: state.failStatus } }));
         return;
       }
-      const answer = withNeedsHuman(decide(role, prompt, state), response_format?.json_schema?.schema);
+      const answer = withFlags(decide(role, prompt, state), response_format?.json_schema?.schema);
       res.end(JSON.stringify({ model: asked, choices: [{ message: { content: JSON.stringify(role === "executor" ? withPoint(answer, response_format?.json_schema?.schema, images[0]) : answer) } }], usage: FAKE_USAGE }));
     });
   });
