@@ -45,9 +45,9 @@ Every command, file and switch in detail. Start with the [README](../README.md) 
 omniqa init                                       # the interview, the plan, the knowledge base, the review page, the suites
 omniqa plan review                                # uncheck what should not be covered, then Apply
 omniqa write --priority P0 --tier dev             # the P0 cases that run on the dev tier, budget 480 model calls a case (three rounds of 160)
-omniqa test                                       # the dev tests (tests/dev) on the first dev environment, agentic: about 2 to 4 model calls per e2e test
-omniqa test dev --env staging --replay            # the same tests on staging, replayed from their recordings, keyless
-omniqa test prod                                  # the prod tests (tests/prod) on the first production environment, agentic there too (explore: false replays only)
+omniqa test                                       # the dev tests (tests/dev) on the first dev environment, replayed from their recordings: no model call and no key, unless a step misses
+omniqa test dev --env staging --no-replay         # the same tests on staging, agentic: about 2 to 4 model calls per e2e test
+omniqa test prod                                  # the prod tests (tests/prod) on the first production environment, replayed there too (with explore: false a miss fails and nothing heals)
 omniqa test prod api @auth                        # of those, the API tests tagged @auth
 omniqa test --env production                      # the prod tests: an environment's tier is the folder a run takes
 omniqa test tests/prod/e2e/landing.e2e.ts         # one file, on the environment of its folder's tier
@@ -570,7 +570,7 @@ model calls, time; every draft's first run is counted per case, so `omniqa statu
 and verifier, the first runs and the reviewer: `--budget N`, by default the worst case: 480 calls for every selected case (three rounds, each at its cap), so a run is not
 stopped by its budget unless you pass a lower one (a written
 case costs about 35 calls, a round that writes nothing up to 60, a round of a ten-step flow whose first run plans every step
-again about 130); the `write:` line prints it before the first call. In one round of a case the writer and its session may
+again, as an agentic one does, about 130); the `write:` line prints it before the first call. In one round of a case the writer and its session may
 spend 160 calls at most, and the next round counts from none again. The first runs and the reviewer's call come after them and
 are counted in the run's budget and not in this cap: a draft whose first run passed is always judged. A round that reaches the
 cap ends the case, `needs-human` with the last draft the reviewer judged, or, before any review, with none
@@ -899,7 +899,7 @@ environments:
     url: https://staging.example.com
     tier: dev             # first runs, heals and generated tests land here
     explore: true         # true: the model plans a step without a recording and heals a stale one; false: replay only
-    replay: { desktop: false, mobile: false }   # each device's own (a project of omniqa.config.ts by its name): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models
+    replay: { desktop: true, mobile: true }     # each device's own (a project of omniqa.config.ts by its name): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models
     deny: [/billing]      # url and text patterns the agent must never act on
     cookies: [{ name: cookiesAccepted, value: "1" }]     # seeded on every browser context before its first page
     localStorage: [{ key: hideNewsModal, value: "1" }]  # likewise; values may be $VAR references
@@ -907,7 +907,7 @@ environments:
     url: https://example.com
     tier: prod            # same powers as dev behind its deny list; persistence through pull requests only
     explore: true         # the default on both tiers; false makes it replay-only (--allow-explore production overrides that for one run, logged)
-    replay: { desktop: false, mobile: true }    # agentic runs on the desktop here too; the phone replays
+    replay: { desktop: false, mobile: true }    # agentic runs on the desktop here; the phone replays
     mutations: false      # true: the agent may also fill, select, press and click; false: read-only
     deny: [/checkout, "Delete account"]
 ```
@@ -921,7 +921,7 @@ earlier value cannot mislead them.
 | `url` | required | where the product runs. It may hold `{branch}` (`https://{branch}.preview.example.com`), filled from `OMNIQA_BRANCH` for the run: a preview deployment per branch. A url with a placeholder and no value for it stops the command (`environment url needs a value for {branch}`) |
 | `tier` | `dev` | `prod` (`production`, as it was written before, is read as `prod`): heals and generated tests reach git as pull requests, never as commits on the branch; otherwise the same powers as `dev`, under the same switches. The tier is also the folder of an environment's tests: `omniqa test prod` runs `tests/prod` (and the files outside both tier folders) on the first production-tier environment, `omniqa test dev` runs `tests/dev` on the dev tier. The writer walks and first-runs a prod case on a production-tier environment whose `explore` is on, a dev case on the dev tier; the plan's groundwork crawls every one, and the knowledge build one when it is named or there is no dev tier; the sync runs the impacted prod cases there |
 | `explore` | `true` | may a model act there: first runs and heals allowed, on both tiers; `false` makes the environment replay-only (a recorded step replays, a step without a recording fails, and no test is written or fixed there). It has no say in a crawl, which is code that follows links: a replay-only environment is crawled like any other. `omniqa init` does not ask for it and writes the line only where it is `false`. A run that names no environment takes the first exploring dev-tier one, so production is reached when it is named |
-| `replay` | `false` where `explore` is on, else `true` | a device's name with `true` or `false` each, a device being a project of `omniqa.config.ts` by its name (`{ desktop: false, mobile: true }`); `false` for a device the line does not name, and one `true` or `false` in place of the mapping is every device's. `false`: agentic runs, every step planned and every assert verified through the models on every run, the recordings kept as the reference (below); `true`: cached runs, recorded steps replay with zero model calls and the model is asked only for a step without a recording or one that misses. `omniqa init` writes the line with the devices of the e2e tests and each native app's project, `false` each. An environment with `explore: false` replays on every device, and a `false` there is a config error: nothing could run. `omniqa test --replay` / `--no-replay` switches one run, on every device it takes |
+| `replay` | `true` | a device's name with `true` or `false` each, a device being a project of `omniqa.config.ts` by its name (`{ desktop: false, mobile: true }`); `true` for a device the line does not name, and one `true` or `false` in place of the mapping is every device's. `true`: cached runs, recorded steps replay with zero model calls and the model is asked only for a step without a recording or one that misses; `false`: agentic runs, every step planned and every assert verified through the models on every run, the recordings kept as the reference (below). `omniqa init` writes the line with the devices of the e2e tests and each native app's project, `true` each. An environment with `explore: false` replays on every device, and a `false` there is a config error: nothing could run. `omniqa test --replay` / `--no-replay` switches one run, on every device it takes |
 | `deny` | `[]` | substrings of urls, element names and recorded action texts the executor refuses, before any model call; a text is matched as written and as a server reads it (`/%61dmin` and `/admin;x=1` are `/admin`), a `navigate` as the browser opens it, and a press of Enter in a form's field by the words of the form's button and the form's address, as a click on that button would be |
 | `mutations` | `true` | `false` makes the environment read-only: the agent may `navigate`, `scroll`, `wait`, `search` and click links; `fill`, `select`, `check`, `press`, `upload` and clicks on anything but a link are refused before they are performed, recorded or not, and the executor prompt says so. The `api` fixture sends there what reads (`GET`, `HEAD`, `OPTIONS`) and the sign-in of the project's own `tests/<tier>/api/_auth.ts`, and refuses any other request before it leaves |
 | `httpAuth` | none | `{ username, password }`: the environment sits behind HTTP authentication (the sign-in prompt of a staging server). The password is a `$VAR` reference, never the value: `product.yaml` is tracked and the models read it. Every browser context opened for the environment (the tests, the authoring session, the crawl, a sync) answers the site's challenge with it, on the environment's own origin alone: another host's challenge is cancelled, and a password the site does not take leaves the 401 itself. The `api` fixture's own client sends it with every request to that origin that names no `Authorization` of its own. Without the setting no challenge is answered: Chrome fails the page's navigation (`net::ERR_INVALID_AUTH_CREDENTIALS`) and Firefox shows the 401. On Chrome a context that answers pauses every request and lets it go, one round trip a request, so only such an environment pays for it |
@@ -1045,8 +1045,9 @@ run by `--project mobile`. Like its tags, a test's marks are its file's once it 
 the plan's page changes the row and the file together.
 
 `omniqa write` walks a case in its session on the first of its devices, in the config's order, and first-runs the test
-there and then on each other web device of its row: a test is kept once it passed on all of them, so a case of both
-devices costs about twice the first run's model calls. A run that fails on another device goes back to the writer as its
+there and then on each other web device of its row: a test is kept once it passed on all of them. Each run replays what the
+session recorded, so the other device of a case costs model calls only for the steps that miss there (on agentic runs, as
+many again as the first run). A run that fails on another device goes back to the writer as its
 feedback (`first run failed on mobile`), whose session stays on the first device: it words the steps so they hold on
 both, and where the flow differs on that device the case ends as one that needs a human, to be given a case of its own
 there. `omniqa write --project mobile` writes a case on that device alone, which its row must name. The project of a
@@ -1427,8 +1428,14 @@ counts as the product. The file is committed with the project, and a sync's comm
 
 ### Agentic runs and cached runs
 
-The shipped default is agentic runs: with a device's `replay` at `false` (what `omniqa init` writes for each device wherever
-`explore` is on, on both tiers, and the default of a device the line does not name) every `agent.do` plans through the executor and every `agent.assert`
+The shipped default is cached runs, on both tiers: the recordings replay, and a model is asked only for a step without a
+recording or one that misses, where `explore` is on. The executor plans a missed `agent.do` again and the reviewer judges
+what it did (a heal); the verifier reads the page again for an `agent.assert` whose evidence is gone. `omniqa init` writes a
+`true` for each device of the e2e tests, and a device the line does not name replays. An earlier OmniQA wrote a `false` for
+each: a project it set up keeps its agentic runs until that line is changed.
+
+With a device's `replay` at `false` (`replay: { desktop: false }`; `replay: false` for every device, or
+`omniqa test --no-replay` for one run) its runs are agentic: every `agent.do` plans through the executor and every `agent.assert`
 is checked by the verifier on every run: one executor call for each action of an `agent.do` step that repeats its recording
 (two or more for a step that has none yet or departs from it: its actions, then done) and one verifier call per
 `agent.assert`, about 2 to 4 model calls per e2e test (roughly 1 to 2 cents each at OpenRouter's prices for Sonnet 5.5)
@@ -2147,7 +2154,7 @@ unset variable is one line on stderr where a test failed or cases were proposed 
 sent`); a channel that is down is one line on stdout (`notify: not sent: …`) and never fails the sync.
 
 Every model call goes through a budget (`--budget N`, default 150): the sync stops cleanly with the finished passes kept and says so.
-The test runs are outside the budget: the deploy job's suite costs two to four model calls per agentic e2e test, zero on replay;
+The test runs are outside the budget: the deploy job's suite costs no model call while its recordings hold, two to four per e2e test on agentic runs;
 `omniqa serve` jobs run their impacted cases before the knowledge update too.
 
 The listener runs in Docker too: `.omniqa/serve/compose.yaml`, which `omniqa init` writes, runs `omniqa serve` on the image

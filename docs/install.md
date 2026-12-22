@@ -208,8 +208,8 @@ answers above do. A model that reads no images fails the first step, naming the 
 `Devices of the e2e tests` asks where the e2e tests run: `1` a desktop browser window, `2` a phone (the iPhone 17, emulated on
 the pinned Chrome), `3` both. Each device is a project of `omniqa.config.ts`, every planned case runs on the devices
 answered, and with both the plan's page takes a device off a case (each device's name is a toggle under the case), a
-new test is run on each device before it is kept (about twice the first run's model calls) and the API tests still run
-once. With visual tests, the devices their pages are
+new test is run on each device before it is kept (the second replays the first one's recording, and a model is asked only
+where a step misses there) and the API tests still run once. With visual tests, the devices their pages are
 captured on are asked apart, after the pages.
 
 The documentation answer is the shop's README, relative to `~/shop-qa`; the planner reads it with the pages it crawls.
@@ -403,7 +403,8 @@ written 9, needs a human 0, failed 0; 102 model calls (writer 80, sessions 11, f
 coverage: wrote tests/coverage.md (21 plan cases, 9 tests on disk) and README.md
 ```
 
-(This run replayed, `replay: true`. With the agentic default a first run plans its steps again, a few model calls per step.)
+(A first run replays what the session recorded, so it cost nothing here. With `replay: false` it plans the steps again, a
+few model calls per step.)
 
 A case ends one of three ways. `written`: the reviewer approved the test and the plan row names its file. `needs a human`:
 three rounds went by without the reviewer's approval, so the test is a `test.fixme` with the reviewer's last feedback in a
@@ -419,12 +420,13 @@ endpoint with the session) makes the earlier ones as `before` steps of the same 
 omniqa test
 ```
 
-By default (`replay: false`, agentic runs) every run plans each step through the executor and checks each assert with the
+A run replays the recordings: no model call unless the page changed; on the last run `9 passed` in 2.7 s, zero model calls.
+A step that no longer fits the page is planned again by the model and judged by the reviewer (a heal). `omniqa test` prints
+each test's model calls on its line and the run's in the summary it ends with. `omniqa test --no-replay` makes the run
+agentic instead: it plans each step through the executor and checks each assert with the
 verifier, a model call per action of an `agent.do` step and one per `agent.assert` (about 2 to 4 per e2e test), none for an
 API test; a step that does not repeat its recording goes to the
-reviewer, as a heal would. `omniqa test` prints each test's model calls on its line and the run's in the summary it ends
-with. `omniqa test --replay` replays the recordings instead: no model call unless the page changed; on the last run
-`9 passed` in 2.7 s, zero model calls.
+reviewer, as a heal would.
 
 When a test fails, the summary's last row names a report: `report/index.html`. Open it in a browser. It
 has a page per kind of test, and for a failed e2e test the steps in the test's own words, a picture of the page before
@@ -509,9 +511,9 @@ git repository), then the interview (section 4.2) and `cd` into the folder.
   refuses to type, select or press a button, before any model is asked. Every environment is crawled, whatever these
   say: a crawl follows links and signs in, and sends no other form. A model may act on both tiers,
   since some flows reproduce only on production; `explore: false`, a line you add to an environment in
-  `.omniqa/product.yaml`, makes it replay-only (init does not ask for it). `replay`, which init writes with a `false` for
-  each device of the e2e tests (`replay: { desktop: false }`), says whether that device's runs replay there: `false` makes
-  every run agentic (section 6), `true` replays the recordings. The writer walks and first-runs a prod case (`omniqa plan add "<suite>:
+  `.omniqa/product.yaml`, makes it replay-only (init does not ask for it). `replay`, which init writes with a `true` for
+  each device of the e2e tests (`replay: { desktop: true }`), says whether that device's runs replay there: `true` replays
+  the recordings, `false` makes every run agentic (section 6). The writer walks and first-runs a prod case (`omniqa plan add "<suite>:
   <title>" --tier prod`) on production, every other case on the dev tier; `omniqa test prod` (or `--env
   production`) runs the prod tests there, healing a miss; every step the model explores or heals on production
   is counted in the run's summary and kept as an `omniqa: explored on production` line by `omniqa status` and the pull request.
@@ -643,7 +645,7 @@ error annotation per failure, visible on the Checks tab and the pull request, an
 artifact of a failed run (`omniqa-dev-e2e-auth-results`: the tier, the type and the group; `omniqa-dev-api-results`), and a GitLab job keeps them as its artifacts: download them and open `report/index.html`
 (a GitLab whose Pages serve job artifacts opens that page from the job's artifacts in the browser). The report's page of each kind is also kept as one file that carries its pictures (`omniqa-dev-e2e-auth-report.html`, a group's; `omniqa-dev-api-report.html`): on GitHub
 an artifact of its own on the run's page, which opens in the browser and which the job summary names; on GitLab a file among the job's artifacts, whose address is the last line the failed run prints in the job's log: GitLab shows it in the browser where its Pages serve job artifacts, and offers it as a download elsewhere. A public repository's run writes no report pages, since anyone can download its artifacts. The commit or pull request a run persists leads with
-the counts and the failures. With replay off, CI retries a failed test once (`omniqa test --retries 2` in the job for more).
+the counts and the failures. CI retries a failed test once with replay off and not at all on a replay (`omniqa test --retries 2` in the job for more).
 
 A project set up before the tiers had files of their own (one job for every type), or before the e2e tests had a job per
 group (one `e2e` job a tier), keeps working as it is. `omniqa init --force` writes the files above, and so does
@@ -792,11 +794,12 @@ coverage, write, test, ask, and a browser session that authors a test through Om
 `omniqa init` (Enter at every model question) and `omniqa init --yes` write the provider's suggestion. On Anthropic's API: Sonnet
 5.5 at effort `high` for `default`, the same model at `medium` for the executor (one action or one verdict a call) and Opus 5.5 at
 effort `high` for the reviewer. Through OpenRouter: Kimi K3.1 Pro at effort `high` for `default`, which every role but two
-runs on, DeepSeek's latest Flash at `high` for the executor and Opus 5.5 at `high` for the reviewer. The interview writes the roles you answer. An agentic run (`replay: false`, the default) plans every step and checks
+runs on, DeepSeek's latest Flash at `high` for the executor and Opus 5.5 at `high` for the reviewer. The interview writes the roles you answer. A replay (`replay: true`, the default)
+costs nothing: recorded steps run with zero model calls, and the model is asked only when a page changed (a heal behind the
+reviewer). An agentic run (`replay: false`, or `omniqa test --no-replay`) plans every step and checks
 every assert through the models: a model call per action of an `agent.do` step and one per `agent.assert`, about 2 to 4 per
 e2e test (31 calls for the 11 e2e tests of one real product's staging suite, while a step still cost one call more), roughly 1 to 2 cents each, a step that does not repeat
-its recording reviewed like a heal. A replay (`replay: true`, or `omniqa test --replay`) costs nothing: recorded steps run
-with zero model calls, and the model is asked only when a page changed (a heal behind the reviewer).
+its recording reviewed like a heal.
 
 Model calls per command, as measured:
 
@@ -808,17 +811,18 @@ Model calls per command, as measured:
 | `omniqa write`, an API case | 5 to 10 | |
 | `omniqa sync` | 20 to 30 per change (default budget 150) | 0 when nothing the change touches is known |
 | `omniqa ask`, a `chat` question | 2 to 5 | |
-| `omniqa test`, agentic (`replay: false`, the default) | about 2 to 4 per e2e test (1 per action of a do step, 1 per assert), 0 per API test | about 1 to 2 cents a call; a step that does not repeat its recording adds a reviewer call; CI retries a failure once |
-| `omniqa test` on replay (`replay: true`, `--replay`) | 0 | a heal: about 3 to 5 |
+| `omniqa test` on replay (`replay: true`, the default) | 0 | a heal: about 3 to 5 |
+| `omniqa test`, agentic (`replay: false`, `--no-replay`) | about 2 to 4 per e2e test (1 per action of a do step, 1 per assert), 0 per API test | about 1 to 2 cents a call; a step that does not repeat its recording adds a reviewer call; CI retries a failure once |
 
 At OpenRouter's prices for Sonnet 5.5 with the Opus 5.5 reviewer a call cost about two cents (1 570 calls,
 $29.87). The figures of this section were measured on that setup; the OpenRouter suggestion has since become Kimi K3.1 Pro for
 every role but the executor (DeepSeek's latest Flash) and the reviewer, and no run has measured its cost yet. Its executor was tried, as the
 snapshot `deepseek/deepseek-v4.1-flash-1017`, on a real product's eight production tests, three runs beside two on Kimi K3.1 Pro: the same tests passed, in about two thirds of the time, with
 two or three more calls a run, and one call in sixty came back empty. Budgets stop a command cleanly before it exceeds them: `omniqa knowledge build --budget N`, `omniqa write --budget N`,
-`omniqa sync --budget N`, `omniqa test --max-calls N` (the tests it did not run to the end are listed, exit 1). To go back
-to cached runs, set a device's `replay` to `true` on the environment in `.omniqa/product.yaml` (`replay: { desktop: true }`,
-or `replay: true` for every device); the recordings are current, so the next run replays with zero model calls.
+`omniqa sync --budget N`, `omniqa test --max-calls N` (the tests it did not run to the end are listed, exit 1). To have
+the models decide every step on every run (agentic runs), set a device's `replay` to `false` on the environment in
+`.omniqa/product.yaml` (`replay: { desktop: false }`, or `replay: false` for every device): each run then costs about 2 to 4
+model calls per e2e test. `true` takes it back at once: agentic runs keep the recordings current, so the next run replays.
 
 To change a role's model, edit `models` in `omniqa.config.ts`:
 
