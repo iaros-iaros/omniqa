@@ -1,6 +1,6 @@
 {
   "name": "@omniqa/device",
-  "version": "0.38.0",
+  "version": "0.39.0",
   "private": true,
   "description": "OmniQA device engine on agent-device: native iOS, Android, macOS and Linux apps",
   "license": "Apache-2.0",
