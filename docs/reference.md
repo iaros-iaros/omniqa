@@ -1842,6 +1842,8 @@ looks once more, and a result that came as another block is recorded anew.
 
 - The count starts at the last step that did something on the page, so the assert goes right after the step that starts the
   result. On a replay that step begins once the page stands still, for what the page still loads would count as a result.
+  Where a fixture does something to the product in between (`admin`, a mail step, `logIn`, `signUp`), there is nothing to
+  count from: what came is no longer that step's doing alone, and the evidence is a quote.
 - It says that a result came and is finished, not that it is the right one: an error that a chat shows as a reply passes for
   a reply. What holds on every run (the reply's Copy button) is another assert after it, without a `timeout`.
 - Where nothing can be counted, the evidence is the verifier's quote, as in any other assert: a picture drawn again in the

@@ -716,8 +716,8 @@ function failed(outcome: Outcome, at: string, redact: (text: string) => string, 
 /** A recorded action that no longer gets its reaction: thrown inside a step, and `do` makes it the step's failure. */
 class NoReaction extends Error {}
 
-/** `running()` is what a test whose time is up says of the step it was in: which, on which device, its model calls so far, and what its own failure would name as the cause. Undefined between steps. */
-export function createAgent(o: AgentOptions): Agent & { running(): string | undefined } {
+/** `running()` is what a test whose time is up says of the step it was in: which, on which device, its model calls so far, and what its own failure would name as the cause. Undefined between steps. `elsewhere()` is how a fixture that acts on the product says so. */
+export function createAgent(o: AgentOptions): Agent & { running(): string | undefined; elsewhere(): void } {
   const { engine, store, title } = o;
   const where = (n: number, english: string) => `step ${n} (${JSON.stringify(english)})${o.project === undefined ? "" : ` on ${o.project}`}`;
   // Model calls are counted per step for the report lines, so a run log shows what each step cost and on which project.
@@ -1400,5 +1400,16 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       }
     },
     running: () => (running === undefined ? undefined : redact(`${running.at}, ${cost()} into it${causes(running.lastError?.(), running.misfit)}`)),
+    /**
+     * Something beside the agent acted on the product or its page (an admin's action, a letter's link, a sign-in). What has come since the
+     * last step is then not that step's doing alone, so the next assert with a timeout has nothing to count from and quotes the page:
+     * the block a plan is shown in came with the step that opened the profile, and counted, it proved a plan that nobody had given.
+     * ponytail: such an assert has words for its proof also where the result is generated, and those are others on every run; a
+     * count taken before the fixture acts is the upgrade. What a test does itself between a step and such an assert, through its
+     * `page` or its `api`, is not seen here at all.
+     */
+    elsewhere: () => {
+      tally = undefined;
+    },
   };
 }

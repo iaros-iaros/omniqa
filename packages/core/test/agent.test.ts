@@ -665,7 +665,7 @@ const TALK = moments([-1, "Hello", "main.chat div.left p"], [0, "Hello\nDo you s
  * is shown, a reply being there once they say `Reply`, and points at an element that is of the kinds `around` it, innermost first;
  * its first `blind` looks do not see one.
  */
-function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; pending?: () => boolean; timeout?: number; counts?: boolean; steps?: (agent: Agent) => Promise<void> } = {}) {
+function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; pending?: () => boolean; timeout?: number; counts?: boolean; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
   return onClock(async () => {
     let sent: number | undefined;
     const now = () => shown(sent === undefined ? -1 : Date.now() - sent, Date.now());
@@ -885,6 +885,41 @@ test("a step that only scrolls or finds its goal reached starts nothing: an asse
   delete recording[REPLIED];
   const a = await chat(TALK, { data: { t: recording }, around: "div.left", steps: down });
   assert.deepEqual(a.data.t![key], { claim: REPLY, evidence: "appeared: 1 × div.left; gone: div.typing, i.dot" });
+});
+
+test("what something else does to the product after a step ends what an assert counts from: the block came with the step, so an assert with a timeout is proven by words, and a proof recorded before is none", async () => {
+  // The message opens a ticket, and the shop's admin answers in it: the block the reply stands in was there before the reply.
+  let answered = false;
+  const ticket = (since: number): Shown => (since < 0 ? ["Hello", "main"] : [answered ? "Do you ship?\nReply: on Sundays" : "Do you ship?", "main div.ticket"]);
+  const run = (answers: boolean, data: Record<string, Record<string, Entry>>, explore = true) => {
+    answered = false;
+    return chat(ticket, { data, explore, around: "div.ticket main", steps: async (agent) => {
+      await agent.do(SEND);
+      agent.elsewhere();
+      answered = answers;
+      await agent.assert(REPLY, { timeout: 180_000 });
+    } });
+  };
+  const words = "Do you ship?\nReply: on Sundays";
+  const first = await run(true, {});
+  assert.deepEqual([first.ended, first.evidence, first.looks[0]!.schema, first.points], ["passed", words, VERIFICATION_SCHEMA, []]);
+  const replay = await run(true, first.data, false);
+  assert.deepEqual([replay.ended, replay.looks.length], ["passed", 0]);
+  const step = `step 2 (${JSON.stringify(REPLY)})`;
+  const broken = await run(false, first.data, false);
+  assert.equal(broken.ended, `recording stale at ${step}: evidence ${JSON.stringify(words)} is no longer visible; run with --heal or --allow-explore staging`);
+  const before = talked("appeared: 1 × div.ticket");
+  const asked = await run(true, before);
+  assert.deepEqual([asked.ended, asked.looks.length, asked.evidence], ["passed", 1, words]);
+  const unanswered = await run(false, before);
+  assert.equal(unanswered.ended, `behavior changed at ${step}: evidence "appeared: 1 × div.ticket" is gone and the claim no longer holds: no reply yet`);
+  // The next step is counted from as ever.
+  const next = await chat(TALK, { around: "div.left", steps: async (agent) => {
+    agent.elsewhere();
+    await agent.do(SEND);
+    await agent.assert(REPLY, { timeout: 180_000 });
+  } });
+  assert.equal(next.evidence, "appeared: 1 × div.left; gone: div.typing, i.dot");
 });
 
 test("with replay off the verifier judges every run, and a proof is left as it was recorded", async () => {

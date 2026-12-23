@@ -1,15 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseProduct, type Models, type ModelRequest } from "@omniqa/core";
+import { parseProduct, stepKey, type Models, type ModelRequest } from "@omniqa/core";
 import { adminLine, createAdmin, loadAdmin, type AdminOptions } from "../src/admin.ts";
 import { portAdmin } from "../src/admin-port.ts";
+import { openSession } from "../src/mcp/session.ts";
 import { loadSkill } from "../src/skills.ts";
 import { renderAuth } from "../src/writer.ts";
-import { flat, linkOmniqa, runCli, serve, shopSite } from "./helpers.ts";
+import { flat, linkOmniqa, mailpit, runCli, serve, shopSite } from "./helpers.ts";
 
 /**
  * A stand-in admin API: it signs boss in with a cookie, and with the cookie gives a member a plan or deletes one. What it
@@ -358,6 +359,83 @@ test("admin-1: a plan from the admin", async ({ page, signUp, admin }) => {
   assert.equal(refused.code, 1, refused.stdout + refused.stderr);
   assert.match(flat(refused.stdout), /omniqa: admin: refused on staging: mutations are off \(mutations: false in product\.yaml\)/);
   assert.equal(box.asked.length, asked);
+});
+
+test("what a fixture does to the product between a step and an assert with a timeout ends what the assert counts from, and so does the same step of a session: the block that came with the step proves nothing then, and what the model quotes is recorded", async (t) => {
+  const box = await adminApi(t);
+  const letters = await mailpit(t, () => "http://127.0.0.1:9/confirmed");
+  // Behind the link of each page is one with one plan more; a sign-in leads back to the page the visitor came from.
+  let from = "";
+  const product = await serve(t, (req, res) => {
+    const path = new URL(req.url ?? "/", "http://x").pathname;
+    const html = (body: string): void => void res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Plans</title><style>a, .plan { position: fixed; left: 0; width: 200px; height: 100px } a { top: 0 } .plan { top: 300px }</style>${body}`);
+    if (path === "/api/signup") return void res.writeHead(201, { "content-type": "application/json", "set-cookie": "session=1; Path=/" }).end('{"user":{"id":41,"username":"member41"}}');
+    if (path === "/login") return req.method === "POST" ? void res.writeHead(303, { location: from }).end() : html('<form method="post"><input type="email" name="email"><input type="password" name="password"><button>Sign in</button></form>');
+    const plans = /^\/plans\/(\d)$/.exec(path)?.[1];
+    if (plans === undefined) return void res.writeHead(404).end();
+    from = path;
+    html(`<a href="/plans/${Number(plans) + 1}">More</a><input type="email">${`<div class="plan">Plan: ${box.plans.get("41") ?? "free"}</div>`.repeat(Number(plans))}`);
+  });
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-admin-"));
+  await linkOmniqa(dir);
+  const init = await runCli(["init", "--yes", "--name", "Shop", "--url", product], dir);
+  assert.equal(init.code, 0, init.stderr);
+  await writeFile(join(dir, ".env"), `ADMIN_USER=boss\nADMIN_PASSWORD=adm1n-pass\nMAILPIT_BASE_URL=${letters.url}\nMAILPIT_PASS=m4il-pass\n`);
+  await writeFile(join(dir, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${product}, explore: true, replay: true }\nmailbox: { url: $MAILPIT_BASE_URL, user: reader, password: $MAILPIT_PASS, address: "shop_{random}@mail.test" }\n`);
+  await writeFile(join(dir, ".omniqa", "test-accounts.yaml"), "boss: { login: $ADMIN_USER, password: $ADMIN_PASSWORD }   # role admin\n");
+  await writeFile(join(dir, ".omniqa", "admin.ts"), adminFile(product, box.url));
+  for (const folder of ["dev/api", "dev/e2e", "__recordings__/dev/e2e"]) await mkdir(join(dir, "tests", folder), { recursive: true });
+  await writeFile(join(dir, "tests", "dev", "api", "_auth.ts"), renderAuth(undefined, { method: "POST", path: "/api/signup", body: "json", fields: { email: "email", password: "password" } }));
+  const [OPEN, SHOWN, counted] = ["open the plans", "the plan is shown", "appeared: 1 × div.plan"];
+  const acts = ["none", "signUp", "logIn", "admin", "mail.fill", "mail.expect"];
+  await writeFile(join(dir, "tests", "dev", "e2e", "plans.e2e.ts"), `import { test } from "omniqa/test";
+
+test.use({ models: { complete: async (_role, { prompt }) => ({ holds: true, pending: false, evidence: /Plan: \\w+/.exec(prompt)[0], reasoning: "shown" }) } });
+
+for (const act of ${JSON.stringify(acts)}) {
+  test(act, async ({ page, agent, signUp, logIn, admin, mail }) => {
+    await page.goto("/plans/0");
+    const member = await signUp();
+    await agent.do(${JSON.stringify(OPEN)});
+    if (act === "signUp") await signUp();
+    if (act === "logIn") await logIn(member);
+    if (act === "admin") await admin("add subscription");
+    if (act === "mail.fill") await mail.fill();
+    if (act === "mail.expect") await mail.expect(/confirm your/i);
+    await agent.assert(${JSON.stringify(SHOWN)}, { timeout: 5_000 });
+  });
+}
+`);
+  const recording = join(dir, "tests", "__recordings__", "dev", "e2e", "plans.json");
+  const steps = { [stepKey(0, OPEN)]: { intent: OPEN, actions: [{ verb: "click", targets: [{ kind: "role", role: "link", name: "More" }], fingerprint: { tag: "a", text: "More" }, reaction: "address" }] }, [stepKey(1, SHOWN)]: { claim: SHOWN, evidence: counted } };
+  await writeFile(recording, JSON.stringify(Object.fromEntries(acts.map((act) => [act, steps]))));
+  const r = await runCli(["test", "--reporter=list", "tests/dev/e2e/plans.e2e.ts"], dir);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const kept = JSON.parse(await readFile(recording, "utf8")) as Record<string, Record<string, { evidence?: string }>>;
+  assert.deepEqual(acts.map((act) => [act, kept[act]?.[stepKey(1, SHOWN)]?.evidence]), [["none", counted], ["signUp", "Plan: free"], ["logIn", "Plan: free"], ["admin", "Plan: pro"], ["mail.fill", "Plan: pro"], ["mail.expect", "Plan: pro"]]);
+
+  // The session the writer walks a case in: what it records is what the test's first run looks for.
+  box.plans.clear();
+  const s = await openSession({ cwd: dir, title: "plans", signUp: true, path: "/plans/0", log: () => undefined, models: {
+    async complete<T>(_role: string, { prompt }: ModelRequest) {
+      // Where the link and the plans are on a page 1280 wide, in the pixels of the screenshot.
+      const scale = Number(/^Screenshot: (\d+) ×/m.exec(prompt)?.[1]) / 1280;
+      const at = (top: number) => ({ x: Math.round(100 * scale), y: Math.round((top + 50) * scale) });
+      if (prompt.startsWith("Claim: ")) return { holds: true, pending: false, evidence: /Plan: \w+/.exec(prompt)?.[0], reasoning: "shown", ...at(300) } as T;
+      const done = /^Actions taken so far in this step:\n1\./m.test(prompt);
+      return { verb: done ? "done" : "click", ref: done ? "" : "e1", value: "", reason: "More", ...(done ? { x: -1, y: -1 } : at(0)) } as T;
+    },
+  } });
+  t.after(() => s.close());
+  const holds = async (act: () => Promise<unknown>): Promise<string | undefined> => {
+    await s.do(OPEN);
+    await act();
+    return (await s.assert(SHOWN, 5_000)).split("\n").at(-1);
+  };
+  assert.equal(await holds(async () => undefined), `holds: ${counted}`);
+  assert.equal(await holds(() => s.logInAgain()), 'holds: "Plan: free"');
+  assert.equal(await holds(() => s.admin("add subscription")), 'holds: "Plan: pro"');
+  assert.equal(await holds(() => s.mail({ kind: "mailExpect", subject: "confirm your", value: "" })), 'holds: "Plan: pro"');
 });
 
 test("the logIn fixture signs in the account the test signed up, with what its signUp returned: again after a sign-out, and with a failure expected, whose error it returns", async (t) => {

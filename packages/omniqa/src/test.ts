@@ -175,8 +175,8 @@ const filmedApi = (api: APIRequestContext, film: Filming["film"]): APIRequestCon
 /** The account a test's signUp signed up, by the test's info: what its admin steps act on. */
 const members = new WeakMap<TestInfo, { id?: string; email: string; username: string }>();
 
-/** What says which step of the test's agent runs, by the test's info: a timeout's message goes on with it. */
-const stepping = new WeakMap<TestInfo, () => string | undefined>();
+/** The test's agent, by the test's info: a timeout's message goes on with the step it runs, and a fixture that acts on the product, or waits while the product does, says so to it (`elsewhere`). */
+const agents = new WeakMap<TestInfo, ReturnType<typeof createAgent>>();
 
 /** The throwaway accounts' teardowns in the report: a note each, never a failure. */
 function reportTeardowns(info: TestInfo, done: Teardown[]): void {
@@ -322,7 +322,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     }
     return page;
   },
-  logIn: async (s) => {
+  logIn: async (s, info) => {
     const omniqa = options().omniqa;
     return async (account: string | { email: string; password: string }, o: LoginOptions = {}): Promise<string> => {
       if (omniqa.device !== undefined) throw new Error(`omniqa: logIn is not available on device project ${JSON.stringify(omniqa.device.platform)}: native apps have no login form at crawl.login_path`);
@@ -335,6 +335,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       if (fields === undefined) throw new Error(`omniqa: account ${JSON.stringify(account)} is not in product.yaml`);
       if (!own && !accountOn(product, account, omniqa.environment.name)) throw new Error(`omniqa: account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${omniqa.environment.name}`);
       const page = await s.get<PageLike>("page");
+      agents.get(info)?.elsewhere();
       try {
         return await expectLogin(page, urlFor(omniqa) as string, product.crawl.loginPath, fields, own ? SIGNED_UP : account, { ...o, ...(product.crawl.signedIn === undefined ? {} : { signedIn: product.crawl.signedIn }) });
       } catch (err) {
@@ -370,6 +371,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       }
       // With a mailbox, the account is the test's address: its letters are the test's to read.
       const address = product.mailbox === undefined ? undefined : (await s.get<Mail>("mail")).address();
+      agents.get(info)?.elsewhere();
       const { response, email, password, username, id } = await signUpWith(api, spec, overrides, where, address);
       if (!response.ok()) {
         // The product's answer says why (a missing field, a rate limit, a captcha); the generated credentials never leave the test.
@@ -415,10 +417,11 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
         made = own;
         s.cleanup(() => own.close());
       }
+      agents.get(info)?.elsewhere();
       return made.run(action, args);
     };
   },
-  mail: async (s) => {
+  mail: async (s, info) => {
     const omniqa = options().omniqa;
     // ponytail: web projects only; a device project would need its app to open a letter's link.
     const mailbox = (): Mailbox => {
@@ -429,11 +432,16 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       return box;
     };
     const page = async (): Promise<MailPage> => {
+      agents.get(info)?.elsewhere();
       const p = await s.get<PageLike>("page");
       return { goto: (url) => p.goto(url), url: () => p.url(), fillEmail: (address) => fillWho(p, "email", address), fillCode: (code) => fillCode(p, code) };
     };
+    const waiting = <T>(work: () => Promise<T>): Promise<T> => {
+      agents.get(info)?.elsewhere();
+      return offTheClock(MAIL_WAIT, work);
+    };
     // The project's folder: omniqa test runs its tests there.
-    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, linkedHosts: omniqa.environment?.linkedTests ?? [], page, waiting: (work) => offTheClock(MAIL_WAIT, work) });
+    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, linkedHosts: omniqa.environment?.linkedTests ?? [], page, waiting });
   },
   api: async (s, info) => {
     const omniqa = options().omniqa;
@@ -540,7 +548,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       // The executor model reads the executor's and the verifier's screenshots: its cap sizes them.
       maxImageEdge: modelFor(omniqa.models, "executor").maxImageEdge,
     });
-    stepping.set(info, agent.running);
+    agents.set(info, agent);
     if (device !== undefined) await device.open();
     s.cleanup(async () => {
       if (device !== undefined) {
@@ -713,7 +721,7 @@ async function attempts(id: number, title: string, titlePath: string[], tags: st
     const info = createInfo(o, file, title, titlePath, tags, retry, repeat);
     live.set(info, (message) => tell({ type: "step", name: title, text: message }));
     const { scope, teardown } = createScope(info);
-    const deadline = createDeadline(() => stepping.get(info)?.());
+    const deadline = createDeadline(() => agents.get(info)?.running());
     attempting = deadline;
     const started = Date.now();
     const timeout = uses.timeout ?? o.timeout;
@@ -748,7 +756,7 @@ async function attempts(id: number, title: string, titlePath: string[], tags: st
     // The film of an attempt that failed ends on the page as it was left: taken now, while there is a page.
     if (error !== undefined && info.status !== "skipped" && info.status !== "passed") await filming.get(info)?.film.ended(errorText(error)).catch(() => undefined);
     // The fixtures go while the status is known (a failure keeps its screenshot); closing the context settles a stuck action. A teardown that hangs gets a minute, then is reported, and not as the step a timeout left behind.
-    stepping.delete(info);
+    agents.delete(info);
     deadline.arm(60_000);
     let undone: unknown[];
     try {

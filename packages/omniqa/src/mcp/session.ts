@@ -291,6 +291,8 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       },
       async mail(step) {
         if (mail === undefined) throw new Error(mailbox === undefined ? `no mailbox in ${PRODUCT_FILE}` : `mail is not available on device project ${JSON.stringify(project)}: a letter's link opens in a page`);
+        // As the test's fixtures do, here and in the two steps below: the test's first run looks for what the session recorded.
+        agent.elsewhere();
         const subject = step.subject === undefined || step.subject === "" ? undefined : pattern(step.subject);
         if (step.kind === "mailExpect") {
           if (subject === undefined) throw new Error("mailExpect names its letter by a part of its subject");
@@ -301,11 +303,13 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       },
       async admin(action, args) {
         if (admin === undefined) throw new Error(`admin is not available on device project ${JSON.stringify(project)}: the page is read again after an action`);
+        agent.elsewhere();
         return `${await admin.run(action, args)}\n${await where()}`;
       },
       async logInAgain(refused = false) {
         const member = target.member;
         if (page === undefined || member === undefined) throw new Error("the session signed no account up: open_session with signUp first");
+        agent.elsewhere();
         const error = await page.logIn({ email: member.email, password: member.password }, refused ? { expect: "failure" } : {});
         return `${refused ? `the sign-in was refused as expected: ${error || "no error text found"}` : "signed in again"}\n${await where()}`;
       },
