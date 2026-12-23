@@ -209,6 +209,14 @@ export interface Engine {
    * to `replay`, which says so. An engine without it is not asked, and finds the element in the time it gives any other.
    */
   ready?(action: Action, ms: number): Promise<void>;
+  /**
+   * For each recorded action, in order, the `ref` of the row of `snapshot` its recorded locators find on the page as it is, whatever
+   * that row's words are today: undefined for an action without targets, where no candidate finds one element, and where that element
+   * is no row of this snapshot. Asked before each decision of a step that has a recording: the table has no css path, so an executor
+   * shown one could only guess which row it is. A hint: an engine that cannot say fails no step. One without it (a native app) is
+   * not asked, and the executor is shown the recording alone.
+   */
+  finds?(actions: Action[], snapshot: Snapshot): Promise<(string | undefined)[]>;
   /** Whether a request the page made since the last action has no answer yet: the page is still working on it. An engine without it (a native app's requests are not seen) is not asked. */
   pending?(): Promise<boolean>;
   /**
@@ -551,8 +559,8 @@ function lastAction(previous: Snapshot, now: Snapshot): string {
   return reaction === "screen" ? "Last action: the address stayed and what is on screen changed" : "Last action: nothing on the page changed";
 }
 
-function numbered(actions: Action[], describe: (action: Action) => string = describeAction): string[] {
-  return actions.length === 0 ? ["none"] : actions.map((a, i) => `${i + 1}. ${describe(a)}`);
+function numbered(actions: Action[], describe: (action: Action, index: number) => string = describeAction): string[] {
+  return actions.length === 0 ? ["none"] : actions.map((a, i) => `${i + 1}. ${describe(a, i)}`);
 }
 
 /** An action with every candidate that finds its element, where `describeAction` names the first alone. */
@@ -583,30 +591,38 @@ function ties(recorded: Action[], replanned: Action[]): string[] {
 }
 
 /**
- * A step's recorded actions as the executor is shown them: each element by every locator, as the reviewer reads it, and by its words
- * where no locator holds any. One of several controls alike is recorded by its test id or its place in the page alone, and the table
- * shows neither. An action the step has done is marked, and one taken marks one recorded. By their number alone the menu a phone
- * opens first would pass for the link behind it, and the step could end before the link was clicked.
+ * A step's recorded actions as the executor is shown them, under their heading: each element by every locator, as the reviewer reads
+ * it, and by its words where no locator holds any. One of several controls alike is recorded by its test id or its place in the page
+ * alone, and the table shows neither. An action the step has done is marked, and one taken marks one recorded. By their number alone
+ * the menu a phone opens first would pass for the link behind it, and the step could end before the link was clicked.
+ * An action still to do names the row its locators find now (`rows`, by their refs), and its words are then said to be the recorded
+ * ones. On a list that has a new first item the old words are a neighbour's: shown those and a css path alone, an executor took the
+ * neighbour in five tries of twelve, and in three it reasoned about which row was meant until its answer was cut off.
  */
-function recordedLines(recorded: Action[], taken: Action[]): string[] {
+function recordedLines(recorded: Action[], taken: Action[], snapshot: Snapshot, rows: (string | undefined)[]): string[] {
   const left = taken.filter((a) => !PASSIVE.has(a.verb));
-  return numbered(recorded, (was) => {
+  let told = "";
+  const lines = numbered(recorded, (was, i) => {
     const at = left.findIndex((a) => sameAction(was, a));
     if (at !== -1) left.splice(at, 1);
+    const row = at === -1 ? snapshot.elements.find((e) => e.ref === rows[i]) : undefined;
+    if (row !== undefined) told = `; a line's "now" is the row its recorded locators find on this page`;
     const words = targetName(was.targets ?? []) === undefined ? (was.fingerprint?.text ?? "") : "";
-    return `${withLocators(was)}${words === "" ? "" : ` (named ${JSON.stringify(words)})`}${at === -1 ? "" : " | done already"}`;
+    const named = words === "" ? "" : ` (named ${JSON.stringify(words)}${row === undefined ? "" : " when recorded"})`;
+    return `${withLocators(was)}${named}${at === -1 ? "" : " | done already"}${row === undefined ? "" : ` | now ${row.ref} ${JSON.stringify(row.name)}`}`;
   });
+  return [`How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working${told}):`, ...lines];
 }
 
 /**
  * `previous` is the page the last action was performed on: without it the model cannot tell whether that action already did its job. `screenshot` is the size of the screenshot sent along, stated up front: the model answers its points in those pixels.
- * `recorded` is how the step was recorded: by the step's words alone, a later run took another control that fits them than the recording has, and the reviewer failed a step that worked.
+ * `recorded` is how the step was recorded: by the step's words alone, a later run took another control that fits them than the recording has, and the reviewer failed a step that worked. `rows` is the row of `snapshot` each of those actions is on now, by its ref (`Engine.finds`).
  */
-export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number }, recorded: Action[] = []): string {
+export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number }, recorded: Action[] = [], rows: (string | undefined)[] = []): string {
   return [
     `Step: ${intent}`,
     ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]),
-    ...(recorded.length === 0 ? [] : ["How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working):", ...recordedLines(recorded, taken)]),
+    ...(recorded.length === 0 ? [] : recordedLines(recorded, taken, snapshot, rows)),
     "Actions taken so far in this step:",
     ...numbered(taken),
     ...(previous === undefined ? [] : [lastAction(previous, snapshot)]),
@@ -972,9 +988,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   const borrows = (key: string): boolean => o.firstRun === true && store.owns?.(title, key) === false;
 
   /**
-   * Plans the step on the page as it is, `taken` done already. The executor is shown how the step was recorded, and an action that
-   * repeats the recording is held to its reaction; with a `borrowed` one (`borrows`) it keeps the reaction it gets. `previous` is the
-   * page the last of `taken` was done on, where the executor needs to know what that did.
+   * Plans the step on the page as it is, `taken` done already. The executor is shown how the step was recorded, with the row each of
+   * its actions is on now, and an action that repeats the recording is held to its reaction; with a `borrowed` one (`borrows`) it keeps
+   * the reaction it gets. `previous` is the page the last of `taken` was done on, where the executor needs to know what that did.
    */
   async function plan(intent: string, taken: Action[], recorded: Action[] = [], borrowed = false, previous?: Snapshot): Promise<Outcome> {
     const actions = [...taken];
@@ -1004,7 +1020,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         return { status: "blocked", actions, reason, denied: reason };
       }
       const { width, height } = pngSize(shot.png);
-      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }, recorded), schema: DECISION_SCHEMA, images: [shot.png] });
+      // Asked for each decision, of the table it reads: a ref is another row's once the page has changed.
+      const rows = recorded.length === 0 ? undefined : await engine.finds?.(recorded, snapshot).catch(() => undefined);
+      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }, recorded, rows), schema: DECISION_SCHEMA, images: [shot.png] });
       if (decision.verb === "done") return { status: "done", actions };
       if (decision.verb === "blocked") return { status: "blocked", actions, reason: decision.reason };
       if (decision.verb === "search") {
