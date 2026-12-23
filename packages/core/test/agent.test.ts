@@ -1104,7 +1104,7 @@ test("executorPrompt shows how a step was recorded, between its words and the ac
   assert.deepEqual(shown([next, { verb: "wait" }, down]), [
     "Step: go on",
     "Screenshot: 1280 × 720 pixels",
-    "How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working):",
+    "How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not or where the step's words describe another element; wait only while the page is still working):",
     '1. click role link "Next" (also text "Next", css "body > main > a:nth-child(2)") | done already',
     "2. wait",
     '3. scroll = "down"',
@@ -1169,8 +1169,8 @@ test("what a step has done of its recording is marked in each of the executor's 
 });
 
 /** The heading over a step's recorded actions, as it is without a row beside any of them and with one. */
-const AS_RECORDED = "How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working):";
-const WITH_ROWS = 'How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working; a line\'s "now" is the row its recorded locators find on this page):';
+const AS_RECORDED = "How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not or where the step's words describe another element; wait only while the page is still working):";
+const WITH_ROWS = 'How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not or where the step\'s words describe another element; wait only while the page is still working; a line\'s "now" is the row its recorded locators find on this page):';
 /** The recorded actions as a prompt shows them, under their heading. */
 const howOf = (prompt: string): string[] => prompt.slice(prompt.indexOf("How this step was done"), prompt.indexOf("\nActions taken so far in this step:")).split("\n");
 
@@ -1284,9 +1284,11 @@ test("a plan that has done each recorded action on the element its recording lea
   assert.deepEqual((await run([{ ...first("Clip 00:15"), reaction: "screen" }], [d("click", "e1"), d("done")], [pages[0]!])).roles, ["executor", "executor", "reviewer"]);
 });
 
-test("the executor is told to do a step that has a recording as it was recorded, to its last action, and otherwise only where the page does not offer that; a recorded scroll or wait is no reason to scroll or wait now", () => {
+test("the executor is told to do a step that has a recording as it was recorded, to its last action, and otherwise only where the page does not offer that or the step's words describe another element; a recorded scroll or wait is no reason to scroll or wait now", () => {
   // A recorded control renamed on a page whose next one has a control of the old name: the list alone would ask for that one too.
-  assert.match(EXECUTOR_SYSTEM, / Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them\. Act otherwise only where it does not, and what you did in place of a recorded action stands for it\. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working\. /);
+  // And a recording is no reason to act against the step's words: "the first project", recorded when another project was first, is today's first one,
+  // though the recorded words find the one that was. Asked without the sentence, a model took the recorded one every time.
+  assert.match(EXECUTOR_SYSTEM, / Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them\. Act otherwise only where it does not, and what you did in place of a recorded action stands for it\. The step's words say which element is meant, the recording only how it was reached: where the words describe another element of this page than a recorded line does \(the step says the first item of a list and the recorded one is not the first today; the step names an item and the recorded place holds another\), act on the one the words describe\. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working\. /);
 });
 
 test("an action the page already answered, answered again, is held back once: one click is what \"click the Next button\" asks for on a wizard whose every page has a Next", async () => {

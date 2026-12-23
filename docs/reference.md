@@ -1463,7 +1463,10 @@ workers per agentic run, against 0 calls and 20 seconds replayed. API tests and 
 The recordings stay the reference. Where a step that has one must be planned again, after a miss or on an agentic run, the
 executor is shown how it was recorded (its actions in order, each element by every locator that finds it, those this run has
 done marked: an action on the element a recorded locator finds is done, whatever that element reads today) and told to do the
-same where the page still offers it: of several controls that fit the step's words it is to take the recorded one. On the web
+same where the page still offers it: of several controls that fit the step's words it is to take the recorded one. The
+step's words come first: where they describe another element than a recorded line does (the step says the first item of a
+list and the recorded one is the second today; the step names an item and its recorded place has another), the executor is
+to act on the one they describe. On the web
 it is told too, before each decision, which row of the table the locators of an action still to do find on the page now, and
 what that row says today: where a list has a new first item, the place of the recorded one has other words, and its old words
 are on the row below. A step whose fresh plan has done each recorded action on the element its recording leads to (a recorded
