@@ -104,6 +104,15 @@ const SCROLLS: (ScrollIntoViewOptions | undefined)[] = [undefined, { block: "end
 const describeStates = (states: string[]): string => (states.length === 1 ? (states[0] as string) : `${states.slice(0, -1).join(", ")} and ${states.at(-1)}`);
 /** What an action does once its element is there and in its states: "done", the call-log line of why it retries, or undefined to retry with nothing to log (the deadline passed under it). */
 type Act = (handle: ElementLike, attempt: number, note: (line: string) => void, deadline: Deadline) => Promise<"done" | string | undefined>;
+/**
+ * What an action is given: its time, and what its caller does right `before` it (a replay counts the page's elements), once the element
+ * is there and in the states the action waits for. An attempt that fails (a covered element) is made again, and so is the call: the
+ * last one is the one the action followed.
+ */
+interface Acting<Time = number> {
+  timeout?: Time;
+  before?: () => Promise<unknown>;
+}
 
 /** The elements a query resolves to in the frame it ends in; null when a frameLocator's iframe is not there (or lives beyond the driver's reach). */
 interface Resolved {
@@ -314,16 +323,17 @@ export class Locator extends QueryRoot {
 
   /**
    * Playwright's action loop: resolve the one element (strict), check `states` in-page (`checkElementStates`, stability included),
-   * run `act`; a miss, a missing state or an outcome line is logged and the attempt retried at Playwright's cadence until the timeout.
+   * call the caller's `before`, run `act`; a miss, a missing state or an outcome line is logged and the attempt retried at
+   * Playwright's cadence until the timeout.
    */
-  async #action(name: string, timeout: number | Deadline | undefined, states: string[], act: Act, api = `locator.${name}`): Promise<void> {
+  async #action(name: string, o: Acting<number | Deadline>, states: string[], act: Act, api = `locator.${name}`): Promise<void> {
     const log = [`waiting for ${describeSteps(this.steps)}`];
     let lastLine = "";
     const note = (line: string): void => {
       if (line !== lastLine) log.push(line);
       lastLine = line;
     };
-    await this.#retry(api, timeout, log, async (deadline, attempt) => {
+    await this.#retry(api, o.timeout, log, async (deadline, attempt) => {
       const resolved = await this.#resolve();
       if (resolved === null) return false;
       const found = await resolved.frame.callInjected(`function (injected, steps) { const els = injected.query(document, steps); if (els.length !== 1) return els.length === 0 ? "__none__" : "__many__:" + els.length; return els[0]; }`, [resolved.steps]);
@@ -351,6 +361,12 @@ export class Locator extends QueryRoot {
         }
         // Nothing acts once the caller was told the time ran out: the one clock both sides read.
         if (deadline.passed) return false;
+        // ponytail: a click still scrolls to its element and looks what is at its point after this; what the page does in those
+        // milliseconds is after the call. Call it right before the events if that is ever taken for what the click did.
+        if (o.before !== undefined) {
+          await o.before();
+          if (deadline.passed) return false;
+        }
         const outcome = await act(handle, attempt, note, deadline);
         if (outcome === "done") return true;
         if (outcome !== undefined) note(outcome);
@@ -406,8 +422,8 @@ export class Locator extends QueryRoot {
    * check at its point before the events (Playwright translates the point into the frame and checks the parent chain); the
    * interceptor checks the events' own points, which the browser delivers in the frame's coordinates.
    */
-  async #pointerAction(name: string, timeout: number | Deadline | undefined, o: { waitForEnabled: boolean; waitAfter: boolean; events: "mouse" | "hover" }, perform: (point: Point, handle: ElementLike) => Promise<void>, api?: string): Promise<void> {
-    await this.#action(name, timeout, o.waitForEnabled ? ["visible", "enabled", "stable"] : ["visible", "stable"], async (handle, attempt, note, deadline) => {
+  async #pointerAction(name: string, o: Acting<number | Deadline> & { waitForEnabled: boolean; waitAfter: boolean; events: "mouse" | "hover" }, perform: (point: Point, handle: ElementLike) => Promise<void>, api?: string): Promise<void> {
+    await this.#action(name, o, o.waitForEnabled ? ["visible", "enabled", "stable"] : ["visible", "stable"], async (handle, attempt, note, deadline) => {
       const page = handle.frame.page;
       note("scrolling into view if needed");
       const scrolled = await handle.scrollIntoViewIfNeeded(SCROLLS[attempt % SCROLLS.length]);
@@ -473,21 +489,21 @@ export class Locator extends QueryRoot {
     return settled;
   }
 
-  async click(o: { timeout?: number } = {}): Promise<void> {
-    await this.#click(o.timeout, true);
+  async click(o: Acting = {}): Promise<void> {
+    await this.#click(o, true);
   }
 
   /** `waitAfter`: wait for a navigation the click requested to commit (Playwright's default for click; check and uncheck click without it, under their own name and deadline). */
-  #click(timeout: number | Deadline | undefined, waitAfter: boolean, api?: string): Promise<void> {
-    return this.#pointerAction("click", timeout, { waitForEnabled: true, waitAfter, events: "mouse" }, (point, handle) => handle.frame.page.mouse.click(point.x, point.y), api);
+  #click(o: Acting<number | Deadline>, waitAfter: boolean, api?: string): Promise<void> {
+    return this.#pointerAction("click", { ...o, waitForEnabled: true, waitAfter, events: "mouse" }, (point, handle) => handle.frame.page.mouse.click(point.x, point.y), api);
   }
 
   async hover(o: { timeout?: number } = {}): Promise<void> {
-    await this.#pointerAction("hover", o.timeout, { waitForEnabled: false, waitAfter: false, events: "hover" }, (point, handle) => handle.frame.page.mouse.move(point.x, point.y));
+    await this.#pointerAction("hover", { ...o, waitForEnabled: false, waitAfter: false, events: "hover" }, (point, handle) => handle.frame.page.mouse.move(point.x, point.y));
   }
 
-  async fill(value: string, o: { timeout?: number } = {}): Promise<void> {
-    await this.#action("fill", o.timeout, ["visible", "enabled", "editable"], async (handle, _attempt, _note, deadline) => {
+  async fill(value: string, o: Acting = {}): Promise<void> {
+    await this.#action("fill", o, ["visible", "enabled", "editable"], async (handle, _attempt, _note, deadline) => {
       const result = await handle.evaluateInjected("function (injected, value) { return injected.fill(this, value); }", [value]);
       if (result === "needsinput") {
         if (deadline.passed) return undefined;
@@ -502,14 +518,17 @@ export class Locator extends QueryRoot {
     return this.fill("", o);
   }
 
-  async press(key: string, o: { timeout?: number } = {}): Promise<void> {
-    await this.#action("press", o.timeout, [], async (handle, _attempt, note, deadline) => {
+  async press(key: string, o: Acting = {}): Promise<void> {
+    await this.#action("press", o, [], async (handle, _attempt, note, deadline) => {
       const page = handle.frame.page;
       const barrier = page.navigationBarrier();
       try {
         const focused = await handle.evaluateInjected("function (injected) { return injected.focusNode(this, true); }", []);
         if (focused !== "done") return "element is not attached to the DOM";
         if (deadline.passed) return undefined;
+        // Said before the key, as a click says it before its events: the browser may answer the key only once the document it leads to
+        // is there, and a caller whose time ran out meanwhile reads here that the press was made.
+        note("performing press action");
         await page.keyboard.press(key);
         if (!(await this.#settleNavigations(page, barrier, note, deadline))) return undefined;
         return "done";
@@ -520,7 +539,7 @@ export class Locator extends QueryRoot {
   }
 
   /** Playwright's _setChecked: the state read, the click (without the navigation wait), the state read again; one deadline under the api's own name. */
-  async #setChecked(name: string, checked: boolean, o: { timeout?: number }): Promise<void> {
+  async #setChecked(name: string, checked: boolean, o: Acting): Promise<void> {
     const api = `locator.${name}`;
     const deadline = new Deadline(o.timeout ?? this.#timeout);
     const state = async (): Promise<{ checked: boolean; radio: boolean }> =>
@@ -528,7 +547,7 @@ export class Locator extends QueryRoot {
     const before = await state();
     if (before.checked === checked) return;
     if (!checked && before.radio) throw new Error(`${api}: Cannot uncheck radio button. Radio buttons can only be unchecked by selecting another radio button in the same group.`);
-    await this.#click(deadline, false, api);
+    await this.#click({ ...o, timeout: deadline }, false, api);
     if ((await state()).checked !== checked) throw new Error(`${api}: Clicking the checkbox did not change its state`);
   }
 
@@ -536,15 +555,15 @@ export class Locator extends QueryRoot {
     return this.#setChecked("check", true, o);
   }
 
-  uncheck(o: { timeout?: number } = {}): Promise<void> {
+  uncheck(o: Acting = {}): Promise<void> {
     return this.#setChecked("uncheck", false, o);
   }
 
   /** `selectOption("x")` matches a value or a label; `{ label }` and `{ value }` one of them; the selected values come back. */
-  async selectOption(values: string | string[] | { label?: string; value?: string } | { label?: string; value?: string }[], o: { timeout?: number } = {}): Promise<string[]> {
+  async selectOption(values: string | string[] | { label?: string; value?: string } | { label?: string; value?: string }[], o: Acting = {}): Promise<string[]> {
     const wanted = (Array.isArray(values) ? values : [values]).map((v) => (typeof v === "string" ? { valueOrLabel: v } : v));
     let selected: string[] = [];
-    await this.#action("selectOption", o.timeout, ["visible", "enabled"], async (handle) => {
+    await this.#action("selectOption", o, ["visible", "enabled"], async (handle) => {
       const result = await handle.evaluateInjected("function (injected, wanted) { return injected.selectOptions(this, wanted); }", [wanted]);
       if (result === "error:optionsnotfound") return "did not find some options";
       if (result === "error:optionnotenabled") return "option being selected is not enabled";
@@ -554,8 +573,8 @@ export class Locator extends QueryRoot {
     return selected;
   }
 
-  async setInputFiles(files: string | string[], o: { timeout?: number } = {}): Promise<void> {
-    await this.#action("setInputFiles", o.timeout, [], async (handle) => {
+  async setInputFiles(files: string | string[], o: Acting = {}): Promise<void> {
+    await this.#action("setInputFiles", o, [], async (handle) => {
       await handle.setInputFiles(Array.isArray(files) ? files : [files]);
       return "done";
     });

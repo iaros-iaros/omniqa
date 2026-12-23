@@ -88,7 +88,7 @@ async function crawlDir(): Promise<string> {
   await writeFile(join(dir, "changed-pages.md"), "# Changed pages\n");
   await writeFile(join(dir, "items__n.md"), page("/items/{n}", "http://127.0.0.1:1234/items/1", "Item", [], [], []));
   await writeFile(join(dir, "home.md"), page("/", "http://127.0.0.1:1234/", "Home", ["e1 | link | About", 'e2 | textbox | Search | value=""'], [], []));
-  await writeFile(join(dir, "about.md"), page("/about", "http://127.0.0.1:1234/about", "About", ["e1 | button | Add to cart"], [FORM], ["Failed to load resource: the server responded with a status of 404 ()"]));
+  await writeFile(join(dir, "about.md"), page("/about", "http://127.0.0.1:1234/about", "About", ["e1 | button | Add to cart | disabled", "e2 | combobox | Size | disabled | options: S, M", "e3 | button | Compare"], [FORM], ["Failed to load resource: the server responded with a status of 404 ()"]));
   return dir;
 }
 
@@ -96,6 +96,7 @@ test("readCrawl lists the crawled pages in index order with their concrete paths
   const pages = await readCrawl(await crawlDir());
   assert.deepEqual(pages.map((p) => [p.route, p.path, p.title, p.as, p.file]), [["/", "/", "Home", "guest", "home.md"], ["/about", "/about", "About", "guest", "about.md"], ["/items/{n}", "/items/1", "Item", "guest", "items__n.md"]]);
   assert.deepEqual(pages[0]!.elements, ['link "About"', 'textbox "Search"']);
+  assert.deepEqual(pages[1]!.elements, ['button "Add to cart" (disabled)', 'combobox "Size" (disabled)', 'button "Compare"'], "a control the page has disabled says so");
   assert.deepEqual(pages[1]!.forms, [FORM]);
   assert.deepEqual(pages[1]!.consoleErrors, ["Failed to load resource: the server responded with a status of 404 ()"]);
   assert.deepEqual(pages[0]!.consoleErrors, []);

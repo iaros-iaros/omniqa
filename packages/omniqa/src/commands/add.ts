@@ -278,7 +278,7 @@ type Cases = Map<string, PlanCase & { suite: string }>;
 const casesOf = (plan: Plan | undefined): Cases => new Map((plan?.suites ?? []).flatMap((suite) => suite.cases.map((c) => [c.id, { ...c, suite: suite.slug }] as const)));
 
 /** What a case says besides its id, status and title: a round that changes any of it changes what the user approved. */
-const OTHER_FIELDS = ["type", "priority", "tiers", "mutating", "preconditions", "knowledge", "routes", "suite"] as const;
+const OTHER_FIELDS = ["type", "priority", "tiers", "tags", "mutating", "preconditions", "knowledge", "routes", "suite"] as const;
 
 /**
  * The case of `now` that is the one `old` was: the same id and the same title. write_plan carries a case's id by its title, so

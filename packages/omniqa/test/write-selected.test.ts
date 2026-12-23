@@ -64,7 +64,7 @@ test("omniqa write --selected writes the ticked case into the pull request's bra
   const was = await head();
   const r = await runCli(["write", "--selected"], project, TOKEN);
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^selected on http:\/\/x\/o\/qa\/pull\/1: write shop-1; decline shop-2\nwrite: 1 case on staging \(desktop\); budget 400 model calls\n/);
+  assert.match(r.stdout, /^selected on http:\/\/x\/o\/qa\/pull\/1: write shop-1; decline shop-2\nwrite: 1 case on staging \(desktop\); budget 480 model calls\n/);
   assert.match(r.stdout, new RegExp(`\\nshop-1: written tests/dev/e2e/shop\\.e2e\\.ts [^\\n]+\\n[\\s\\S]*\\nomniqa persist: committed [0-9a-f]{7} on ${BRANCH}\\nhttp://x/o/qa/pull/1 says what became of each case\\n$`));
   assert.deepEqual((await planCases()).slice(0, 2).map((c) => [c.id, c.status]), [["shop-1", "written"], ["shop-2", "skipped"]]);
   assert.notEqual(await head(), was, "one commit on the branch the pull request comes from");

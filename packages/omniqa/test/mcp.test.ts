@@ -5,8 +5,9 @@ import { createRequire } from "node:module";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { buildPlan, recordKnowledge, writePlan } from "@omniqa/core";
-import { cleanEnv, cliPath, fakeModelServer, fakeProject, filesHolding, runCli, shopSite, type FakeModelServer } from "./helpers.ts";
+import { buildPlan, recordKnowledge, writePlan, type ModelRequest } from "@omniqa/core";
+import { openSession } from "../src/mcp/session.ts";
+import { cleanEnv, cliPath, fakeModelServer, fakeProject, filesHolding, runCli, serve, shopSite, type FakeModelServer } from "./helpers.ts";
 
 interface Reply {
   jsonrpc: string;
@@ -226,6 +227,44 @@ test("a browser session authors a test: do and assert record, a failed step stay
   assert.equal(models.calls.length, calls, "the authored test replayed with zero model calls");
 });
 
+/** The middle of a box 200 pixels wide and 100 high at the left edge of a window of 1280, `top` pixels down, as a model answers it: in the pixels of the screenshot the prompt states, which is smaller than the window. */
+const boxAt = (prompt: string, top: number): { x: number; y: number } => {
+  const scale = Number(/^Screenshot: (\d+) × /m.exec(prompt)?.[1]) / 1280;
+  return { x: Math.round(100 * scale), y: Math.round((top + 50) * scale) };
+};
+
+test("an assert that waited for a result answers the session with what appeared, which is what it records, and with no word of the result", async (t) => {
+  const url = await serve(t, (_req, res) => {
+    res.setHeader("content-type", "text/html").end(`<!doctype html><title>Chat</title><style>button, [data-testid=reply] { position: fixed; left: 0; width: 200px; height: 100px } button { top: 0 } [data-testid=reply] { top: 300px }</style>
+<main><button onclick="this.after(dots); setTimeout(() => { dots.remove(); this.insertAdjacentHTML('afterend', '<div data-testid=reply>We do, every Sunday</div>'); }, 500)">Send</button></main>
+<script>const dots = Object.assign(document.createElement("i"), { className: "dots", textContent: "…" });</script>`);
+  });
+  const project = await fakeProject(url, models, "Chat");
+  t.after(() => rm(project, { recursive: true, force: true }));
+  let clicked = false;
+  const s = await openSession({
+    cwd: project,
+    title: "a guest gets a reply",
+    log: () => undefined,
+    models: {
+      async complete<T>(_role: string, { prompt }: ModelRequest) {
+        const there = prompt.includes("We do, every Sunday");
+        if (prompt.startsWith("Claim: ")) return { holds: there, pending: !there, evidence: there ? "We do, every Sunday" : "", reasoning: "read it", ...(there ? boxAt(prompt, 300) : { x: -1, y: -1 }) } as T;
+        const verb = clicked ? "done" : "click";
+        clicked = true;
+        return { verb, ref: verb === "click" ? "e1" : "", value: "", reason: "Send", ...(verb === "click" ? boxAt(prompt, 0) : { x: -1, y: -1 }) } as T;
+      },
+    },
+  });
+  t.after(() => s.close());
+  await s.do("send the message");
+  const appeared = 'appeared: 1 × div[data-testid="reply"]; gone: i.dots';
+  const said = (await s.assert("a reply appeared", 20_000)).split("\n");
+  assert.match(said[0]!, /^omniqa: verified step 2 \("a reply appeared"\) on desktop: appeared: 1 × div\[data-testid="reply"\]; gone: i\.dots \(\d+ model calls?\)$/);
+  assert.deepEqual(said.slice(1), [`holds: ${appeared}`]);
+  assert.deepEqual(Object.values(s.recording())[1], { claim: "a reply appeared", evidence: appeared });
+});
+
 test("the session's executor and verifier read a screenshot, scaled to the executor model's maxImageEdge", async () => {
   const file = join(dir, "omniqa.config.ts");
   const config = await readFile(file, "utf8");
@@ -296,7 +335,7 @@ test("omniqa_plan_review serves the review page while the server runs and closes
 test("omniqa_write runs the writer as a child and returns its summary", async () => {
   await writePlan(join(dir, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [{ title: "A guest opens the shop", type: "e2e", priority: "P0", tier: "dev", tags: [], mutating: false, preconditions: "", knowledge: ["crawl/home.md"], routes: ["/"] }] }] }, { product: "Shop", date: "2026-10-22" }));
   const c = mcpClient(dir);
-  assert.equal(await c.text("omniqa_write", { dryRun: true, priority: "P0" }), "write: 1 case on staging (desktop); budget 400 model calls\n  shop-1 P0 dev e2e → tests/dev/e2e/shop.e2e.ts: A guest opens the shop\ndry run: nothing written");
+  assert.equal(await c.text("omniqa_write", { dryRun: true, priority: "P0" }), "write: 1 case on staging (desktop); budget 480 model calls\n  shop-1 P0 dev e2e → tests/dev/e2e/shop.e2e.ts: A guest opens the shop\ndry run: nothing written");
   assert.match(await c.fails("omniqa_write", { env: "prod" }), /explore is off for "prod": the writer walks and first-runs a case there/);
   assert.equal(await c.close(), 0);
   await rm(join(dir, "tests", "plan.md"));

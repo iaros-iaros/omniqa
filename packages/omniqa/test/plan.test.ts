@@ -205,7 +205,7 @@ test("the planner writes the plan through write_plan, a mutating production case
     assert.deepEqual([models.calls.filter((r) => r === "planner").length, models.calls.filter((r) => r === "review-plan").length], [12, 2]);
     const lines = (await readFile(transcript.file, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
     const errors = lines.filter((l) => l.tool === "write_plan" && l.error !== undefined).map((l) => String(l.error));
-    assert.equal(errors[0], 'write_plan failed: case "A guest buys" of suite shop has no tag: give it one to three', "a case of the planner's carries its tags: the groups a user runs by");
+    assert.equal(errors[0], 'write_plan failed: case "A guest buys" of suite shop has no tag: give it one, the area of the product it belongs to most', "a case of the planner's carries its tag: the groups a user runs by");
     assert.match(errors[1]!, /^write_plan failed: case shop-1 mutates on the production tier, whose environments are read-only/);
     assert.match(errors[2]!, /^write_plan failed: case shop-1: knowledge file crawl\/nope\.md does not exist under \.omniqa\/knowledge/);
     assert.match(errors[3]!, /^write_plan failed: case shop-1: crawl\/index\.md is the crawl's bookkeeping, not a section; cite the page file \(crawl\/<route>\.md\) instead/);
@@ -324,7 +324,7 @@ test("N leaves the plan as a draft, free text runs one more planner round with t
   const asked = `\\n  Plan  tests/plan\\.md\\n    suites    1\\n    cases     1\\n    tiers     dev 1\\n    priority  P0 1 · P1 0 · P2 0\\n    reviewer  `;
   assert.match(fed.stdout, new RegExp(`^omniqa init: resuming at stage approval\\n${rx(stage(2, "Approval"))}${asked}needs a human[^\\n]*\\n\\n${rx(APPROVE)}\\n${rx(PLANNING)}1 round with your feedback\\n${rx(round(1, "1 suite, 1 case in 2 calls", "✔ approve", "home route listed"))}\\n${asked}approved after 1 round \\(3 model calls\\); evidence: home route listed\\n\\n${rx(APPROVE)}${rx(APPROVED)}\\n`));
   assert.equal(fed.stdout.split("Stage 2/5").length, 2, "one header for the stage, however often it asks");
-  assert.match(fed.stdout, new RegExp(`\\n  no problems\\n${rx(stage(4, "Knowledge", "omniqa knowledge build"))}  static: shop-web [^\\n]+\\n  docs: handbook[^\\n]+\\n  docs: 127\\.0\\.0\\.1_\\d+__account not read: opens a sign-in page; save it as a PDF or markdown file and list its path under docs:\\n  docs: shop-web 1 file \\(0 written, 1 unchanged\\)\\n  crawl staging as guest: [^\\n]+\\n  xref: [^\\n]+\\n  scheme: round 1: creator wrote 2 parts, 1 connection in 2 model calls; reviewer: approve — connected and cited\\n  scheme: approved after 1 round[^\\n]+\\n  index: [^\\n]+\\n  knowledge commit: shop-web [0-9a-f]+ built [^\\n]+\\nReview the plan in your browser\\? \\[Y/n\\] ${rx(stage(5, "Tests", "omniqa write (dev tier, budget 400 model calls)"))}  write: 1 case on staging`), "init goes on from the knowledge stage into the tests stage");
+  assert.match(fed.stdout, new RegExp(`\\n  no problems\\n${rx(stage(4, "Knowledge", "omniqa knowledge build"))}  static: shop-web [^\\n]+\\n  docs: handbook[^\\n]+\\n  docs: 127\\.0\\.0\\.1_\\d+__account not read: opens a sign-in page; save it as a PDF or markdown file and list its path under docs:\\n  docs: shop-web 1 file \\(0 written, 1 unchanged\\)\\n  crawl staging as guest: [^\\n]+\\n  xref: [^\\n]+\\n  scheme: round 1: creator wrote 2 parts, 1 connection in 2 model calls; reviewer: approve — connected and cited\\n  scheme: approved after 1 round[^\\n]+\\n  index: [^\\n]+\\n  knowledge commit: shop-web [0-9a-f]+ built [^\\n]+\\nReview the plan in your browser\\? \\[Y/n\\] ${rx(stage(5, "Tests", "omniqa write (dev tier, budget 480 model calls)"))}  write: 1 case on staging`), "init goes on from the knowledge stage into the tests stage");
   assert.match(models.lastPrompt("planner"), /Feedback on your previous plan: add a login case\n\nYour previous plan \(tests\/plan\.md\):/);
   assert.equal(parsePlan(await readFile(join(dir, "tests", "plan.md"), "utf8")).suites[0]!.cases[0]!.title, "A guest logs in");
   s = await state();
@@ -1047,6 +1047,46 @@ test("a plan too long for one answer is written in parts: add_suites adds to wha
   }
 });
 
+/** A draft of the shop's suite: a case for each title, all with these tags and this knowledge. */
+const shopCases = (tags: string[], titles: string[], knowledge = goodCase.knowledge) => ({ suites: [{ slug: "shop", title: "Shop", cases: titles.map((title) => ({ ...goodCase, title, tags, knowledge })) }] });
+const hasTwoTags = (title: string): string => `case "${title}" of suite shop has 2 tags: give it one, the area of the product it belongs to most`;
+const citesNoFile = (id: string): string => `case ${id}: knowledge file crawl/nope.md does not exist under .omniqa/knowledge`;
+
+test("a case of the planner's carries one tag: over an older plan whose cases carry several, write_plan and add_suites refuse a case with two until it has one, in one refusal with whatever else the plan breaks (a second in a row ends the planner's run), and a case that has its test keeps the tags of its row, which its file carries", async () => {
+  const own = await fakeProject(site.url, models);
+  await writeFile(join(own, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true }\n`);
+  await mkdir(join(own, ".omniqa", "knowledge", "crawl"), { recursive: true });
+  await writeFile(join(own, ".omniqa", "knowledge", "crawl", "home.md"), "# / — Shop\n\n### Page\n\n- route: /\n");
+  const [sees, empties, reads] = ["A guest sees the shop", "A guest empties the cart", "A guest reads the about page"] as const;
+  const older = buildPlan(shopCases(["@shop", "@cart"], [sees, empties]) as Parameters<typeof buildPlan>[0], { product: "Shop", date: "2026-10-22" });
+  Object.assign(older.suites[0]!.cases[0]!, { status: "written", file: "tests/dev/e2e/shop.e2e.ts" });
+  await writePlan(join(own, "tests", "plan.md"), older);
+  models.script("planner", [
+    decide("write_plan", shopCases(["@shop", "@cart"], [sees, empties], ["crawl/nope.md"])),
+    decide("write_plan", shopCases(["@shop"], [sees, empties])),
+    decide("add_suites", shopCases(["@shop", "cart"], [reads], ["crawl/nope.md"])),
+    decide("add_suites", shopCases(["@shop"], [reads])),
+    done("w"),
+  ]);
+  const config = await loadConfig(own);
+  const transcript = await openTranscript(join(own, ".omniqa", "runs"), "plan-one-tag.jsonl");
+  const planner = await createPlanner({ cwd: own, env, config, product: await loadProduct(own, env), models: createModels(config.models, { env }), transcript });
+  try {
+    const plan = await planner.draft("add the about page", older);
+    assert.match(models.lastPrompt("planner"), /\n\| shop-2 \| A guest empties the cart \|[^\n]*\| @shop @cart \|/, "the plan it revises is shown to it as it is");
+    const errors = (await readFile(transcript.file, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { error?: string }).flatMap((l) => l.error ?? []);
+    assert.deepEqual(errors, [
+      `write_plan failed: ${hasTwoTags(sees)}; ${hasTwoTags(empties)}; ${citesNoFile("shop-1")}; ${citesNoFile("shop-2")}`,
+      `add_suites failed: ${hasTwoTags(reads)}; case "${reads}" of suite shop: the tag "cart" must be @ and lowercase letters, digits and dashes (@auth, @check-out); ${citesNoFile("shop-3")}`,
+    ]);
+    const want = [["shop-1", "written", ["@shop", "@cart"]], ["shop-2", "planned", ["@shop"]], ["shop-3", "planned", ["@shop"]]];
+    assert.deepEqual(plan.suites[0]!.cases.map((c) => [c.id, c.status, c.tags]), want);
+    assert.deepEqual(parsePlan(await readFile(join(own, "tests", "plan.md"), "utf8")).suites[0]!.cases.map((c) => [c.id, c.status, c.tags]), want);
+  } finally {
+    planner.close();
+  }
+});
+
 test("the planner keeps what its last accepted write_plan left out: more than eight lines are cut to the first eight and it is told so, a refused call changes nothing, and the next draft starts with none", async () => {
   const own = await fakeProject(site.url, models);
   await writeFile(join(own, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true }\n`);
@@ -1095,7 +1135,7 @@ test("stage tests runs the writer for the dev tier after the review question, pr
   models.script("review-tests", [{ verdict: "approve", feedback: "", evidence: "about us" }]);
   const r = await runCliWith(["init"], dir, ["n"]);
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, new RegExp(`^omniqa init: resuming at stage tests\\nReview the plan in your browser\\? \\[Y/n\\] ${rx(stage(5, "Tests", "omniqa write (dev tier, budget 400 model calls)"))}  write: 1 case on staging \\(desktop\\); budget 400 model calls\\n    shop-1 round 1: writer 6 calls, session 3 calls → tests/dev/e2e/shop\\.e2e\\.ts \\(3 steps, 2 recorded\\); first run passed \\(0 model calls\\); reviewer approve — about us\\n  shop-1: written tests/(?:dev|prod)/e2e/shop\\.e2e\\.ts \\(10 model calls, [\\d.]+ s\\)\\n  written 1, needs a human 0, failed 0; 10 model calls [^\\n]+\\n  coverage: wrote tests/coverage\\.md [^\\n]+\\nDone: 1 of 1 case written; run them per tier:\\n  omniqa test dev   # on staging\\n  omniqa test prod  # on prod\\n$`));
+  assert.match(r.stdout, new RegExp(`^omniqa init: resuming at stage tests\\nReview the plan in your browser\\? \\[Y/n\\] ${rx(stage(5, "Tests", "omniqa write (dev tier, budget 480 model calls)"))}  write: 1 case on staging \\(desktop\\); budget 480 model calls\\n    shop-1 round 1: writer 6 calls, session 3 calls → tests/dev/e2e/shop\\.e2e\\.ts \\(3 steps, 2 recorded\\); first run passed \\(0 model calls\\); reviewer approve — about us\\n  shop-1: written tests/(?:dev|prod)/e2e/shop\\.e2e\\.ts \\(10 model calls, [\\d.]+ s\\)\\n  written 1, needs a human 0, failed 0; 10 model calls [^\\n]+\\n  coverage: wrote tests/coverage\\.md [^\\n]+\\nDone: 1 of 1 case written; run them per tier:\\n  omniqa test dev   # on staging\\n  omniqa test prod  # on prod\\n$`));
   assert.equal((await state()).onboarding?.stage, "done");
   assert.equal(parsePlan(await readFile(join(dir, "tests", "plan.md"), "utf8")).suites[0]!.cases[0]!.status, "written");
   const again = await runCliWith(["init"], dir, []);
@@ -1138,7 +1178,7 @@ test("stage tests asks whether to write the prod cases on the production environ
   await recordOnboarding(dir, "tests");
   const r = await runCliWith(["init"], dir, ["n", "n"]);
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^omniqa init: resuming at stage tests\nReview the plan in your browser\? \[Y\/n\] Write the 1 prod case on prod now \(budget 400 model calls\)\? \[Y\/n\] Next: omniqa write   # the 1 prod case on prod, budget 400 model calls\n$/, "a prod case is walked on prod, where it will run; no Done line claims that suites were written");
+  assert.match(r.stdout, /^omniqa init: resuming at stage tests\nReview the plan in your browser\? \[Y\/n\] Write the 1 prod case on prod now \(budget 480 model calls\)\? \[Y\/n\] Next: omniqa write   # the 1 prod case on prod, budget 480 model calls\n$/, "a prod case is walked on prod, where it will run; no Done line claims that suites were written");
   assert.equal((await state()).onboarding?.stage, "done");
   assert.equal(parsePlan(await readFile(join(dir, "tests", "plan.md"), "utf8")).suites[0]!.cases[0]!.status, "planned");
 }));
@@ -1169,7 +1209,7 @@ test("stage tests with Enter at that question writes the prod cases in the same 
   models.script("review-tests", [{ verdict: "approve", feedback: "", evidence: "about us" }]);
   const r = await runCliWith(["init"], dir, ["n", ""]);
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, new RegExp(`^omniqa init: resuming at stage tests\\nReview the plan in your browser\\? \\[Y/n\\] Write the 1 prod case on prod now \\(budget 400 model calls\\)\\? \\[Y/n\\] ${rx(stage(5, "Tests", "omniqa write (prod cases, budget 400 model calls)"))}  write: 1 case on prod \\(desktop\\); budget 400 model calls\\n    omniqa: explored on production \\(prod\\): step 1 [^\\n]+\\n    omniqa: explored on production \\(prod\\): step 2 [^\\n]+\\n    shop-1 round 1: [^\\n]+\\n  shop-1: written tests/(?:dev|prod)/e2e/shop\\.e2e\\.ts [^\\n]+\\n  written 1, needs a human 0, failed 0; [^\\n]+\\n  coverage: [^\\n]+\\nDone: 1 of 1 case written; run them per tier:\\n  omniqa test dev   # on staging\\n  omniqa test prod  # on prod\\n$`));
+  assert.match(r.stdout, new RegExp(`^omniqa init: resuming at stage tests\\nReview the plan in your browser\\? \\[Y/n\\] Write the 1 prod case on prod now \\(budget 480 model calls\\)\\? \\[Y/n\\] ${rx(stage(5, "Tests", "omniqa write (prod cases, budget 480 model calls)"))}  write: 1 case on prod \\(desktop\\); budget 480 model calls\\n    omniqa: explored on production \\(prod\\): step 1 [^\\n]+\\n    omniqa: explored on production \\(prod\\): step 2 [^\\n]+\\n    shop-1 round 1: [^\\n]+\\n  shop-1: written tests/(?:dev|prod)/e2e/shop\\.e2e\\.ts [^\\n]+\\n  written 1, needs a human 0, failed 0; [^\\n]+\\n  coverage: [^\\n]+\\nDone: 1 of 1 case written; run them per tier:\\n  omniqa test dev   # on staging\\n  omniqa test prod  # on prod\\n$`));
   assert.equal((await state()).onboarding?.stage, "done");
   assert.equal(parsePlan(await readFile(join(dir, "tests", "plan.md"), "utf8")).suites[0]!.cases[0]!.status, "written");
 }));

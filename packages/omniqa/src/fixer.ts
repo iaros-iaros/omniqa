@@ -170,7 +170,7 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
   const change = [...changeSetLines(o.changeSet), "Hunks of the mapped files:", changeHunks(o.changeSet, { only: mapped, cap: MAX_HUNKS }), "", "Knowledge sections the sync rewrote:", o.knowledge.trim() || "none"];
 
   const fixPrompt = (s: Selected, rel: string, steps: TestStep[], failure: string, feedback?: string, previous?: TestStep[]): string => [
-    caseFacts(s),
+    caseFacts(s, o),
     `Steps of the test (${rel}):`,
     ...listed(steps),
     ...adminFacts(steps),
@@ -269,7 +269,7 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
               return { verdict: "revise", feedback: `the re-run failed: ${failed}`, evidence: failed };
             }
             const facts = [
-              caseFacts(s),
+              caseFacts(s, o),
               productSummary(product).split("\n")[1] as string,
               ...adminFacts(d.steps),
               `Test (${rel}):`,

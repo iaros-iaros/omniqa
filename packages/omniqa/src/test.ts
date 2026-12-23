@@ -8,7 +8,7 @@ import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type D
 import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hostPatterns, linkedPatterns, pageApi, seedContext, SIGNED_UP, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
 import { createAdmin, type Admin } from "./admin.ts";
 import { authFile, heardApi, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
-import { browserFor, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
+import { browserFor, defaultRetries, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
 import { createFilm, type Film } from "./film.ts";
 import { createMail, MAIL_WAIT, type Mail, type MailPage } from "./mail.ts";
 
@@ -47,6 +47,8 @@ export interface TestInfo {
   title: string;
   /** The describe titles, then the title. */
   titlePath: string[];
+  /** The tags of the describes, then the test's own, a device's mark (`*mobile`) among them. */
+  tags: string[];
   /** The spec file, absolute. */
   file: string;
   project: { name: string; testDir: string };
@@ -173,6 +175,9 @@ const filmedApi = (api: APIRequestContext, film: Filming["film"]): APIRequestCon
 /** The account a test's signUp signed up, by the test's info: what its admin steps act on. */
 const members = new WeakMap<TestInfo, { id?: string; email: string; username: string }>();
 
+/** The test's agent, by the test's info: a timeout's message goes on with the step it runs, and a fixture that acts on the product, or waits while the product does, says so to it (`elsewhere`). */
+const agents = new WeakMap<TestInfo, ReturnType<typeof createAgent>>();
+
 /** The throwaway accounts' teardowns in the report: a note each, never a failure. */
 function reportTeardowns(info: TestInfo, done: Teardown[]): void {
   for (const t of done) note(info, `omniqa: ${t.message}`);
@@ -253,18 +258,23 @@ async function openContext(s: Scope): Promise<ContextLike> {
 }
 
 /**
- * A wait that is not the test's time (a letter on its way, a result an assert was given time for): the test's deadline is lifted
- * past the `ms` the wait may take, and the test has its whole time again after.
+ * A wait that is not the test's time (a letter on its way, a result an assert was given time for, a page that is still working):
+ * the test's deadline is lifted past the `ms` the wait may take, and the test has its whole time again after. A wait inside another
+ * (the agent takes some of its own within an assert's time) never shortens that one: the deadline is the later of the two ends, and
+ * the outer one's again once the inner wait is over.
  */
 async function offTheClock<T>(ms: number, work: () => Promise<T>): Promise<T> {
   const store = current.getStore();
   const timeout = uses.timeout ?? options().timeout;
   if (store === undefined || timeout === 0) return work();
-  store.deadline.arm(ms + timeout);
+  const { deadline, lifted = 0 } = store;
+  const until = Date.now() + ms;
+  if (until <= lifted) return work();
+  deadline.arm(ms + timeout);
   try {
-    return await work();
+    return await current.run({ ...store, lifted: until }, work);
   } finally {
-    store.deadline.arm(timeout);
+    deadline.arm(Math.max(lifted - Date.now(), 0) + timeout);
   }
 }
 
@@ -312,7 +322,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     }
     return page;
   },
-  logIn: async (s) => {
+  logIn: async (s, info) => {
     const omniqa = options().omniqa;
     return async (account: string | { email: string; password: string }, o: LoginOptions = {}): Promise<string> => {
       if (omniqa.device !== undefined) throw new Error(`omniqa: logIn is not available on device project ${JSON.stringify(omniqa.device.platform)}: native apps have no login form at crawl.login_path`);
@@ -325,6 +335,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       if (fields === undefined) throw new Error(`omniqa: account ${JSON.stringify(account)} is not in product.yaml`);
       if (!own && !accountOn(product, account, omniqa.environment.name)) throw new Error(`omniqa: account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${omniqa.environment.name}`);
       const page = await s.get<PageLike>("page");
+      agents.get(info)?.elsewhere();
       try {
         return await expectLogin(page, urlFor(omniqa) as string, product.crawl.loginPath, fields, own ? SIGNED_UP : account, { ...o, ...(product.crawl.signedIn === undefined ? {} : { signedIn: product.crawl.signedIn }) });
       } catch (err) {
@@ -360,6 +371,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       }
       // With a mailbox, the account is the test's address: its letters are the test's to read.
       const address = product.mailbox === undefined ? undefined : (await s.get<Mail>("mail")).address();
+      agents.get(info)?.elsewhere();
       const { response, email, password, username, id } = await signUpWith(api, spec, overrides, where, address);
       if (!response.ok()) {
         // The product's answer says why (a missing field, a rate limit, a captcha); the generated credentials never leave the test.
@@ -405,10 +417,11 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
         made = own;
         s.cleanup(() => own.close());
       }
+      agents.get(info)?.elsewhere();
       return made.run(action, args);
     };
   },
-  mail: async (s) => {
+  mail: async (s, info) => {
     const omniqa = options().omniqa;
     // ponytail: web projects only; a device project would need its app to open a letter's link.
     const mailbox = (): Mailbox => {
@@ -419,11 +432,16 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       return box;
     };
     const page = async (): Promise<MailPage> => {
+      agents.get(info)?.elsewhere();
       const p = await s.get<PageLike>("page");
       return { goto: (url) => p.goto(url), url: () => p.url(), fillEmail: (address) => fillWho(p, "email", address), fillCode: (code) => fillCode(p, code) };
     };
+    const waiting = <T>(work: () => Promise<T>): Promise<T> => {
+      agents.get(info)?.elsewhere();
+      return offTheClock(MAIL_WAIT, work);
+    };
     // The project's folder: omniqa test runs its tests there.
-    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, linkedHosts: omniqa.environment?.linkedTests ?? [], page, waiting: (work) => offTheClock(MAIL_WAIT, work) });
+    return createMail({ mailbox, cwd: process.cwd(), url: () => urlFor(omniqa) as string, linkedHosts: omniqa.environment?.linkedTests ?? [], page, waiting });
   },
   api: async (s, info) => {
     const omniqa = options().omniqa;
@@ -504,11 +522,13 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       environment: environment.name,
       tier: environment.tier,
       explore: environment.explore,
-      replay: replays(environment, project.project),
+      replay: replays(environment, project.project, testGroup(info.tags)),
       heal: omniqa.heal,
+      firstRun: omniqa.firstRun,
       deny: environment.deny,
       mutations: environment.mutations,
       stepBudget: omniqa.stepBudget,
+      waiting: offTheClock,
       report: (message) => {
         note(info, message);
         // omniqa test --persist reads the heals and the steps explored on production back after the run: they become the commit message or the pull request body.
@@ -528,6 +548,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       // The executor model reads the executor's and the verifier's screenshots: its cap sizes them.
       maxImageEdge: modelFor(omniqa.models, "executor").maxImageEdge,
     });
+    agents.set(info, agent);
     if (device !== undefined) await device.open();
     s.cleanup(async () => {
       if (device !== undefined) {
@@ -596,8 +617,8 @@ export function fixtureNames(body: (...args: never[]) => unknown): string[] {
 
 // ---- the attempts loop: fresh fixtures per attempt, a deadline, the record for the parent ----
 
-/** The attempt's clock: `arm(ms)` (re)starts it, `race(p)` rejects what is racing when it runs out, `fail(err)` rejects it with an error of the test's that nothing awaited, `clear()` stops it. An `arm` after an expiry gives the next phase fresh time. */
-function createDeadline() {
+/** The attempt's clock: `arm(ms)` (re)starts it, `race(p)` rejects what is racing when it runs out, `fail(err)` rejects it with an error of the test's that nothing awaited, `clear()` stops it. An `arm` after an expiry gives the next phase fresh time. `step` says which step of the agent runs when it does, undefined where none. */
+function createDeadline(step: () => string | undefined) {
   let timer: NodeJS.Timeout | undefined;
   let waiting: ((err: unknown) => void)[] = [];
   const expire = (err: unknown): void => {
@@ -606,7 +627,11 @@ function createDeadline() {
   return {
     arm(ms: number): void {
       clearTimeout(timer);
-      if (ms > 0) timer = setTimeout(() => expire(new TestTimeout(`Test timeout of ${ms}ms exceeded.`)), ms);
+      if (ms <= 0) return;
+      timer = setTimeout(() => {
+        const at = step();
+        expire(new TestTimeout(`Test timeout of ${ms}ms exceeded${at === undefined ? "." : ` at ${at}`}`));
+      }, ms);
     },
     race<T>(work: Promise<T>): Promise<T> {
       return new Promise<T>((resolve, reject) => {
@@ -627,7 +652,8 @@ function createDeadline() {
   };
 }
 type Deadline = ReturnType<typeof createDeadline>;
-const current = new AsyncLocalStorage<{ info: TestInfo; deadline: Deadline }>();
+/** The test that runs; `lifted` is the end of the wait it is in, where that is not its time (`offTheClock`). */
+const current = new AsyncLocalStorage<{ info: TestInfo; deadline: Deadline; lifted?: number }>();
 /** The attempt that runs now (a file's tests run one at a time): what an error nothing awaited is the failure of. */
 let attempting: Deadline | undefined;
 if (run !== undefined) {
@@ -648,13 +674,14 @@ function slug(s: string): string {
   return words.length <= 60 ? words : `${words.slice(0, 53)}-${createHash("sha1").update(s).digest("hex").slice(0, 6)}`;
 }
 
-function createInfo(o: RunOptions, file: string, title: string, titlePath: string[], retry: number, repeat: number): TestInfo {
+function createInfo(o: RunOptions, file: string, title: string, titlePath: string[], tags: string[], retry: number, repeat: number): TestInfo {
   const rel = relative(o.testDir, file).replace(SPEC_FILE, "");
   const outputDir = join(o.rootDir, "test-results", `${slug(rel)}-${slug(titlePath.join(" "))}-${o.project}${repeat === 0 ? "" : `-repeat${repeat}`}${retry === 0 ? "" : `-retry${retry}`}`);
   rmSync(outputDir, { recursive: true, force: true });
   const info: TestInfo = {
     title,
     titlePath,
+    tags,
     file,
     project: { name: o.project, testDir: o.testDir },
     config: { rootDir: o.testDir },
@@ -686,14 +713,15 @@ const errorText = (err: unknown): string => (err instanceof TestTimeout ? `Error
 const outcome = (info: TestInfo, err: unknown): AttemptRecord["status"] => (info.expectedStatus === "skipped" ? "skipped" : err instanceof TestTimeout ? "timedOut" : "failed");
 
 /** A declared test, attempt after attempt until one passes or the retries are spent: each told to the runner as it ends. `id` is the test's place in the file. */
-async function attempts(id: number, title: string, titlePath: string[], body: Body, repeat: number): Promise<void> {
+async function attempts(id: number, title: string, titlePath: string[], tags: string[], body: Body, repeat: number): Promise<void> {
   const o = options();
   const file = specFile;
+  const retries = o.retries ?? defaultRetries(process.env, o.omniqa.environment, o.project, testGroup(tags));
   for (let retry = 0; ; retry++) {
-    const info = createInfo(o, file, title, titlePath, retry, repeat);
+    const info = createInfo(o, file, title, titlePath, tags, retry, repeat);
     live.set(info, (message) => tell({ type: "step", name: title, text: message }));
     const { scope, teardown } = createScope(info);
-    const deadline = createDeadline();
+    const deadline = createDeadline(() => agents.get(info)?.running());
     attempting = deadline;
     const started = Date.now();
     const timeout = uses.timeout ?? o.timeout;
@@ -727,7 +755,8 @@ async function attempts(id: number, title: string, titlePath: string[], body: Bo
     }
     // The film of an attempt that failed ends on the page as it was left: taken now, while there is a page.
     if (error !== undefined && info.status !== "skipped" && info.status !== "passed") await filming.get(info)?.film.ended(errorText(error)).catch(() => undefined);
-    // The fixtures go while the status is known (a failure keeps its screenshot); closing the context settles a stuck action. A teardown that hangs gets a minute, then is reported.
+    // The fixtures go while the status is known (a failure keeps its screenshot); closing the context settles a stuck action. A teardown that hangs gets a minute, then is reported, and not as the step a timeout left behind.
+    agents.delete(info);
     deadline.arm(60_000);
     let undone: unknown[];
     try {
@@ -754,8 +783,9 @@ async function attempts(id: number, title: string, titlePath: string[], body: Bo
     const status = info.status ?? "failed";
     const record: AttemptRecord = { file, title, titlePath, project: o.project, retry, status, durationMs: Date.now() - started, ...(error === undefined || status === "skipped" ? {} : { error: errorText(error) }), annotations: info.annotations, attachments: info.attachments };
     if (status === "failed" || status === "timedOut") writeFilm(o, info, repeat);
-    tell({ type: "attempt", test: id, record });
-    if (status === "skipped" || status === "passed" || retry >= o.retries) return;
+    const last = status === "skipped" || status === "passed" || retry >= retries;
+    tell({ type: "attempt", test: id, record, last });
+    if (last) return;
   }
 }
 
@@ -784,7 +814,7 @@ function writeFilm(o: RunOptions, info: TestInfo, repeat: number): void {
 /** A test declared skipped (test.skip(title, fn), test.fixme, a skip at file or block level): one skipped record, no fixtures. */
 function skipped(id: number, title: string, titlePath: string[], reason: string): void {
   const record: AttemptRecord = { file: specFile, title, titlePath, project: options().project, retry: 0, status: "skipped", durationMs: 0, annotations: [{ type: "skip", description: reason }], attachments: [] };
-  tell({ type: "attempt", test: id, record });
+  tell({ type: "attempt", test: id, record, last: true });
 }
 
 /**
@@ -839,7 +869,7 @@ function register(title: string, opts: TestOptions, body: Body, mark: { skip?: s
   }
   const skip = uses.skip?.reason ?? mark.skip;
   // The attempts' deadline bounds every phase (test.setTimeout moves it), so a stuck action settles when the context closes.
-  for (let i = 0; i < o.repeatEach; i++) declared.push({ title, only: mark.only === true, run: skip === undefined ? (id) => attempts(id, title, titlePath, body, i) : async (id) => skipped(id, title, titlePath, skip) });
+  for (let i = 0; i < o.repeatEach; i++) declared.push({ title, only: mark.only === true, run: skip === undefined ? (id) => attempts(id, title, titlePath, tags, body, i) : async (id) => skipped(id, title, titlePath, skip) });
 }
 
 function testFn(title: string, a?: TestOptions | Body, b?: Body): void {

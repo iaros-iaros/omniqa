@@ -163,13 +163,14 @@ function decide(role: string, prompt: string, answers: { writerAnswer: unknown; 
 }
 
 /**
- * An executor decision as a model that reads the screenshot answers it, when the request's schema asks for a point: x and y it already
- * has stay; an element's are the centre of its marker in the screenshot (see MARKERS); without an element or a marker, -1.
+ * A decision or a verification as a model that reads the screenshot answers it, when the request's schema asks for a point: x and y it
+ * already has stay; an element's are the centre of its marker in the screenshot (see MARKERS); without an element or a marker, -1.
  */
-/** A strict-mode model fills every field of a verdict: a scripted one that leaves needsHuman out means false. */
-function withNeedsHuman(answer: unknown, schema: { properties?: Record<string, unknown> } | undefined): unknown {
-  if (!("needsHuman" in (schema?.properties ?? {})) || typeof answer !== "object" || answer === null || "needsHuman" in answer) return answer;
-  return { ...answer, needsHuman: false };
+/** A strict-mode model fills every field of its answer: a verdict that leaves needsHuman out, or a verification that leaves pending out, means false. */
+function withFlags(answer: unknown, schema: { properties?: Record<string, unknown> } | undefined): unknown {
+  if (typeof answer !== "object" || answer === null) return answer;
+  const leftOut = ["needsHuman", "pending"].filter((flag) => flag in (schema?.properties ?? {}) && !(flag in answer));
+  return leftOut.length === 0 ? answer : { ...answer, ...Object.fromEntries(leftOut.map((flag) => [flag, false])) };
 }
 
 function withPoint(decision: unknown, schema: { properties?: Record<string, unknown> } | undefined, image: Buffer | undefined): unknown {
@@ -220,8 +221,8 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
         res.end(JSON.stringify({ error: { message: state.failStatus === 402 ? "insufficient credits" : "failed on purpose", code: state.failStatus } }));
         return;
       }
-      const answer = withNeedsHuman(decide(role, prompt, state), response_format?.json_schema?.schema);
-      res.end(JSON.stringify({ model: asked, choices: [{ message: { content: JSON.stringify(role === "executor" ? withPoint(answer, response_format?.json_schema?.schema, images[0]) : answer) } }], usage: FAKE_USAGE }));
+      const answer = withFlags(decide(role, prompt, state), response_format?.json_schema?.schema);
+      res.end(JSON.stringify({ model: asked, choices: [{ message: { content: JSON.stringify(withPoint(answer, response_format?.json_schema?.schema, images[0])) } }], usage: FAKE_USAGE }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -253,14 +254,12 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
   };
 }
 
-/** A project directory that `omniqa init` set up against `siteUrl`, with every model role served by `models`. It replays its recordings on every project (`replay: true`, the cached mode the suite counts model calls against); `--no-replay` runs it agentically. */
+/** A project directory that `omniqa init` set up against `siteUrl`, with every model role served by `models`. It replays its recordings on every project, as init writes it (the cached mode the suite counts model calls against); `--no-replay` runs it agentically. */
 export async function fakeProject(siteUrl: string, models: FakeModelServer, name = "Shop"): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-fake-"));
   await linkOmniqa(dir);
   const init = await runCli(["init", "--yes", "--name", name, "--url", siteUrl, "--provider", "openai-compatible", "--model", "fake", "--base-url", models.url, "--key-env", "OPENAI_API_KEY"], dir);
   if (init.code !== 0) throw new Error(init.stderr);
-  const yaml = join(dir, ".omniqa", "product.yaml");
-  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/replay: \{ desktop: false \}/g, "replay: true"));
   await writeFile(join(dir, "package.json"), '{ "name": "fake-tests", "private": true, "type": "module" }\n');
   await writeFile(join(dir, ".env"), "OPENAI_API_KEY=fake\n");
   return dir;

@@ -47,8 +47,20 @@ export interface DoEntry {
 
 export interface AssertEntry {
   claim: string;
-  /** Visible text the model quoted as proof. Replay passes while it is still on the page. */
+  /**
+   * Visible text the model quoted as proof: a replay passes while it is still on the page. An assert that waits for a result has
+   * what appeared in its place (`readAppeared`), since the words of a generated result are others on every run.
+   */
   evidence: string;
+}
+
+/** What came of a result, with nothing of what it says: so many more blocks of one kind than before the step that started it, and the kinds that came meanwhile and are gone again (a loader, typing dots). */
+export interface Appeared {
+  count: number;
+  kind: string;
+  /** How many of the kind the page had already when that step acted: a replay does the step on a page that is as far. Left out where it had none, and unknown in evidence written before it was kept. */
+  before?: number;
+  gone: string[];
 }
 
 export type Entry = DoEntry | AssertEntry;
@@ -147,6 +159,22 @@ export function describeAction(action: Action): string {
   return `${action.verb}${target}${value}`;
 }
 
+/** A kind of a page's elements as an engine names it: an attribute's value is quoted as JSON quotes a string and a class name escaped as CSS escapes it, so neither ends its kind early. */
+const KIND = String.raw`(?:"(?:[^"\\]|\\.)*"|\\.|[^\s"\\,;])+`;
+const APPEARED = new RegExp(`^appeared: ([1-9]\\d*) × (${KIND})(?:, ([1-9]\\d*) before)?(?:; gone: (${KIND}(?:, ${KIND})*))?$`);
+
+/** What appeared as an assert's evidence: `appeared: 1 × div[data-testid="reply"], 2 before; gone: div[data-testid="typing"], span.dots`. */
+export const appearedText = ({ count, kind, before = 0, gone }: Appeared): string => `appeared: ${count} × ${kind}${before === 0 ? "" : `, ${before} before`}${gone.length === 0 ? "" : `; gone: ${gone.join(", ")}`}`;
+
+/** The evidence `appearedText` wrote, read back; undefined for the words of a page. */
+export function readAppeared(evidence: string): Appeared | undefined {
+  const [, count, kind, before, gone] = APPEARED.exec(evidence) ?? [];
+  return kind === undefined ? undefined : { count: Number(count), kind, ...(before === undefined ? {} : { before: Number(before) }), gone: gone?.match(new RegExp(KIND, "g")) ?? [] };
+}
+
+/** An assert's evidence as a line prints it: the page's words in quotes, what appeared as it is. */
+export const describeEvidence = (evidence: string): string => (readAppeared(evidence) === undefined ? JSON.stringify(evidence) : evidence);
+
 /** `tests/auth/login.e2e.ts` -> `tests/__recordings__/auth/login.json`. */
 export function recordingPath(testDir: string, testFile: string): string {
   const rel = relative(testDir, testFile).replace(/(\.e2e|\.spec|\.test)?\.[cm]?[jt]sx?$/, "");
@@ -157,12 +185,15 @@ export interface RecordingStore {
   get(title: string, key: string): Entry | undefined;
   set(title: string, key: string, entry: Entry): Promise<void>;
   /**
-   * Whether this project wrote the actions it reads for a step: the default project always, another project only where the step has a
-   * layer of its own. A store without it owns every step.
-   * ponytail: a project on the default's actions is held to the reactions recorded there and fills in none, so a reaction one screen
-   * shows and another hides fails the step on the other; a reaction per project layer if that bites.
+   * Whether this project wrote what it reads for a step, a do's actions or an assert's evidence: the default project always, another
+   * project only where the step has a layer of its own. A store without it owns every step.
+   * ponytail: on an ordinary run a project on the default's actions is held to the reactions recorded there and fills in none, so a
+   * reaction one screen shows and another hides fails the step on the other. A test's first run on the project records such a step for
+   * it (`AgentOptions.firstRun`); a reaction per project layer if a test that never had that run is bitten.
    */
   owns?(title: string, key: string): boolean;
+  /** What is recorded at a step's place in the test, whatever the step's words were: a step that runs is not told the words of the next. A store without it does not say what comes next. */
+  at?(title: string, index: number): Entry[];
 }
 
 async function readRecording(file: string): Promise<Recording> {
@@ -244,10 +275,8 @@ export async function openRecording(file: string, project?: RecordingProject): P
   let data = await readRecording(file);
   return {
     get: (title, key) => view(data[title]?.[key], layer),
-    owns: (title, key) => {
-      const stored = data[title]?.[key];
-      return layer === undefined || (stored !== undefined && "intent" in stored && stored.projects?.[layer] !== undefined);
-    },
+    owns: (title, key) => layer === undefined || data[title]?.[key]?.projects?.[layer] !== undefined,
+    at: (title, index) => Object.entries(data[title] ?? {}).flatMap(([key, stored]) => (key.startsWith(`${index}:`) ? (view(stored, layer) ?? []) : [])),
     async set(title, key, entry) {
       // ponytail: read-modify-write without a lock; two writers in the same millisecond can still race, use a lockfile if it bites.
       data = await readRecording(file);

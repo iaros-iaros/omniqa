@@ -31,6 +31,12 @@ export interface QueryRoot {
   frameLocator(selector: string): FrameLocatorLike;
 }
 
+/** `before` runs once the element is there and takes the action, right before the action, and again where it is tried again. */
+interface ActionOptions {
+  timeout?: number;
+  before?: () => Promise<unknown>;
+}
+
 export interface LocatorLike extends QueryRoot {
   first(): LocatorLike;
   nth(index: number): LocatorLike;
@@ -42,22 +48,24 @@ export interface LocatorLike extends QueryRoot {
   boundingBox(options?: { timeout?: number }): Promise<{ x: number; y: number; width: number; height: number } | null>;
   waitFor(options?: { state?: "attached" | "detached" | "visible" | "hidden"; timeout?: number }): Promise<void>;
   getAttribute(name: string, options?: { timeout?: number }): Promise<string | null>;
-  evaluate<R>(fn: (element: any, arg: any) => R, arg?: unknown): Promise<R>;
+  evaluate<R>(fn: (element: any, arg: any) => R, arg?: unknown, options?: { timeout?: number }): Promise<R>;
   evaluateHandle(fn: (element: any, arg: any) => unknown, arg?: unknown): Promise<JSHandleLike>;
-  click(options?: { timeout?: number }): Promise<void>;
-  fill(value: string, options?: { timeout?: number }): Promise<void>;
+  click(options?: ActionOptions): Promise<void>;
+  fill(value: string, options?: ActionOptions): Promise<void>;
   clear(options?: { timeout?: number }): Promise<void>;
-  press(key: string, options?: { timeout?: number }): Promise<void>;
+  press(key: string, options?: ActionOptions): Promise<void>;
   check(options?: { timeout?: number }): Promise<void>;
-  uncheck(options?: { timeout?: number }): Promise<void>;
+  uncheck(options?: ActionOptions): Promise<void>;
   isChecked(options?: { timeout?: number }): Promise<boolean>;
-  selectOption(values: string | { label?: string; value?: string }, options?: { timeout?: number }): Promise<string[]>;
-  setInputFiles(files: string | string[], options?: { timeout?: number }): Promise<void>;
+  selectOption(values: string | { label?: string; value?: string }, options?: ActionOptions): Promise<string[]>;
+  setInputFiles(files: string | string[], options?: ActionOptions): Promise<void>;
 }
 
 export type FrameLocatorLike = QueryRoot;
 
 export interface FrameLike extends QueryRoot {
+  /** The document the frame shows: another one after every navigation that brought a page. */
+  readonly documentId: string;
   evaluate<R>(fn: (arg: any) => R, arg?: unknown): Promise<R>;
   evaluateHandle(fn: (arg: any) => unknown, arg?: unknown): Promise<JSHandleLike>;
   url(): string;

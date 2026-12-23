@@ -13,7 +13,8 @@ const USAGE = `omniqa coverage [--tree] [--json] [--md] [--page] [--tier dev|pro
   What is covered, from the test files first (every test() with its plan id, tags and recorded steps, hand-written ones
   included), the plan second (feature, tier, priority, knowledge and routes) and the state (the last run's result):
   Product → scheme part → feature → test file → test, then what no case cites (scheme parts, crawled routes, endpoints)
-  and the counts per status, tier and priority.
+  and the counts per status, tier and priority. The line of a case that needs a human ends with why, which is what the
+  comment above its test.fixme says.
 
   At a terminal the coverage opens as a page in your browser (--page); --tree prints the tree here instead, as does a run
   without a person at the terminal (piped or redirected output, CI, OMNIQA_NO_OPEN=1) and one narrowed by --tier or --feature.
@@ -58,7 +59,7 @@ export async function startCoverageServer(cwd: string, env: NodeJS.ProcessEnv, o
       "/add": async (body) => {
         const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
         if (typeof b.suite !== "string" || typeof b.title !== "string" || b.title.trim() === "") return { status: 400, body: { message: "expected { suite, title, type?, tier?, tags?, priority?, note? }" } };
-        // The form stands in a group: its tier (dev where it sends none), its kind and its tag are the case's; without a tag the case takes the ones its suite shares.
+        // The form stands in a group: its tier (dev where it sends none), its kind and its tag are the case's; without a tag the case takes the one its suite shares.
         const tier = tierOf(b.tier);
         if (b.tags !== undefined && (!Array.isArray(b.tags) || b.tags.some((t) => typeof t !== "string" || !TAG.test(t)))) return { status: 400, body: { message: "tags must be tags: @ and lowercase letters, digits and dashes (@auth, @check-out)" } };
         const addition: CaseAddition = { suite: b.suite, title: b.title, ...(CASE_TYPES.includes(b.type as CaseType) ? { type: b.type as CaseType } : {}), ...(tier === undefined ? {} : { tiers: [tier] }), ...(b.tags === undefined ? {} : { tags: b.tags as string[] }), ...(PRIORITIES.includes(b.priority as Priority) ? { priority: b.priority as Priority } : {}), ...(typeof b.note === "string" ? { note: b.note } : {}) };

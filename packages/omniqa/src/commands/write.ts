@@ -3,22 +3,21 @@ import { join, relative, sep } from "node:path";
 import { stderr, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { addUsage, budgeted, BudgetExceeded, CASE_TYPES, caseTier, COVERAGE_FILE, createModels, currentBranch, writeCoverageFile, inCi, loadConfig, loadProduct, openTranscript, PRODUCT_FILE, parseProposals, paymentRequired, planPath, providerStops, PRIORITIES, readPlan, README_FILE, readmeHasBlock, recordingPath, redactor, renderOutcome, RUNS_DIR, SCHEME_IMAGE, SCHEME_PAGE, secretValues, selectEnvironment, TIERS, tierOf, transcriptName, writePlan, ZERO_USAGE, type CaseType, type ModelError, type Priority, type ProposalOutcome, type PlanCase, type Tier, productSecrets, ACCEPTED_FILE, readAccepted, readState, recordOnboarding, writeState } from "@omniqa/core";
-import { authFile, CASE_BUDGET, createWriter, removeTest, selectCases, setCaseStatus, suiteFile, unselected, writingEnvironment, type CaseFilter, type Selected, type Writer, type WriteResult } from "../writer.ts";
+import { authFile, createWriter, removeTest, ROUND_BUDGET, selectCases, setCaseStatus, suiteFile, unselected, WRITER_ROUNDS, writingEnvironment, type CaseFilter, type Selected, type Writer, type WriteResult } from "../writer.ts";
 import { persistChanges, selectGitHost } from "./persist.ts";
 import { hasKnowledge, indexProject } from "./reindex.ts";
 import { runEnv } from "./test.ts";
 import { caseProject } from "../devices.ts";
 import { terminalSinks } from "../progress.ts";
 
-export const DEFAULT_WRITE_BUDGET = 400;
 /**
- * The default budget of a run expects the worst: every selected case at its cap (CASE_BUDGET), at least DEFAULT_WRITE_BUDGET. A
- * written case costs about 35 calls, so a run usually ends far below it, and no selection of cases is stopped by the default before
- * each had its cap: --budget is for capping the spend lower, never needed to finish.
- * ponytail: a case's last first run is charged after it ran, so a case can end a few calls over its cap; a run in which every case
- * does that could still meet this budget at its very end. Hand the first run the case's remaining calls (omniqa test --max-calls) if one ever does.
+ * The default budget of a run expects the worst: every round of every selected case at its cap (ROUND_BUDGET). A written case costs
+ * about 35 calls, so a run usually ends far below it, and no selection of cases is stopped by the default before each had its
+ * rounds: --budget is for capping the spend lower, never needed to finish.
+ * ponytail: a round's first runs and its reviewer's call come on top of its cap, so a run in which every round is at it could still
+ * meet this budget at its very end. Count them in here if one ever does.
  */
-export const writeBudget = (cases: number): number => Math.max(DEFAULT_WRITE_BUDGET, CASE_BUDGET * cases);
+export const writeBudget = (cases: number): number => ROUND_BUDGET * WRITER_ROUNDS * cases;
 
 const USAGE = `omniqa write [--suite <slug>] [--case <id>] [--priority P0|P1|P2] [--tier dev|prod] [--type e2e|api] [--env <name>] [--project <name>] [--budget N] [--persist|--no-persist] [--dry-run]
 omniqa write --selected [--env <name>] [--project <name>] [--budget N] [--dry-run]
@@ -36,9 +35,9 @@ omniqa write --selected [--env <name>] [--project <name>] [--budget N] [--dry-ru
   --env <name>            The environment for the cases of its tier: the dev ones, or the prod ones where it explores
                           (default: each tier's first exploring environment)
   --project <name>        The omniqa.config.ts project for the session and the first run (default: the first one)
-  --budget N              Model calls at most for this run. The default expects the worst, ${CASE_BUDGET} calls for every selected case (each case's cap)
-                          and at least ${DEFAULT_WRITE_BUDGET}, so a run is not stopped by it; a lower N caps the spend, and the run stops cleanly
-                          when it is reached; a case that reaches ${CASE_BUDGET} calls ends on its own (needs a human with its last reviewed draft, else failed) and the run goes on
+  --budget N              Model calls at most for this run. The default expects the worst, ${writeBudget(1)} calls for every selected case (${WRITER_ROUNDS} rounds,
+                          each at its cap of ${ROUND_BUDGET}), so a run is not stopped by it; a lower N caps the spend, and the run stops cleanly
+                          when it is reached; a round whose writer and session reach ${ROUND_BUDGET} calls ends its case (needs a human, with its last reviewed draft if it has one) and the run goes on
   --persist, --no-persist Commit the written tests, recordings and plan on the branch under test, or open a PR (default: on in CI)
   --dry-run               List the cases in writing order and stop
   --selected              The tests chosen on a pull request: the cases ticked under "Proposed tests" in the description of the

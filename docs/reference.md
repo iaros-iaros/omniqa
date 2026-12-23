@@ -29,7 +29,7 @@ Every command, file and switch in detail. Start with the [README](../README.md) 
 | `omniqa crawl` | read-only crawl into `.omniqa/knowledge/crawl/*.md`, logged in as the crawl account, diffed on re-crawl; a walk that cannot be made (the base url does not load, its start page answers a 4xx or a 5xx or sends the visitor to another site, `crawl.exclude` or the deny list keeps the crawl from it, the account has a password and does not sign in) writes nothing, keeps the earlier crawl, says why and exits 1 |
 | `omniqa index` | rebuild `.omniqa/index.sqlite` (also done before every `omniqa test` and before the tests of every `omniqa sync`) |
 | `omniqa status` | environments with tiers, projects, every test file with its titles and recorded steps, the knowledge base and its index with the knowledge commit, the scheme state and the section counts, the plan (suites, cases by tier, priority and type; written, skipped and needs-human per suite and tier; approved or draft), the last runs, the last sync with its counts, the pending changes, the coverage counts line; `--json` |
-| `omniqa coverage` | what is covered: scheme part → feature → test file → test with status, tags, recorded steps and last result, the uncovered parts, routes and endpoints, the counts; at a terminal as a page in your browser, a card per tier, then per kind, then the tests by tag with an Add test form per group (`--page` asks for it anywhere), else as the tree (`--tree` at a terminal; a piped or redirected output, CI, `OMNIQA_NO_OPEN=1`, `--tier` and `--feature` get it); `--json`, `--md` (`tests/coverage.md`), `--port`, `--timeout` |
+| `omniqa coverage` | what is covered: scheme part → feature → test file → test with status, tags, recorded steps and last result, why a case needs a human, the uncovered parts, routes and endpoints, the counts; at a terminal as a page in your browser, a card per tier, then per kind, then the tests by tag with an Add test form per group (`--page` asks for it anywhere), else as the tree (`--tree` at a terminal; a piped or redirected output, CI, `OMNIQA_NO_OPEN=1`, `--tier` and `--feature` get it); `--json`, `--md` (`tests/coverage.md`), `--port`, `--timeout` |
 | `omniqa scheme` | the product scheme as a page in the browser, `.omniqa/knowledge/scheme.html`, written without a model call from `scheme.md`, the repo maps, the crawl and the plan: the tiers (frontend, backend, datastore, third party) as blocks on a board (fitted to the window as it opens; a scroll or a pinch zooms it, a drag moves it, `Fit` brings the whole back), each opening into its parts with the arrows between them, each part into what it does, who it talks to and why, its pages and routes, the endpoints it serves, its entities and its tests with their status; refreshed wherever the README block is and committed with it; `--no-open` writes it only |
 | `omniqa doctor` | Bun, config and `product.yaml` load, the env var each model role needs (names, never values), the pinned Chrome for Testing (installed and starts) and the tier of each web project (what a descriptor emulates; the pinned Firefox, installed and starting, of a project on a Firefox descriptor; `adb`, the device and Chrome's version of an `android` project), agent-device with the device and the app of each device project (a browser app's line names its tier), the git remote (a repository without one yet is information, not a problem: `git remote add origin <url>` before the first persisting run) and the git-host tokens when persistence or a changelog is configured (with a changelog also, as information, whether `PRODUCT_REPO_TOKEN` and `SLACK_WEBHOOK_URL`, or the names `changelog.tokenEnv` and `notify.webhookEnv` give instead, are set), index and `.omniqa/instructions.md`; exit 1 with the problems. With a changelog it ends with the three setup steps of the deploy flow as `omniqa init` printed them, the QA repository's path read off the remote and where the product deploys from off the stored answers. In a folder without `omniqa.config.ts` it checks the machine instead (Bun, the omniqa build and whether it predates the sources, the pinned Chrome, git, what native apps need on this host, the model key the default config reads) and ends with `run omniqa init here to start a project`; with a deploy job and without the job that writes the tests chosen on a pull request, one more line names `omniqa init --jobs` |
 | `omniqa migrate` | moves a project written for the Playwright runner: relative imports in the test files get their `.ts` extension (the form OmniQA writes them in), types imported from `@playwright/test` come from `omniqa/test`, init's `playwright.config.ts` is deleted, and the lines using what the runner does not offer (`expect.soft`, `toHaveScreenshot`, `toMatchSnapshot`, `toMatchAriaSnapshot`, `test.describe.configure`, `test.slow`, `beforeAll`, `afterAll`) are listed; `omniqa doctor` points at it while something is left |
@@ -44,10 +44,10 @@ Every command, file and switch in detail. Start with the [README](../README.md) 
 ```bash
 omniqa init                                       # the interview, the plan, the knowledge base, the review page, the suites
 omniqa plan review                                # uncheck what should not be covered, then Apply
-omniqa write --priority P0 --tier dev             # the P0 cases that run on the dev tier, budget 160 model calls a case (at least 400)
-omniqa test                                       # the dev tests (tests/dev) on the first dev environment, agentic: about 2 to 4 model calls per e2e test
-omniqa test dev --env staging --replay            # the same tests on staging, replayed from their recordings, keyless
-omniqa test prod                                  # the prod tests (tests/prod) on the first production environment, agentic there too (explore: false replays only)
+omniqa write --priority P0 --tier dev             # the P0 cases that run on the dev tier, budget 480 model calls a case (three rounds of 160)
+omniqa test                                       # the dev tests (tests/dev) on the first dev environment, replayed from their recordings: no model call and no key, unless a step misses
+omniqa test dev --env staging --no-replay         # the same tests on staging, agentic: about 2 to 4 model calls per e2e test
+omniqa test prod                                  # the prod tests (tests/prod) on the first production environment, replayed there too (with explore: false a miss fails and nothing heals)
 omniqa test prod api @auth                        # of those, the API tests tagged @auth
 omniqa test --env production                      # the prod tests: an environment's tier is the folder a run takes
 omniqa test tests/prod/e2e/landing.e2e.ts         # one file, on the environment of its folder's tier
@@ -86,7 +86,7 @@ says so. Other keys of `omniqa.config.ts`:
 | Key | Default | Effect |
 |---|---|---|
 | `testDir` | `tests` | where the tests, their recordings, the plan and the coverage live |
-| `testIdAttribute` | `data-testid` | the attribute read as an element's test id: where an element has one, a recorded step can find it by that |
+| `testIdAttribute` | `data-testid` | the attribute read as an element's test id: where an element has one, a recorded step can find it by that, and [an assert that waits](#what-the-executor-sees) tells its block from others by it |
 | `scope` | `{ e2e: true, api: false, visual: false }` | the kinds of tests that are planned and written; `e2e` is always on (a `false` there is read and changes nothing); on a project that exists, `omniqa add api` and `omniqa add visual` set `api` and `visual` with what each kind needs |
 | `engines` | `["web"]` | the one value this version takes; a native app is a project with a `platform` ([docs/devices.md](devices.md)) |
 
@@ -282,7 +282,7 @@ the terminal's width, 100 characters at most; the few colours are off on a pipe 
 | `approval` | the plan as a table, where the stage before has not just printed it (suites, cases, the tiers that have cases, the priorities, the types once a case is not an e2e one, the statuses once a case is written, skipped or needs a human, the reviewer's verdict with the first sentence of its evidence, what the planner left out), then the answer: at a terminal (stdin a TTY, `OMNIQA_NO_OPEN` unset) the plan review page (below) opens in your browser with an Approve button, and the terminal says where it is (`› Review and approve it at http://127.0.0.1:<port>/ (opened in your browser)`, with what the buttons do under it): unchecked cases become `skipped`, feedback is one more planner round after which the page reopens with the revised plan, Cancel or 30 minutes leave the draft on disk; otherwise (piped input, `OMNIQA_NO_OPEN=1`) the question `Approve this plan? [y/N/feedback]`: `y` approves (`plan.approvedAt` in state.json), free text is one more planner round with that feedback and the question repeats, `N` or EOF leaves the draft on disk; `--approve` approves without either |
 | `keys` | `omniqa doctor`, then the `.env` lines still needed (names only: model keys, account fields, git-host and device tokens); stops here until they are set; it leads to `knowledge` where there is no build yet, or the build was made before an account was added, and to `tests` otherwise |
 | `knowledge` | `omniqa knowledge build` (below); `omniqa init` goes on from the keys gate into it and into `tests` when it completes; a build the budget stopped keeps the stage, and so does one that found no site to crawl (it is down, or an account does not sign in). A build stopped or failed after its walks names the command that goes on without them (`omniqa knowledge build --skip-static --skip-crawl --budget 160`); `omniqa init` run after that command finished takes its build for the stage's own (`built since by omniqa knowledge build (…); nothing is built again`, under the stage's header) and goes on into `tests` |
-| `tests` | `Review the plan in your browser? [Y/n]` (the page below; `n` or EOF skips it), then `omniqa write` for the dev cases, and after a question for the prod ones, on a production environment that explores (all priorities, the default budget: 160 model calls a case, each case's cap, and at least 400); the stage moves to `done` and prints the `omniqa test dev` and `omniqa test prod` commands; a run the budget stopped keeps the stage, and so does one in which a case failed (a model that does not answer, a site that is down): it ends with `omniqa init: stage tests: N cases failed …` and exit 1, and the next `omniqa init` writes what is still planned, or leaves out what you untick on the review page; a case that needs a human is written (a `test.fixme`) and holds nothing up |
+| `tests` | `Review the plan in your browser? [Y/n]` (the page below; `n` or EOF skips it), then `omniqa write` for the dev cases, and after a question for the prod ones, on a production environment that explores (all priorities, the default budget: 480 model calls a case, three rounds at their cap of 160); the stage moves to `done` and prints the `omniqa test dev` and `omniqa test prod` commands; a run the budget stopped keeps the stage, and so does one in which a case failed (a model that does not answer, a site that is down): it ends with `omniqa init: stage tests: N cases failed …` and exit 1, and the next `omniqa init` writes what is still planned, or leaves out what you untick on the review page; a case that needs a human is written (a `test.fixme`) and holds nothing up |
 | `done` | prints the commands per tier again |
 
 The `plan` stage needs the writer's and reviewer's key in `.env`: an interactive run names it and waits, re-reading `.env`
@@ -319,23 +319,25 @@ Tiers: dev, prod
 ```
 
 One table per suite; a case has an id (`<suite>-<n>`), a title, a type (`e2e` or `api`), a priority (`P0`, `P1`, `P2`),
-the one tier it runs on (`dev` or `prod`), its tags, the devices its test runs on (an e2e case: [devices](#the-devices-of-a-test);
+the one tier it runs on (`dev` or `prod`), its tag, the devices its test runs on (an e2e case: [devices](#the-devices-of-a-test);
 an api case has none), `read-only` or `mutating`, preconditions (account role, data), the
 knowledge sections and routes it depends on, a status and, once written, its test file. A case runs on one tier: a stage
 and production are two products to test, so the dev tier is planned broadly and the prod tier with the critical journeys
 alone, and a journey wanted on both is two cases with their own ids (two cases of a suite may carry one title on
-different tiers). The tags are the groups a case belongs to (`@cart`, `@auth`): the planner gives every case one to
-three, the same tag for the same area of the product in every suite, kind and tier, and a tag is `@` and lowercase
-letters, digits and dashes. The statuses: `planned`; `written` (the writer wrote and the reviewer
+different tiers). A case's tag is its group (`@cart`, `@auth`): the planner gives every case one, the area of the product
+it belongs to most, the same tag for the same area in every suite, kind and tier, and a tag is `@` and lowercase
+letters, digits and dashes. A row of an earlier OmniQA's plan, or one a hand edited, may carry several (`@cart @auth`):
+it loads and runs as before, and the first is its group. The statuses: `planned`; `written` (the writer wrote and the reviewer
 approved its test, `file` names it); `skipped` (unchecked on the plan review page: the writer
 writes it only when `--case` names it, a re-plan never reintroduces it, `checkPlan` ignores it; or accepted in `tests/accepted-cases.yaml`, [Test writer](#test-writer)); `needs-human` (the reviewer never approved it: its test is a `test.fixme`
 with the last feedback as a comment; or the writer ended without a test, and the row names no file). A re-plan keeps the id, the title as it was spelled, the status and the file of every
 case whose title and tier match a case of the previous plan (one of its own suite first, then of any other), its devices, and the tags of one that has its test, gives a case that
 plan did not have its suite's next free number, never one a case keeps or a test on disk carries (`omniqa plan add` and a
 sync's proposals number the same way), and re-appends a skipped case the planner dropped; the planner's prompt lists
-the skipped titles as excluded.
+the skipped titles as excluded. A case without a test whose row carried several tags has one after a re-plan, the first,
+so it stays in its group.
 Edit it by hand freely: the parser matches columns by their header names, ignores bold and backticks, gives a row without
-an id its suite's next free number and skips sections without a table. `write_plan` validates a plan before it is written: a mutating case cannot run on a
+an id its suite's next free number and skips sections without a table. `write_plan` validates a plan before it is written: every case carries one tag, a mutating case cannot run on a
 production tier whose environments are read-only, `api` cases need `scope.api`, every case names a knowledge section (an
 existing file under `.omniqa/knowledge`) or a route, and tiers must exist among the environments. Its optional `leftOut`,
 what the plan leaves out, is no part of the file: `state.json` keeps it (`plan.leftOut`), absent where there is none.
@@ -428,6 +430,10 @@ plan status; a test on disk whose row still says `planned` is a draft the writer
 e2e test that does not read as a user flow (a `page.goto` after its first step, a url checked by a pattern instead of a
 path, a `do` recorded as a navigation to an address) ends its line with `not a user flow` and is listed under "Not user
 flows" with why and the `omniqa write --case` command that rewrites it; `omniqa status`'s coverage line ends with their ids.
+The line of a case that needs a human ends with why: `… · last: skipped 2026-10-22 · why: the cart line is not named`, cut
+at a word past 160 characters (`--json` has it whole). That is what the `// needs a human: …` comment directly above its
+`test.fixme` says: the test file is committed, so a laptop and a CI job write the same `tests/coverage.md`. A case whose
+writer left no test and a fixme written by hand without that comment have no such end.
 Below the tree, what no case cites: scheme parts (a frontend no feature's routes belong to, a backend no api case requests, a data
 store or third party nothing reaches directly), crawled routes (with the page title; "cited only by skipped …" when only
 a skipped case named it) and the endpoints of `api/endpoints.md` no api case requests (by the `METHOD /path` in a case
@@ -446,7 +452,8 @@ they stand, a level at a time as on the plan review page: a card per tier with w
 the tests of files outside both tier folders, which run on every environment), which opens a card per kind, which opens
 the kind's groups, each a panel that folds, shut until clicked: the tag its tests carry first with the features they come
 from, or their feature where they carry no tag. In a panel each test file heads its tests, each a row with its status and priority as labels, the tags it carries
-besides its group's, its line in the file, its recorded steps and its last run. Then the uncovered list. A group of e2e
+besides its group's, its line in the file, its recorded steps and its last run; a case that needs a human says why under
+its title, the whole reason however long. Then the uncovered list. A group of e2e
 or api tests has an Add test line that unfolds a form (title, priority, a note): the case joins the group's suite on the
 tier and with the kind and the tag of where the form stands. Apply appends
 the case to `tests/plan.md` as `planned` with the suite's next id, the note as its precondition and `knowledge:
@@ -457,7 +464,7 @@ and prints the `omniqa write --case <id>` command in the terminal and on the pag
 (default 30) end the page. `omniqa plan add "<suite-slug>: <title>" [--type e2e|api] [--tier dev|prod]
 [--tag @name]... [--priority P0|P1|P2] [--note "…"]` does the same from the terminal (a new slug creates the suite; a
 dev case is marked mutating, a prod case read-only; `--tier` names the one tier, and without `--tag` the case takes the
-tags every case of its suite carries), the QA agent's `propose_plan({ add })` from a
+tag every case of its suite carries; with more than one `--tag` it carries them all, and the first is its group), the QA agent's `propose_plan({ add })` from a
 conversation, and `omniqa write --case a,b` writes the additions like any other planned case.
 
 ## Project README
@@ -528,7 +535,7 @@ from `agent.do` and `agent.assert` steps, `expect` on the url and the title, the
 as the case states it, typed as `do` steps when no password is involved: a seeded user's phone and one-time code)
 (a `wrongPassword` step signs in with a wrong one through `logIn(account, { password, expect: "failure" })`, which returns the
 error the page shows; for an account that signs in with a one-time code it types a wrong code of the code's shape; a `signUp` step creates a throwaway account through the `signUp` fixture from the sign-up spec
-`write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on; an `admin` step runs an action of `.omniqa/admin.ts` on that account, and a `loginAgain` or `loginRefused` step signs it in again: [admin actions](#admin-actions)), no selectors and no sleeps (an assert on a result the product was still making in the session carries the `timeout` the session's assert was given: [an assert that waits](#what-the-executor-sees)); the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
+`write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on; an `admin` step runs an action of `.omniqa/admin.ts` on that account, and a `loginAgain` or `loginRefused` step signs it in again: [admin actions](#admin-actions)), no selectors and no sleeps (an assert on a result the product makes carries the `timeout` the session's assert was given: [an assert that waits](#what-the-executor-sees)); the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
 test repeats verbatim, so the first run replays them for free. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
 a title that already exists in another test file, a second `goto`, a `do` the session walked as a navigation to an address
 and an `expectUrl` that is not a path or a path prefix (`/` renders as `toHaveURL((url) => url.pathname === "/")`), a step
@@ -537,20 +544,22 @@ them as `[redacted]`, a gap the replay skips; `write_api_test` refuses them in a
 in, type or click a button (the recorded actions decide; a step without a recording has to be walked in a session first)
 unless the production environment allows mutations. Then the first run: `omniqa test --grep "<id>: "` on the same
 environment with exploration on, on the session's device and then on each other web device of the case's row, up to the
-first that fails ([the devices of a test](#the-devices-of-a-test)), recording what the session did not (on production each explored step prints its
+first that fails ([the devices of a test](#the-devices-of-a-test)), recording what the session did not and, on another device,
+that device's own actions where the session's do not fit (on production each explored step prints its
 `omniqa: explored on production` line, kept with the run in `omniqa status`, and the case persists through a pull request); its result goes to the `reviewer` role with
 `skills/review-tests.md` (intent matches the case, assertions are meaningful, steps are observable actions, tier safety,
-preconditions honoured, the run passed); a red run is a revise verdict without a model call. The skill names what a test
+preconditions honoured, the run passed) and the recorded steps, another device's own beside the walked ones; a red run is
+a revise verdict without a model call. The skill names what a test
 can say (the e2e step kinds; for an API test the status, the content type, the top-level keys, the cookies and, on an error
 answer, `values`) and every revise must fit it; a case whose title promises more (no console errors, network timing, the
 body of a successful HTML answer) gets a revise verdict with `needsHuman`, which ends the rounds at once. `withReview` runs
 up to three rounds, each revise round letting the writer edit the test (the feedback and the previous test in its prompt)
 and rerun; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
 in the plan and wraps the test in `test.fixme` with the reviewer's last feedback as a comment. A later round that ends
-without a test (the writer wrote none, or the case's cap was reached) keeps the last draft the reviewer judged the same way,
+without a test (the writer wrote none, or the round reached its cap) keeps the last draft the reviewer judged the same way,
 its comment saying why the rounds ended and what the reviewer asked (the file and its recording as that draft's first run left
-them; `omniqa write --case <id>` writes the case again). A case whose writer ends before any review (it wrote no test, or the
-case's cap was reached) leaves no draft and is `needs-human` too, its row without a file: the writer has answered that the case
+them; `omniqa write --case <id>` writes the case again). A case whose writer ends before any review (it wrote no test, or its
+round reached the cap) leaves no draft and is `needs-human` too, its row without a file: the writer has answered that the case
 cannot be written as it stands, so `omniqa write` takes it up again only when `--case` names it, after the case or the product
 changed (a written case named again by `--case` keeps its test and its row when its writer ends without one: it failed). A step of the
 session that the product does not take (a `do`, an `assert`, a mail or an admin step, a sign-in, a session that does not open)
@@ -565,13 +574,14 @@ end keeps that draft, as above. Each written case updates
 `tests/plan.md` (`status`, `file`) and `tests` in `state.json` (written, needs-human,
 model calls, time; every draft's first run is counted per case, so `omniqa status` shows the first-run success rate under
 `Writer:` and `--json` carries `tests.firstRunRate`). One model call budget covers the writer's decisions, the session's executor
-and verifier, the first runs and the reviewer: `--budget N`, by default the worst case: 160 calls for every selected case (each case's cap) and at least 400, so a run is not
+and verifier, the first runs and the reviewer: `--budget N`, by default the worst case: 480 calls for every selected case (three rounds, each at its cap), so a run is not
 stopped by its budget unless you pass a lower one (a written
-case costs about 35 calls, a round that writes nothing up to 60); the `write:` line prints it before the first call. One case
-may spend 160 calls at most (a flow of ten steps costs about 70 a round once its first run plans every step again, and the
-cap leaves it a second round; what the first runs on another device of the case cost is counted in the run's budget and
-not in this cap): at that cap it ends, `needs-human` with the last draft the reviewer judged, or, before any
-review, with none (`needs a human: case cap of 160 model calls reached (no test, …)`), and the run goes on to the next case. When the budget is reached the run stops cleanly with the summary of what was
+case costs about 35 calls, a round that writes nothing up to 60, a round of a ten-step flow whose first run plans every step
+again, as an agentic one does, about 130); the `write:` line prints it before the first call. In one round of a case the writer and its session may
+spend 160 calls at most, and the next round counts from none again. The first runs and the reviewer's call come after them and
+are counted in the run's budget and not in this cap: a draft whose first run passed is always judged. A round that reaches the
+cap ends the case, `needs-human` with the last draft the reviewer judged, or, before any review, with none
+(`needs a human: round 1 reached its cap of 160 model calls (no test, …)`), and the run goes on to the next case. When the budget is reached the run stops cleanly with the summary of what was
 written (exit 1) and the next run picks up the remaining cases: the case it stopped in keeps its plan row `planned`, its
 unapproved draft block and recording are restored to what they were, and `state.json` notes the stop (`tests.lastStop`). A
 provider answering HTTP 402 (no credit left) stops the run the same way at the first occurrence, naming the provider. So
@@ -896,7 +906,8 @@ environments:
     url: https://staging.example.com
     tier: dev             # first runs, heals and generated tests land here
     explore: true         # true: the model plans a step without a recording and heals a stale one; false: replay only
-    replay: { desktop: false, mobile: false }   # each device's own (a project of omniqa.config.ts by its name): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models
+    replay: { desktop: true, mobile: true }     # each device's own (a project of omniqa.config.ts by its name): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models
+    noReplay: ["@paywall"]                      # the groups of tests (by their first tag) the models walk on every run, on every device, whatever replay says
     deny: [/billing]      # url and text patterns the agent must never act on
     cookies: [{ name: cookiesAccepted, value: "1" }]     # seeded on every browser context before its first page
     localStorage: [{ key: hideNewsModal, value: "1" }]  # likewise; values may be $VAR references
@@ -904,13 +915,13 @@ environments:
     url: https://example.com
     tier: prod            # same powers as dev behind its deny list; persistence through pull requests only
     explore: true         # the default on both tiers; false makes it replay-only (--allow-explore production overrides that for one run, logged)
-    replay: { desktop: false, mobile: true }    # agentic runs on the desktop here too; the phone replays
+    replay: { desktop: false, mobile: true }    # agentic runs on the desktop here; the phone replays
     mutations: false      # true: the agent may also fill, select, press and click; false: read-only
     deny: [/checkout, "Delete account"]
 ```
 
 The comments `omniqa init` writes on `tier` and these switches say what each value means, whatever the value; the models read
-`product.yaml` without the comment of a line that sets `tier`, `explore`, `mutations` or `replay`, so a comment left from an
+`product.yaml` without the comment of a line that sets `tier`, `explore`, `mutations`, `replay` or `noReplay`, so a comment left from an
 earlier value cannot mislead them.
 
 | Key | Default | Effect |
@@ -918,7 +929,8 @@ earlier value cannot mislead them.
 | `url` | required | where the product runs. It may hold `{branch}` (`https://{branch}.preview.example.com`), filled from `OMNIQA_BRANCH` for the run: a preview deployment per branch. A url with a placeholder and no value for it stops the command (`environment url needs a value for {branch}`) |
 | `tier` | `dev` | `prod` (`production`, as it was written before, is read as `prod`): heals and generated tests reach git as pull requests, never as commits on the branch; otherwise the same powers as `dev`, under the same switches. The tier is also the folder of an environment's tests: `omniqa test prod` runs `tests/prod` (and the files outside both tier folders) on the first production-tier environment, `omniqa test dev` runs `tests/dev` on the dev tier. The writer walks and first-runs a prod case on a production-tier environment whose `explore` is on, a dev case on the dev tier; the plan's groundwork crawls every one, and the knowledge build one when it is named or there is no dev tier; the sync runs the impacted prod cases there |
 | `explore` | `true` | may a model act there: first runs and heals allowed, on both tiers; `false` makes the environment replay-only (a recorded step replays, a step without a recording fails, and no test is written or fixed there). It has no say in a crawl, which is code that follows links: a replay-only environment is crawled like any other. `omniqa init` does not ask for it and writes the line only where it is `false`. A run that names no environment takes the first exploring dev-tier one, so production is reached when it is named |
-| `replay` | `false` where `explore` is on, else `true` | a device's name with `true` or `false` each, a device being a project of `omniqa.config.ts` by its name (`{ desktop: false, mobile: true }`); `false` for a device the line does not name, and one `true` or `false` in place of the mapping is every device's. `false`: agentic runs, every step planned and every assert verified through the models on every run, the recordings kept as the reference (below); `true`: cached runs, recorded steps replay with zero model calls and the model is asked only for a step without a recording or one that misses. `omniqa init` writes the line with the devices of the e2e tests and each native app's project, `false` each. An environment with `explore: false` replays on every device, and a `false` there is a config error: nothing could run. `omniqa test --replay` / `--no-replay` switches one run, on every device it takes |
+| `replay` | `true` | a device's name with `true` or `false` each, a device being a project of `omniqa.config.ts` by its name (`{ desktop: false, mobile: true }`); `true` for a device the line does not name, and one `true` or `false` in place of the mapping is every device's. `true`: cached runs, recorded steps replay with zero model calls and the model is asked only for a step without a recording or one that misses; `false`: agentic runs, every step planned and every assert verified through the models on every run, the recordings kept as the reference (below). `omniqa init` writes the line with the devices of the e2e tests and each native app's project, `true` each. An environment with `explore: false` replays on every device, and a `false` there is a config error: nothing could run. `omniqa test --replay` / `--no-replay` switches one run, on every device it takes |
+| `noReplay` | `[]` | the groups of tests that never replay on this environment, whatever `replay` says of the device: a list of tags, each in quotes (`["@paywall", "@chat-quality"]`: YAML takes no bare `@`). A test's group is its first tag; a tag it carries second does not count. The models walk these tests on every run, so their asserts may claim what a result that is new each time holds: a chat's reply, a generated picture ([agentic runs and cached runs](#agentic-runs-and-cached-runs)). With `explore: false` a tag here is a config error, as a `false` in `replay` is. `omniqa init` does not ask for it. `omniqa test --replay` / `--no-replay` switches one run, these groups included |
 | `deny` | `[]` | substrings of urls, element names and recorded action texts the executor refuses, before any model call; a text is matched as written and as a server reads it (`/%61dmin` and `/admin;x=1` are `/admin`), a `navigate` as the browser opens it, and a press of Enter in a form's field by the words of the form's button and the form's address, as a click on that button would be |
 | `mutations` | `true` | `false` makes the environment read-only: the agent may `navigate`, `scroll`, `wait`, `search` and click links; `fill`, `select`, `check`, `press`, `upload` and clicks on anything but a link are refused before they are performed, recorded or not, and the executor prompt says so. The `api` fixture sends there what reads (`GET`, `HEAD`, `OPTIONS`) and the sign-in of the project's own `tests/<tier>/api/_auth.ts`, and refuses any other request before it leaves |
 | `httpAuth` | none | `{ username, password }`: the environment sits behind HTTP authentication (the sign-in prompt of a staging server). The password is a `$VAR` reference, never the value: `product.yaml` is tracked and the models read it. Every browser context opened for the environment (the tests, the authoring session, the crawl, a sync) answers the site's challenge with it, on the environment's own origin alone: another host's challenge is cancelled, and a password the site does not take leaves the 401 itself. The `api` fixture's own client sends it with every request to that origin that names no `Authorization` of its own. Without the setting no challenge is answered: Chrome fails the page's navigation (`net::ERR_INVALID_AUTH_CREDENTIALS`) and Firefox shows the 401. On Chrome a context that answers pauses every request and lets it go, one round trip a request, so only such an environment pays for it |
@@ -968,15 +980,16 @@ word (`omniqa test prod`); else, where every file named sits in one tier's folde
 (`omniqa test tests/prod/e2e/landing.e2e.ts` runs on production); else the first dev-tier environment that explores.
 
 A tag is a group of tests with a name: `test("cart-1: …", { tag: ["@cart"] }, …)`, or on a `test.describe`. The
-planner gives every case its tags, the same tag for the same area of the product in every suite, kind and tier, and
+planner gives every case one tag, the same one for the same area of the product in every suite, kind and tier, and
 `omniqa test @cart` runs the group; several tags, like several kinds, mean any of them. A test is written with the tags
 of its plan row and keeps the ones its file has when it is written again. A tag is renamed on the
 [plan review page](#plan-review-page), in the plan and in the tests already written, or by hand in both.
 
-A test's group is its first tag, the one the plan's page and the coverage's page show it under (a `test.describe` block's
-tags come before the test's own, and a device's mark is no tag); a test with no tag is in the group `untagged`. So a test is
-in one group, where a tag word takes every test that carries the tag: `omniqa test --group @cart` runs the tests whose first
-tag is `@cart`, and the groups' runs together are the suite's, each test once. `omniqa test --groups` lists the groups of
+A test's group is its tag, so for the tests OmniQA writes `omniqa test @cart` and `omniqa test --group @cart` run the
+same ones. A test written by hand, or from the row of an earlier OmniQA's plan, may carry several: its group is the first,
+the one the plan's page and the coverage's page show it under (a `test.describe` block's tags come before the test's own,
+and a device's mark is no tag), while a tag word takes every test that carries the tag. A test with no tag is in the group
+`untagged`. So a test is in one group, and the groups' runs together are the suite's, each test once. `omniqa test --groups` lists the groups of
 the run's tests (the tier, the kinds and the files narrow it as they narrow a run) with how many tests each has, and runs
 nothing:
 
@@ -1041,13 +1054,22 @@ run by `--project mobile`. Like its tags, a test's marks are its file's once it 
 the plan's page changes the row and the file together.
 
 `omniqa write` walks a case in its session on the first of its devices, in the config's order, and first-runs the test
-there and then on each other web device of its row: a test is kept once it passed on all of them, so a case of both
-devices costs about twice the first run's model calls. A run that fails on another device goes back to the writer as its
-feedback (`first run failed on mobile`), whose session stays on the first device: it words the steps so they hold on
-both, and where the flow differs on that device the case ends as one that needs a human, to be given a case of its own
-there. `omniqa write --project mobile` writes a case on that device alone, which its row must name. The project of a
-native app is no part of this: a test meets it at `omniqa test`. A sync and the fixer run a case on the first of its
-devices, so a case that runs on the phone alone is written, healed and fixed on the phone.
+there and then on each other web device of its row: a test is kept once it passed on all of them. Each run replays what the
+session recorded, so the other device of a case costs model calls only for the steps that do not fit there (on agentic
+runs, as many again as the first run). A step does not fit where an element is not found or takes no action (a link behind
+a phone's menu), where the page does not answer an action as it did in the session, or, on an agentic run, where the plan
+takes another way. That device was never walked, so this is no change of the product and no heal reviewer is asked: the
+step is planned there and recorded as the device's own, beside the first device's actions, which stay as they are. The
+test's reviewer judges both, an action that changed nothing on the page marked as such (a control may be dead on one device
+alone), and later runs hold each device to its own. So a run fails on another device only where a
+step cannot be done there at all, or not in the test's time, or a claim does not hold there. It goes back to the writer
+as its feedback (`first run failed on mobile`, with what stopped the step there and why the first device's actions did
+not fit, or why the claim does not hold there and what proved it on the first device), whose session stays on the first
+device: it words the steps so they hold on both, and where the flow differs on that device the case ends as one that
+needs a human, to be given a case of its own there. `omniqa write --project mobile` writes a case on that device alone,
+which its row must name. The project of a native app is no part of this: a test meets it at `omniqa test`. A sync and
+the fixer run a case on the first of its devices, so a case that runs on the phone alone is written, healed and fixed on
+the phone.
 
 An API test has no device: a run gives each API file to one project, the first of the run's projects, so with two
 devices the API tests still run once (`omniqa test --project mobile` runs them with that project), and a mark on an API
@@ -1423,8 +1445,14 @@ counts as the product. The file is committed with the project, and a sync's comm
 
 ### Agentic runs and cached runs
 
-The shipped default is agentic runs: with a device's `replay` at `false` (what `omniqa init` writes for each device wherever
-`explore` is on, on both tiers, and the default of a device the line does not name) every `agent.do` plans through the executor and every `agent.assert`
+The shipped default is cached runs, on both tiers: the recordings replay, and a model is asked only for a step without a
+recording or one that misses, where `explore` is on. The executor plans a missed `agent.do` again and the reviewer judges
+what it did (a heal); the verifier reads the page again for an `agent.assert` whose evidence is gone. `omniqa init` writes a
+`true` for each device of the e2e tests, and a device the line does not name replays. An earlier OmniQA wrote a `false` for
+each: a project it set up keeps its agentic runs until that line is changed.
+
+With a device's `replay` at `false` (`replay: { desktop: false }`; `replay: false` for every device, or
+`omniqa test --no-replay` for one run) its runs are agentic: every `agent.do` plans through the executor and every `agent.assert`
 is checked by the verifier on every run: one executor call for each action of an `agent.do` step that repeats its recording
 (two or more for a step that has none yet or departs from it: its actions, then done) and one verifier call per
 `agent.assert`, about 2 to 4 model calls per e2e test (roughly 1 to 2 cents each at OpenRouter's prices for Sonnet 5.5)
@@ -1432,13 +1460,18 @@ instead of 0. On a real product's production suite, 8 e2e tests took 18 calls in
 to hear that it was done). Measured before that: on another suite, 11 e2e tests took 31 calls and about 40 seconds with 6
 workers per agentic run, against 0 calls and 20 seconds replayed. API tests and the `logIn` and `signUp` fixtures do not ask a model and stay deterministic.
 
-The recordings stay the reference. A step whose fresh plan repeats its recording (a recorded locator candidate resolves to the
+The recordings stay the reference. Where a step that has one must be planned again, after a miss or on an agentic run, the
+executor is shown how it was recorded (its actions in order, each element by every locator that finds it, those this run has
+done marked) and told to do the same where the page still offers it: of several controls that fit the step's words it is to
+take the recorded one. A step whose fresh plan repeats its recording (a recorded locator candidate resolves to the
 element the executor chose, its fingerprint holding the way replay checks it; scrolls and waits aside; a click and a check of
 the same radio or checkbox are one action, since a model takes either to select it, and a value a model answers with a
 click counts for nothing, since a click reads none) ends there: the executor is not asked
 whether anything is left to do, so it cannot go on into the next step or add an action nothing needs, and the recording
-is left alone. Where the product now needs one more action in that step, the next step meets the page as it was left and
-is healed there. A step that does not goes to the reviewer exactly as a replay miss does: test rot rewrites the
+is left alone. (A recording that ended in a wait is repeated with it: the executor is asked once more, and waits where the
+page is still working.) Where the product now needs one more action in that step, the next step meets the page as it was left and
+is healed there. A step that does not goes to the reviewer exactly as a replay miss does (but for a new test's
+[first run on another device](#the-devices-of-a-test), which records it as that device's own): test rot rewrites the
 recording (under the test: `healed  step 2 on desktop after 3 model calls (test rot: …)` with `this run planned the step afresh
 and differs from the recording at action 1: …`), a behaviour change fails the test, unsure fails and asks for a human. The
 reviewer is shown each element by every locator that finds it (its role and name, its text, its css path) and, for each
@@ -1447,15 +1480,39 @@ none of them finds is the recorded one only where the knowledge says so: where t
 plan reached the step's goal through a look-alike elsewhere on the page, the product lost a control, which is a
 behaviour change and never a heal that calls the control renamed. A control renamed and moved in one change fails the same
 way, and `omniqa sync` hands it to the fixer, which reads the commits. An assert whose
-recorded evidence is gone while the claim still holds rewrites its evidence. The recordings stay current, so `true` for a
+recorded evidence is gone passes while the claim still holds, and its recording is left as it was: a result worded anew on
+every run is nothing to commit. The recordings of the steps stay current, so `true` for a
 device in `replay` (`replay: { desktop: false, mobile: true }`; `replay: true` for every device, or `omniqa test --replay`
-for one run) switches it back to cached runs at once, with zero model calls.
+for one run) switches it back to cached runs at once, with zero model calls but for an assert whose evidence has changed
+since: the first replay asks the verifier about it once and records the new one.
+
+Some groups of tests can be agentic while the others replay. An environment names them in `noReplay`, beside its `replay`:
+
+```yaml
+  prod:
+    replay: true
+    noReplay: ["@paywall", "@chat-quality"]
+```
+
+A tag there takes the tests of its group, those whose first tag it is (`omniqa test --groups` lists the groups): with five
+tests in the group `@paywall`, the models walk all five on every run, on every device. A test that carries `@paywall` as its
+second tag is in another group and replays. This is for what a product makes anew each time: such a test may claim what no
+recording can hold (`the reply answers the question that was sent`, `the picture shows what the prompt asked for`). The
+verifier judges the claim on the page of that run, and the recording keeps what the first walk quoted, so a different reply
+changes no recording and opens no pull request. The steps are held to their recording as on any agentic run, so a step that types says
+its words in full: words the model picks anew are another action on every run, which goes to the reviewer. The writer, the
+fixer and the reviewer of a test are told when its case is of such a group; every other case is still written to claims that
+hold on the next visit.
+
+Such a test costs what an agentic run costs: a model call for each action and each assert, on every run and on every device.
+The list is each environment's own, so a group is named on every environment its tests run on, or it replays there; and
+`omniqa test --replay` or `--no-replay` switches a whole run, these groups included.
 
 Every run of `omniqa test` ends with a summary ([what a run prints](#what-a-run-prints)): the model calls in all (every attempt,
 failed and reviewed steps included; each test's own are on its line), the flaky tests and what a call limit left unrun;
 `state.json`'s `lastRuns` keeps them and `omniqa status` shows them.
 `--max-calls N` stops a run cleanly: once N calls are spent, a test that would make another is skipped at that call, the
-summary names it and the run exits 1. With replay off, CI retries a failed test once (`--retries` wins), and a test that passes on its retry is listed as flaky.
+summary names it and the run exits 1. With replay off for its device or its group, CI retries a failed test once (`--retries` wins), and a test that passes on its retry is listed as flaky.
 
 Every step the model explores or heals on a production-tier environment is noted in one more line,
 `omniqa: explored on production (production): step 2 "click the Pricing link"`: the run's summary counts them
@@ -1530,7 +1587,10 @@ Summary
   line under the output says how many files are running and the step a test just finished, and the JSON report
   (`test-results/omniqa-run.json`) keeps every step's line.
 - **Under a failed test**: its error, the lines of its stack that are in the project's own files (the report keeps the
-  whole stack), and where its screenshot is. Under a skipped one: the reason.
+  whole stack), and where its screenshot is. A test whose time (`--timeout`) is up in a step says which step it was in and
+  how far that had got:
+  `Test timeout of 120000ms exceeded at step 1 ("open the menu") on mobile, 12 model calls into it; last error: …`.
+  Under a skipped one: the reason.
 - **Files** run side by side and print one after another: the first with a result prints as its tests end, a file that
   ended meanwhile prints whole when its turn comes. What a test itself printed (`console.log`) is under its file's name.
 - **The summary** lists each failed test with its reason, the flaky tests and what a call limit left unrun, then the
@@ -1623,8 +1683,13 @@ changed: a scroll the action caused is one) or `"none"`. A scroll and a wait hav
 url.
 
 Every run holds an action to it, cached or agentic, on the web and on a device. An action recorded with a reaction that
-changes nothing within `missTimeout` fails its step, and nothing more is done in it:
+changes nothing fails its step, and nothing more is done in it:
 `behavior changed at step 1 ("click the Contact us link"): click role link "Contact us" changed nothing on the page; when recorded it changed the page's address`.
+The change is waited for within `missTimeout` (five seconds) and, on the web, past it for as long as a request the page made
+since the action has no answer, three minutes at most: an answer that takes a while is no change of behaviour. An event
+stream and a socket stay open by design and do not count. A long poll does: on a page that keeps one open, an action that
+changes nothing takes the three minutes to fail. A page that asks every few seconds whether its result is there, and shows
+nothing meanwhile, has `missTimeout`.
 Code decides this, so no reviewer is asked and nothing heals it; `omniqa sync` hands the case to the fixer as it does every
 behaviour change, and it is a regression unless the deploy's commits explain it. Only whether the page answered is
 checked: `address` against `screen` is not compared, and a reaction where `none` was recorded changes nothing.
@@ -1636,7 +1701,8 @@ A recording written before reactions were kept is filled in by the first run in 
 (`recorded  the reactions of step 1` under the test), and a persisting run commits it as it commits a first recording. The
 test run of `omniqa sync` is such a run: the first sync after the upgrade carries the recordings, though its deploy
 changed no test. A second project writes them only into a layer of its own; where it replays the default project's actions it is held to
-the reactions recorded there.
+the reactions recorded there, except on a new test's first run on it, where a step the page does not answer is recorded as
+that project's own ([the devices of a test](#the-devices-of-a-test)).
 
 What it does not see: a page that changes by itself (a carousel, a countdown) answers for a dead control, and a reaction
 the viewport does not show is recorded as `none` and never checked. A reaction recorded wrongly (on a product that was
@@ -1645,7 +1711,8 @@ already broken, or a change that only happened to fall into the wait) is put rig
 
 ### What the executor sees
 
-Every executor call carries a screenshot of the screen beside the numbered element table and the visible text; the table has
+Every executor call carries a screenshot of the screen beside the numbered element table and the visible text, and, for a
+step that has a recording, how it was done then ([agentic runs and cached runs](#agentic-runs-and-cached-runs)); the table has
 no positions. On the web the screenshot is taken again until two in a row are the same picture, for a second and a half at
 most, and the table is read again where it moved: a page in the middle of a transition (one step of a form sliding out for the next) is painted as it
 was while its elements are the new ones already, and a model shown that picture answers for the old page. An action on an element (`click`, `fill`, `select`, `check`, `upload`, and `press` with a ref) also names the point
@@ -1683,7 +1750,8 @@ swipe, as `down` and `up` are.
 The verifier reads a screenshot taken right before its call, once the picture stands still as above, and the screenshot decides for quotes of the page's text: one that
 the screenshot does not show (behind a dialog, covered, cut off) proves no claim, while the url, the title and the table's own
 attributes (a field's value, a checkbox's state, a link's target, a label) still count. The evidence it records is still
-a text quote, so a replayed assert matches text without a model. A confirmed action records the same locator candidates as
+a text quote, so a replayed assert matches text without a model (an assert with a `timeout` records that its result came,
+as below). A confirmed action records the same locator candidates as
 before: replays and heals do not change, and a replay takes no screenshot. Where an element's words hold an account's
 value or a secret (a link that reads `Sign out demo@…`), the recording keeps a gap there, `[redacted]`, in the candidate's
 name or text and in the fingerprint: a replay matches the words around it, whichever account is signed in, and a candidate
@@ -1703,11 +1771,36 @@ e45 | clickable | Blue widget
 
 The outermost element with the hand is the row, once, named by the first 80 characters of its words (its picture's `alt`,
 where it has no words); a link or a button inside it keeps its own row. A page that shows the hand everywhere (a rule on
-the body), a label whose box has a row, an element the page hides or disables and one without a word are no rows. A click
+the body), a label whose box has a row, an element the page hides and one without a word are no rows. A click
 on such a row is recorded on the one element inside it that shows its words, where there is one, so a replay finds it by
 those words wherever the page has moved it; a control whose words another element shows too is found by its place in the
 page alone, and a `data-testid` on it is what holds then. What a click on it does is not known, so a read-only environment
 (`mutations: false`) refuses it like a button's. A crawled page's file lists these rows with the others.
+
+**A disabled control, and a page that is still working.** A control the page has disabled (`disabled`, its own or its
+fieldset's, or `aria-disabled="true"` on it or around it) is a row like any other, and says so:
+
+```
+e12 | button | Continue | disabled
+```
+
+An action on such a row is not tried: the executor reads that it is disabled, and the two ways on. Where the page needs
+something first (a field to fill, a box to tick), it does that. Where the page is working (it says that it generates or
+sends, it shows a spinner, it disabled the control because of what was just done), it answers `wait`: the page is looked
+at, with no model call, until it has changed and come to rest, a minute at most, and then the executor is asked again. The
+waits of one step stay three minutes at most together; a further one is refused, and the executor is told to say what the
+page is still doing (`blocked`).
+
+A recorded `wait` says that the page was working there, and a replay goes by it. The wait itself is over once the network
+is idle, five seconds at most, so a page that has become fast is not waited for. Then, on the web, the element of the next
+action, in that step or in a later one, has three minutes to be there and enabled, and an assert that comes before it has
+as long for its recorded evidence. Where the recording has no wait, an element has `missTimeout`: a broken flow fails as
+fast as it did. On a test's first run on [a further device](#the-devices-of-a-test) an element has `missTimeout` after a
+wait too, as one which that device keeps behind its menu would never come: the step is then planned there, and the executor
+waits where the page is still working.
+
+None of these waits counts against the test's time (`--timeout`), nor does the time past `missTimeout` that an action's
+answer takes ([a step's reaction](#a-steps-reaction)).
 
 **An assert that waits.** A result the product is still making when the step runs (a generated image, an export, a
 payment being confirmed) is no failure of the test that asks about it a moment early. Such an assert says how long its
@@ -1720,13 +1813,57 @@ await agent.assert("the generated image is displayed", { timeout: 180_000 });
 `timeout` is in milliseconds. Through the models the verifier looks at the page again until the claim holds or the time is
 up, about ten times at most whatever the time (first after a ninetieth of it, then twice as long each time, a sixth of it at
 most apart: every 30 seconds at the end of three minutes), so a result that is there passes at once and one that never
-comes fails with the verifier's last reason. A replay (`replay: true`) waits that long for its recorded evidence instead, with no model call:
-the words the verifier quoted when the step was recorded. Where the result is worded anew on every run (a generated text, a
-time, a number), those words never come back, so the replay waits the whole time before the verifier looks again: claim what
-the page says the same way each time (`the page says the image is ready`), not what the result holds.
+comes fails with the verifier's last reason.
+
+The wait ends before its time once nothing is being made. At each look the verifier also says whether the page shows that it
+is still working on the result: a loader, a progress bar, a text such as "generating" or "uploading", a control disabled
+while it works. Where looks in a row find the claim unproven on a page at rest, the last of them five seconds or more after
+the first (a product may need a moment before it shows that it has started), the assert fails and says why:
+
+```
+assertion failed at step 3 ("the generated image is displayed"): nothing on the page was still being made, so the wait ended after 6 s of its 180 s: the gallery is empty
+```
+
+The claim is then worded for something this page does not show, or the step before it started nothing. A product that makes
+its result without a sign of it on the page is at rest to the verifier too, and an assert on that result ends early.
+
+A chat's reply, a generated text or a picture is another one on every run, so a quote of it would never be on the page
+again. What such an assert records is that the result came, and not a word of what it says. OmniQA counts the page's
+elements by kind (the tag with its test id, else with its role and class names) before the step that started the result; the
+verifier points at the result in its screenshot; and the recording keeps how many more blocks of that kind there are, how
+many there were before (left out where there was none), and the kinds that came meanwhile and are gone:
+
+```
+appeared: 1 × div[data-testid="reply"], 2 before; gone: div[data-testid="typing"], span.dots
+```
+
+A replay (`replay: true`) waits for just that, as long as the `timeout` says, with no model call: one more such block than
+before the step, no typing dots left, and the page standing still for a second (digits aside, or a page with a clock on it
+never would), so a reply that is still being written is waited for. A result that does not come in time fails the test in words that say what
+was missing (`no new div[data-testid="reply"] came within 180 s`); where a model may look (`explore`, `--heal`), the verifier
+looks once more, and a result that came as another block is recorded anew.
+
+- The count starts at the last step that did something on the page, so the assert goes right after the step that starts the
+  result. A step between the two that only waits or scrolls starts nothing: the count goes on through it, and typing dots that
+  come and go while a step waits are recorded as gone. On a replay the step the count starts at begins once the page stands
+  still and has as many blocks of the result's kind as the recording says there were before, and the count starts when its
+  first action has found its element there and enabled: what the page shows until then (a chat's greeting, which comes a few
+  seconds after the chat was opened) would count as a result. A page that has fewer of them now (the account's list was
+  emptied) is waited for as long as `missTimeout`; then the step goes on, and the count starts from what is there.
+  Where a fixture does something to the product in between (`admin`, a mail step, `logIn`, `signUp`), there is nothing to
+  count from: what came is no longer that step's doing alone, and the evidence is a quote.
+- It says that a result came and is finished, not that it is the right one: an error that a chat shows as a reply passes for
+  a reply. What holds on every run (the reply's Copy button) is another assert after it, without a `timeout`.
+- Where nothing can be counted, the evidence is the verifier's quote, as in any other assert: a picture drawn again in the
+  same place, a result inside an iframe, a native app. A replay then waits for those words, so claim what the page says the
+  same way each time (`the page says the picture is ready`). Where it says no such thing, `omniqa write` leaves the case to a
+  human, who can put its group into the environment's `noReplay`: the model then judges the result on every run.
+- A result can be a new block on the desktop and be drawn in place on the phone. Where a test's first run on
+  [another device](#the-devices-of-a-test) finds no new block, the quote is recorded as that device's own evidence.
+
 The wait is the assert's own: like the wait for a letter, it does not count against the test's time (`--timeout`). An
-assert without a timeout looks once, as before. `omniqa write` gives an assert a timeout only where its session saw the
-result still on its way (five minutes at most), and `omniqa_assert` takes one too.
+assert without a timeout looks once, as before. `omniqa write` gives a timeout only to an assert on a result the product
+makes (five minutes at most), and `omniqa_assert` takes one too.
 
 ## Mobile web
 
@@ -1751,11 +1888,12 @@ Three tiers, each a project:
 `omniqa test --project mobile` one of them. The same
 `agent.do` steps replay from the recording: a project without actions of its own follows the
 first project's (the default layer) and, when those miss, heals behind the reviewer into its
-own `projects.<name>` layer of that step, so a desktop heal never touches mobile's actions and
+own `projects.<name>` layer of that step (the first run `omniqa write` makes of a new test there records them
+[without a reviewer](#the-devices-of-a-test)), so a desktop heal never touches mobile's actions and
 vice versa; an assert's evidence is shared until a project's differs. A step's first run on a
 project other than the first writes only that project's layer. A recorded element the phone
-hides (a link behind a menu) misses within `missTimeout` instead of waiting out the action's timeout: the heal records the
-phone's own way. Reports and errors name the
+hides (a link behind a menu) misses within `missTimeout` instead of waiting out the action's timeout: that first run, or a
+heal, records the phone's own way. Reports and errors name the
 project (`healed step 1 ("…") on mobile after 4 model calls`). `omniqa generate --project mobile`
 records first runs in that layer. A typo in a device name fails at config load with suggestions; `android` with a `device`
 or a `platform` is refused. `omniqa doctor` names each tier: what a descriptor emulates, Chrome's version on the Android
@@ -2100,7 +2238,7 @@ unset variable is one line on stderr where a test failed or cases were proposed 
 sent`); a channel that is down is one line on stdout (`notify: not sent: …`) and never fails the sync.
 
 Every model call goes through a budget (`--budget N`, default 150): the sync stops cleanly with the finished passes kept and says so.
-The test runs are outside the budget: the deploy job's suite costs two to four model calls per agentic e2e test, zero on replay;
+The test runs are outside the budget: the deploy job's suite costs no model call while its recordings hold, two to four per e2e test on agentic runs;
 `omniqa serve` jobs run their impacted cases before the knowledge update too.
 
 The listener runs in Docker too: `.omniqa/serve/compose.yaml`, which `omniqa init` writes, runs `omniqa serve` on the image
@@ -2187,7 +2325,7 @@ of the same name run from the project directory (`omniqa.config.ts`, `.omniqa/pr
 | `omniqa_test` | `omniqa test` with the JSON reporter: passed / failed / skipped, each failure's first error line, the heal lines (`project`, `env`, `files`, `heal`, `allowExplore`; `files` takes test files and directories under the test directory, never a flag) |
 | `omniqa_generate` | `omniqa generate` from the crawl, a markdown spec file or a scenario (`fromCrawl`, `ticket`, `scenario`, `project`, `env`, `maxTests`, `force`, `allowExplore`): the written files and the dropped titles |
 | `omniqa_crawl` | `omniqa crawl` (`env`, `maxPages`): page counts and the changed-pages summary |
-| `omniqa_open`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence (`assert` with a `timeout` in milliseconds waits that long for a result the product is still making, and the spec's line keeps it), `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
+| `omniqa_open`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence (`assert` with a `timeout` in milliseconds waits that long at most, while the page shows that the result is still being made, returns what appeared in place of a quote, and the spec's line keeps the `timeout`), `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
 
 The browser tools honour the environment's `explore` flag, `deny` list and `mutations` switch exactly as tests do: on an explore-off
 environment a step without a recording is refused, not planned; on a read-only one a mutating step is refused before it is performed.

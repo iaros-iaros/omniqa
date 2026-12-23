@@ -1,12 +1,15 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DevicePlatform, Role } from "../src/config.ts";
 import type { Models, ModelRequest } from "../src/model.ts";
-import { stepKey, type Action, type DoEntry, type Entry, type Reaction, type RecordingStore, type Verb } from "../src/recording.ts";
+import { openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type StoredEntry, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
-import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFIER_SYSTEM, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
+import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, type Agent, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
 import { pngWithMarkers } from "./png.ts";
 
 const el = (ref: string, role: string, name: string, extra: Partial<SnapshotElement> = {}): SnapshotElement => ({ ref, role, name, ...extra });
@@ -80,13 +83,13 @@ const recorded = (name: string, reaction: Reaction | null = "screen"): Record<st
   t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, ...(reaction === null ? {} : { reaction }) }] } },
 });
 
-function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean }) {
+function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; waitTimeout?: number; workTimeout?: number; waiting?: AgentOptions["waiting"]; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean; firstRun?: boolean }) {
   const { engine, performed, replayed, edges } = opts.engine === undefined ? fakeEngine(opts.pages, opts.scale) : { engine: opts.engine, performed: [], replayed: [], edges: [] };
   const { models, calls } = fakeModels(opts.script ?? {});
   const { store, data } = memoryStore(opts.data);
   if (opts.owns === false) store.owns = () => false;
   const reports: string[] = [];
-  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge });
+  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, waitTimeout: opts.waitTimeout, workTimeout: opts.workTimeout, waiting: opts.waiting, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge, firstRun: opts.firstRun });
   return { agent, performed, replayed, calls, data, reports, edges };
 }
 
@@ -160,7 +163,7 @@ test("with replay off a recorded step plans through the executor on every run, n
   assert.deepEqual(first.reports, ['omniqa: recorded step 1 ("add the product to the cart"): 2 model calls']);
 });
 
-test("with replay off a recorded assert is verified by the model on every run; the recording changes only when its evidence is gone", async () => {
+test("with replay off a recorded assert is verified by the model on every run and keeps the evidence its first walk quoted, whatever the page shows now; one without a recording is recorded once", async () => {
   const data = { t: { [CKEY]: { claim: CLAIM, evidence: "Cart: 1 item" } } };
   const shown = agentWith({ pages: [page([], "Shop\nCart: 1 item")], data: structuredClone(data), replay: false, script: { executor: [{ holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
   await shown.agent.assert(CLAIM);
@@ -171,8 +174,13 @@ test("with replay off a recorded assert is verified by the model on every run; t
   await assert.rejects(denied.agent.assert(CLAIM), /^Error: assertion failed at step 1 \("the cart shows one item"\): the cart shows a different product$/, "the model's verdict counts even while the old evidence shows");
   const moved = agentWith({ pages: [page([], "Basket: 1 item")], data: structuredClone(data), replay: false, script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "renamed" }] } });
   await moved.agent.assert(CLAIM);
-  assert.deepEqual(moved.data.t![CKEY], { claim: CLAIM, evidence: "Basket: 1 item" }, "kept current for a switch back");
-  assert.match(moved.reports[0] ?? "", /^omniqa: re-verified step 1/);
+  assert.deepEqual(moved.data, data, "a result worded anew on every run changes no recording");
+  assert.deepEqual(moved.reports, ['omniqa: verified step 1 ("the cart shows one item"): "Basket: 1 item" (1 model call)'], "nor is it a line that omniqa test --persist takes for a heal");
+  const gone = agentWith({ pages: [page([], "Basket: empty")], data: structuredClone(data), replay: false, script: { executor: [{ holds: false, evidence: "", reasoning: "the basket is empty" }] } });
+  await assert.rejects(gone.agent.assert(CLAIM), /^Error: behavior changed at step 1 \("the cart shows one item"\): evidence "Cart: 1 item" is gone and the claim no longer holds: the basket is empty$/);
+  const first = agentWith({ pages: [page([], "Shop\nCart: 1 item")], replay: false, script: { executor: [{ holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await first.agent.assert(CLAIM);
+  assert.deepEqual(first.data, data, "a switch back to replay has a recording to start from");
 });
 
 const icon = (text: string): Action => ({ verb: "click", targets: [{ kind: "role", role: "button", name: "Menu" }], fingerprint: { tag: "button", text } });
@@ -195,6 +203,10 @@ test("sameAction: the action is the recorded one when a recorded candidate is am
   assert.equal(divergence([click("Add to cart"), click("Checkout")], [click("Add to cart"), click("Pay")]), 'action 2: click role button "Pay" instead of click role button "Checkout"');
   assert.equal(divergence([click("Add to cart")], [click("Add to cart"), click("Checkout")]), 'action 2: click role button "Checkout" instead of nothing');
   assert.equal(divergence([click("Add to cart")], []), 'action 1: nothing instead of click role button "Add to cart"');
+  // The same action and no answer from the page, where it had one when recorded, is no repeat of it.
+  const answered = (reaction?: Reaction): Action => click("Add to cart", reaction === undefined ? {} : { reaction });
+  assert.equal(divergence([answered("screen")], [answered("none")]), 'action 1: click role button "Add to cart" changed nothing on the page; when recorded it changed what is on screen');
+  assert.deepEqual([divergence([answered("address")], [answered("screen")]), divergence([answered("none")], [answered("none")]), divergence([answered()], [answered("none")])], [undefined, undefined, undefined], "whether the page answered is what counts, where the recording says that it did");
   // A radio or a checkbox is selected by a click or by a check: a fresh plan that takes the other verb on the same element
   // repeats the recording. A run once "healed" such a step, rewrote its recording and opened a pull request for nothing.
   const box = (verb: "click" | "check", role: string, over: Partial<Action> = {}): Action => ({ verb, targets: [{ kind: "role", role, name: "Haircut 45 min" }], fingerprint: { tag: "input", text: "" }, ...over });
@@ -495,7 +507,7 @@ function slowResult(ms: number, opts: { data?: Record<string, Record<string, Ent
     async complete<T>(_role: Role, request: ModelRequest): Promise<T> {
       asked.push(request.prompt);
       const shown = request.prompt.includes("Your image is ready");
-      return { holds: shown, evidence: shown ? "Your image is ready" : "", reasoning: shown ? "shown" : "the image is still being generated" } as T;
+      return { holds: shown, pending: !shown, evidence: shown ? "Your image is ready" : "", reasoning: shown ? "shown" : "the image is still being generated" } as T;
     },
   };
   const { store, data } = memoryStore(opts.data);
@@ -539,7 +551,62 @@ test("an assert with a timeout and a recording waits that long for its recorded 
   const started = Date.now();
   await anew.agent.assert(IMAGE, { timeout: 3_000 });
   assert.ok(Date.now() - started < 1_500, `passed when the result came, not when the time was up: ${Date.now() - started} ms`);
-  assert.deepEqual(anew.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Your image is ready" });
+  assert.deepEqual(anew.data.t![stepKey(0, IMAGE)], { claim: IMAGE, evidence: "Image 14:15 is ready" }, "and it changes no recording");
+});
+
+/**
+ * An assert on a clock of the test's own, which each wait moves on by its length at once: a look is where the rule puts it, whatever
+ * the machine does meanwhile. `at` is when each look was, in seconds; one look more than there are `answers` fails in the fake model.
+ */
+async function looksOf(claim: string, timeout: number | undefined, answers: unknown[], opts: { data?: Record<string, Record<string, Entry>>; replay?: boolean } = {}) {
+  let now = 0;
+  const clock = [mock.method(Date, "now", () => now), mock.method(globalThis, "setTimeout", (go: () => void, ms: number) => { now += ms; queueMicrotask(go); })];
+  try {
+    const at: number[] = [];
+    const engine: Engine = { async snapshot() { return page([], "Your gallery"); }, async screenshot() { at.push(now / 1000); return { png: SHOT, scale: 1 }; }, perform: () => Promise.reject(new Error("unused")), replay: () => Promise.reject(new Error("unused")) };
+    const a = agentWith({ pages: [], engine, missTimeout: 5_000, settleTimeout: 0, script: { executor: answers }, ...opts });
+    const ended = await a.agent.assert(claim, { timeout }).then(() => "passed", (err: Error) => err.message);
+    return { at, ended };
+  } finally {
+    for (const stub of clock) stub.mock.restore();
+  }
+}
+
+test("an assert with a timeout stops waiting once nothing is being made: looks in a row at a page at rest, the last the miss timeout after the first or later, end it with an error that says so", async () => {
+  // A claim worded for something the page would never show waited its whole time: seven asserts of one run five minutes each.
+  const IMAGE = "the generated image is displayed";
+  const step = 'step 1 ("the generated image is displayed")';
+  const rest = { holds: false, pending: false, evidence: "", reasoning: "the gallery is empty" };
+  const busy = { holds: false, pending: true, evidence: "", reasoning: "the image is still being generated" };
+  const shown = { holds: true, pending: false, evidence: "Your image is ready", reasoning: "shown" };
+  // The second look comes 2 s after the first, sooner than a product may need to show that it has started: the third ends the wait.
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [rest, rest, rest]), { at: [0, 2, 6], ended: `assertion failed at ${step}: nothing on the page was still being made, so the wait ended after 6 s of its 180 s: the gallery is empty` });
+  assert.deepEqual((await looksOf(IMAGE, 450_000, [rest, rest])).at, [0, 5], "a second look that is 5 s after the first ends it");
+  // A result on its way is waited for, and a look that says it is starts the count anew.
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [busy, busy, busy, busy, busy, shown]), { at: [0, 2, 6, 14, 30, 60], ended: "passed" });
+  const started = await looksOf(IMAGE, 180_000, [rest, busy, rest, rest]);
+  assert.deepEqual(started.at, [0, 2, 6, 14]);
+  assert.match(started.ended, /so the wait ended after 14 s of its 180 s: the gallery is empty$/);
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [rest, rest, busy, rest, shown]), { at: [0, 2, 6, 14, 30], ended: "passed" });
+  // One that is on its way to the end, and one with less time than the count takes, have their whole time and fail with the verifier's words alone.
+  assert.deepEqual(await looksOf(IMAGE, 180_000, Array.from({ length: 10 }, () => busy)), { at: [0, 2, 6, 14, 30, 60, 90, 120, 150, 180], ended: `assertion failed at ${step}: the image is still being generated` });
+  const short = await looksOf(IMAGE, 4_500, Array.from({ length: 10 }, () => rest));
+  assert.deepEqual([short.at.at(-1), short.ended], [4.5, `assertion failed at ${step}: the gallery is empty`]);
+  // Without a timeout there is nothing to wait for: one look, whatever it says of the page.
+  for (const look of [rest, busy]) assert.deepEqual(await looksOf(IMAGE, undefined, [look]), { at: [0], ended: `assertion failed at ${step}: ${look.reasoning}` });
+  // A recorded evidence that is gone: with replay off it has the miss timeout first and the looks follow, on a replay the wait for it takes the whole time.
+  const data = { t: { [stepKey(0, IMAGE)]: { claim: IMAGE, evidence: "Your image is ready" } } };
+  const gone = `behavior changed at ${step}: evidence "Your image is ready" is gone and the claim no longer holds`;
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [rest, rest, rest], { data, replay: false }), { at: [5, 7, 11], ended: `${gone}: nothing on the page was still being made, so the wait ended after 11 s of its 180 s: the gallery is empty` });
+  assert.deepEqual(await looksOf(IMAGE, 180_000, [rest], { data }), { at: [180], ended: `${gone}: the gallery is empty` });
+});
+
+test("the verifier is asked whether the page is still working on what the claim is about, and told to go by the page, not by the claim", async () => {
+  const a = agentWith({ pages: [page([], "Cart: 1 item")], script: { executor: [{ holds: true, pending: false, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await a.agent.assert(CLAIM);
+  const { schema, system } = a.calls[0]!.request;
+  assert.deepEqual([schema.properties!.pending!.type, schema.required], ["boolean", ["holds", "pending", "evidence", "reasoning"]], "a strict-mode schema lists every property as required");
+  assert.match(system, /\npending is true while the page shows that it is still working on what the claim is about: a loader, a spinner, [^\n]*\. It is false when the page is at rest: go by what the page shows, never by what the claim expects to come\.\n/);
 });
 
 test("assert re-verifies on a miss when exploration is allowed and fails as stale when it is not", async () => {
@@ -551,6 +618,462 @@ test("assert re-verifies on a miss when exploration is allowed and fails as stal
   const stale = agentWith({ pages: [page([], "Basket: 1 item")], data: structuredClone(data), explore: false });
   await assert.rejects(stale.agent.assert(CLAIM), /recording stale at step 1/);
   assert.equal(stale.calls.length, 0);
+});
+
+/**
+ * Runs `work` on a clock of the test's own, on which nothing but a timer takes time: once all that can go on without one has, the
+ * clock jumps to the next. A look, a model's answer and what the page does come in the order their times say, whatever the machine
+ * does meanwhile.
+ */
+async function onClock<T>(work: () => Promise<T>): Promise<T> {
+  let now = 0;
+  let timers: { at: number; go: () => void }[] = [];
+  const clock = [mock.method(Date, "now", () => now), mock.method(globalThis, "setTimeout", (go: () => void, ms: number) => void timers.push({ at: now + ms, go }))];
+  try {
+    let over = false;
+    const end = work().finally(() => { over = true; });
+    end.catch(() => undefined);
+    for (;;) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (over) return await end;
+      const next = timers.toSorted((a, b) => a.at - b.at)[0];
+      if (next === undefined) throw new Error("nothing is left to wait for, and the work is not over");
+      timers = timers.filter((timer) => timer !== next);
+      now = Math.max(now, next.at);
+      next.go();
+    }
+  } finally {
+    for (const stub of clock) stub.mock.restore();
+  }
+}
+
+const SEND = "send the message";
+const REPLY = "a reply to the message appeared";
+const [SENT, REPLIED] = [stepKey(0, SEND), stepKey(1, REPLY)];
+/** What a page shows: its words, and its elements by kind, a word an element. */
+type Shown = [words: string, kinds: string];
+/** The last of the moments that has come, each so many ms after the message was sent; the first is the page before it. */
+const moments = (...all: [at: number, ...Shown][]) => (since: number): Shown => all.findLast(([at]) => at <= since)?.slice(1) as Shown;
+/** The moments of a text being written, a few letters every so many ms, with the page's kinds meanwhile. */
+const writing = (from: number, to: number, words: string, kinds: string, every = 500): [number, ...Shown][] => Array.from({ length: Math.ceil((to - from) / every) }, (_, i) => [from + i * every, `${words} ${"la ".repeat(i + 1)}`, kinds]);
+/** The chat most tests are about: the sent message and typing dots at once, the reply nine seconds later in their place. */
+const TALK = moments([-1, "Hello", "main.chat div.left p"], [0, "Hello\nDo you ship?", "main.chat div.left div.right p p div.typing i.dot i.dot"], [9_000, "Hello\nDo you ship?\nReply: on Sundays", "main.chat div.left div.left div.right p p p em"]);
+
+/**
+ * A chat on the test's own clock: the message is sent, then the reply asserted. `page` says what is shown so many ms after the
+ * message was sent (-1 before) and so many after the chat was opened. A model takes two seconds; the verifier goes by the words it
+ * is shown, a reply being there once they say `Reply`, and points at an element that is of the kinds `around` it, innermost first;
+ * its first `blind` looks do not see one. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
+ * waits for it, and then does what the agent wants done `before` it, as the web engine does. The executor clicks Send and is done,
+ * where no other `decisions` are given; the engine's own part of a `wait`, until the network is idle, takes `idle` ms, performed or replayed.
+ */
+function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
+  return onClock(async () => {
+    let sent: number | undefined;
+    const now = () => shown(sent === undefined ? -1 : Date.now() - sent, Date.now());
+    const points: { x: number; y: number }[] = [];
+    const send = () => { sent ??= Date.now(); };
+    const engine: Engine = {
+      async snapshot() { return page([el("e1", "button", "Send")], now()[0]); },
+      screenshot: async () => ({ png: SHOT, scale: 2 }),
+      async perform(decision) {
+        if (decision.verb === "scroll") return { verb: "scroll", value: "down" };
+        if (decision.verb === "wait") {
+          await new Promise((resolve) => setTimeout(resolve, o.idle ?? 0));
+          return { verb: "wait" };
+        }
+        send();
+        return { verb: "click", targets: [{ kind: "text", value: "Send" }], fingerprint: { tag: "button", text: "Send" } };
+      },
+      async replay(action, before) {
+        if (action.verb === "wait") await new Promise((resolve) => setTimeout(resolve, o.idle ?? 0));
+        if (action.verb === "scroll" || action.verb === "wait") return;
+        const shut = (o.opens ?? 0) - Date.now();
+        if (shut > 0) await new Promise((resolve) => setTimeout(resolve, shut));
+        await before?.();
+        send();
+      },
+      ...(o.pending === undefined ? {} : { pending: async () => (o.pending as () => boolean)() }),
+      ...(o.counts === false ? {} : {
+        async kinds(at) {
+          if (at !== undefined) points.push(at);
+          const counts: Record<string, number> = {};
+          for (const kind of now()[1].split(" ")) counts[kind] = (counts[kind] ?? 0) + 1;
+          return { counts, ...(at === undefined ? {} : { at: (o.around ?? "").split(" ") }) };
+        },
+      }),
+    };
+    const decisions = [...(o.decisions ?? [d("click", "e1"), d("done")])];
+    const looks: ModelRequest[] = [];
+    const models: Models = {
+      async complete<T>(_role: Role, request: ModelRequest): Promise<T> {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        if (request.schema === DECISION_SCHEMA) return decisions.shift() as T;
+        looks.push(request);
+        const words = request.prompt.split("Visible text:\n")[1] as string;
+        const holds = words.includes("Reply") && looks.length > (o.blind ?? 0);
+        const at = holds && o.around !== null ? { x: 300, y: 200 } : { x: -1, y: -1 };
+        return { holds, pending: !holds, evidence: holds ? words : "", reasoning: holds ? "a reply is there" : "no reply yet", ...at } as T;
+      },
+    };
+    const { store, data } = memoryStore(structuredClone(o.data ?? {}));
+    store.at = (t, i) => Object.entries(data[t] ?? {}).flatMap(([key, entry]) => (key.startsWith(`${i}:`) ? [entry] : []));
+    const reports: string[] = [];
+    const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: o.explore ?? true, replay: o.replay, redact: o.redact, project: o.project, report: (m) => reports.push(m) });
+    const steps = o.steps ?? (async (a) => { await a.do(SEND); await a.assert(REPLY, { timeout: o.timeout ?? 180_000 }); });
+    const ended = await steps(agent).then(() => "passed", (err: Error) => err.message);
+    return { ended, sent: (sent ?? 0) / 1000, at: (Date.now() - (sent ?? 0)) / 1000, looks, points, reports, data, evidence: (data.t?.[REPLIED] as { evidence: string } | undefined)?.evidence };
+  });
+}
+/** The recording of a chat whose reply was proven by `evidence`. */
+const talked = (evidence: string): Record<string, Record<string, Entry>> => ({ t: { [SENT]: { intent: SEND, actions: [{ verb: "click", targets: [{ kind: "text", value: "Send" }], fingerprint: { tag: "button", text: "Send" }, reaction: "screen" }] }, [REPLIED]: { claim: REPLY, evidence } } });
+
+test("an assert with a timeout records that its result came and no word of it: one more block of a kind since the step before, the typing dots gone", async () => {
+  const a = await chat(TALK, { around: "em p div.left main.chat" });
+  assert.equal(a.ended, "passed");
+  assert.equal(a.evidence, "appeared: 1 × div.left, 1 before; gone: div.typing, i.dot");
+  assert.doesNotMatch(JSON.stringify(a.data), /Sundays/, "a reply says something else on every run");
+  assert.deepEqual(a.reports.at(-1), `omniqa: verified step 2 (${JSON.stringify(REPLY)}): appeared: 1 × div.left, 1 before; gone: div.typing, i.dot (${a.looks.length} model calls)`);
+  // The verifier is asked for one thing more, the point where it sees the result, as the executor is asked for one.
+  const { schema, system, prompt } = a.looks[0]!;
+  assert.deepEqual(schema.required, ["holds", "pending", "evidence", "reasoning", "x", "y"]);
+  assert.match(system, /\nAnswer x and y too: the centre of the result itself as you see it in the screenshot \(/);
+  assert.match(prompt, /^Claim: a reply to the message appeared\nScreenshot: 1280 × 720 pixels\nPage: /);
+  assert.deepEqual(a.points, [{ x: 150, y: 100 }], "the screenshot's pixels are page units by its scale");
+});
+
+/** What is recorded of a reply that brings the kinds `after` to a page with the kinds `before`, where the verifier points at an element that is of the kinds `around` it. */
+const blockOf = async (around: string, before: string, after: string) => (await chat(moments([-1, "Hello", before], [0, "Hello\nDo you ship?", before], [1_000, "Reply", `${before} ${after}`]), { around })).evidence;
+
+test("the block that came is the kind at the point of which the fewest came, the innermost of those that tie; an element that says nothing of itself is taken only where no other came", async () => {
+  assert.equal(await blockOf("p.words div.left ul.list", "ul.list div.left p.words", "div.left p.words p.words p.words"), "appeared: 1 × div.left, 1 before", "a reply of three paragraphs is one block");
+  assert.equal(await blockOf("div.bubble div.left ul.list", "ul.list", "div.left div.bubble"), "appeared: 1 × div.bubble");
+  assert.equal(await blockOf("em p div.left ul.list", "ul.list", "div.left p em"), "appeared: 1 × div.left", "the next reply has no word in italics");
+  assert.equal(await blockOf("em div li ul", "ul li div", "li li div div em"), "appeared: 1 × em", "a page without a test id or a class has its bare elements");
+  assert.equal(await blockOf("div.message ul.list", "ul.list div.message", "div.message div.message"), "appeared: 2 × div.message, 1 before", "the sent message is of the reply's kind");
+  assert.equal(await blockOf('img figure.card main', "main figure.card", "figure.card img"), "appeared: 1 × img", "a picture is a result by its tag");
+});
+
+test("what came and went is kept whenever it was there: while a model was asked for the step itself, between two looks of the verifier's, or in a state of the block", async () => {
+  // The reply is there before the step is over: the executor had been asked whether anything is left to do, and the dots came and went meanwhile.
+  const quick = await chat(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], [500, "Hello\nDo you ship?", "div.left div.right div.left i.dot"], [1_500, "Reply", "div.left div.right div.left"]), { around: "div.left" });
+  assert.deepEqual([quick.evidence, quick.looks.length], ["appeared: 1 × div.left, 1 before; gone: i.dot", 1]);
+  // The verifier looks at 2 s and, two seconds after it has answered, at 6 s.
+  const between = await chat(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], [4_500, "Hello\nDo you ship?", "div.left div.right div.left i.dot"], [5_500, "Reply", "div.left div.right div.left"]), { around: "div.left" });
+  assert.deepEqual([between.evidence, between.looks.length], ["appeared: 1 × div.left, 1 before; gone: i.dot", 2]);
+  // A block that is marked while it is written: the marked kind goes, the plain one comes.
+  const state = await chat(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], ...writing(1_000, 20_000, "Reply:", "div.left div.right div.left.streaming"), [20_000, "Reply: on Sundays", "div.left div.right div.left"]), { around: "div.left" });
+  assert.equal(state.evidence, "appeared: 1 × div.left, 1 before; gone: div.left.streaming");
+});
+
+test("a result that is still coming when the verifier sees it is seen once more, finished; one that is gone by then holds as it was seen, by its words", async () => {
+  const coming = await chat(moments([-1, "Hello", "ul"], [0, "Hello\nDo you ship?", "ul div.right"], ...writing(1_000, 12_000, "Reply:", "ul div.right div.left"), [12_000, "Reply: on Sundays, and on Mondays", "ul div.right div.left button.copy"]), { around: "div.left ul" });
+  assert.deepEqual([coming.evidence, coming.looks.length], ["appeared: 1 × div.left", 2]);
+  assert.match(coming.looks[1]!.prompt, /Reply: on Sundays, and on Mondays$/, "looked at once the page had come to rest, and not before");
+  // The next questions it offers come two seconds after the reply: they are on the page the point is of, and no part of what is waited for.
+  const more = await chat(moments([-1, "Hello", "ul"], [0, "Hello\nDo you ship?", "ul div.right"], ...writing(1_000, 5_000, "Reply:", "ul div.right div.left"), [5_000, "Reply: on Sundays", "ul div.right div.left"], [7_000, "Reply: on Sundays\nWhere to?", "ul div.right div.left button.ask"]), { around: "div.left ul" });
+  assert.deepEqual([more.evidence, more.looks.length], ["appeared: 1 × div.left", 3]);
+  const carousel = await chat((since, now) => [`${since < 1_000 ? "Do you ship?" : "Reply"}\n${"abcdefghij"[Math.floor(now / 3_000) % 10]}`, since < 0 ? "ul" : since < 1_000 ? "ul div.right" : "ul div.right div.left"], { around: "div.left ul" });
+  assert.deepEqual([carousel.evidence, carousel.looks.length], ["appeared: 1 × div.left", 3], "a page that is never the same twice is looked at three times at most");
+  const toast = await chat(moments([-1, "Hello", "ul"], [0, "Hello", "ul div.right"], [3_000, "Reply", "ul div.right div.toast"], [8_000, "Hello", "ul div.right"]), { around: "div.toast ul" });
+  assert.deepEqual([toast.ended, toast.evidence], ["passed", "Reply"]);
+});
+
+test("a later run waits for the fact and asks no model: the block is there, the loader is gone and the page has stood still for a second, whatever the result says", async () => {
+  const data = talked("appeared: 1 × div.left; gone: div.typing, i.dot");
+  const replay = (shown: Parameters<typeof chat>[0]) => chat(shown, { data, explore: false });
+  const passed = async (shown: Parameters<typeof chat>[0]) => {
+    const { ended, at, looks, evidence } = await replay(shown);
+    assert.deepEqual([ended, looks.length, evidence], ["passed", 0, "appeared: 1 × div.left; gone: div.typing, i.dot"]);
+    return at;
+  };
+  const other = "Hello\nDo you ship?\nWe are closed today, sorry";
+  assert.equal(await passed(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right div.typing i.dot"], [9_000, other, "div.left div.left div.right p em"])), 10, "a second after the reply");
+  assert.equal(await passed(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right div.left i.dot"], [12_000, other, "div.left div.left div.right"])), 13, "not while the dots are in the reply's own block");
+  assert.equal(await passed(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], ...writing(5_000, 11_000, "We", "div.left div.left div.right", 750))), 11.25, "not while the reply is being written");
+  assert.equal(await passed(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], [179_500, other, "div.left div.left div.right"])), 180.5, "a reply that came in time has the second it must stand still for");
+  assert.equal(await passed((since, now) => [`Offer ends in ${900 - Math.floor(now / 250)} s\n${since < 0 ? "Hello" : since < 5_000 ? "Do you ship?" : other}`, since < 0 ? "div.left" : since < 5_000 ? "div.left div.right" : "div.left div.left div.right"]), 6, "a countdown never stands still, and is no reply that is still being written");
+});
+
+test("a result that has not come when the time is up fails as a recording that does not fit, in words that say what was waited for; where a model may look, it looks once and what it sees is recorded anew", async () => {
+  const data = talked("appeared: 1 × div.left; gone: div.typing");
+  const step = `step 2 (${JSON.stringify(REPLY)})`;
+  const stale = async (evidence: string, shown: Parameters<typeof chat>[0]) => {
+    const { ended, at, looks } = await chat(shown, { data: talked(evidence), explore: false });
+    assert.deepEqual([looks.length, at >= 180 && at <= 181], [0, true], `at ${at} s`);
+    return ended;
+  };
+  const failed = (what: string) => `recording stale at ${step}: ${what} within 180 s; run with --heal or --allow-explore staging`;
+  const silent = moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"]);
+  assert.equal(await stale("appeared: 1 × div.left; gone: div.typing", silent), failed("no new div.left came"));
+  assert.equal(await stale("appeared: 2 × div.right", silent), failed("1 of 2 new div.right came"));
+  assert.equal(await stale("appeared: 1 × div.right; gone: div.typing", moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right div.typing"])), failed("div.typing did not go"));
+  assert.equal(await stale("appeared: 1 × div.right", (since, now) => [since < 0 ? "Hello" : `Hello ${"abcdefg"[Math.floor(now / 250) % 7]}`, since < 0 ? "div.left" : "div.left div.right"]), failed("the page did not come to rest"));
+  // The product gave the reply another block: a heal like any other, whose line the readers of heals know by its quoted evidence.
+  const renamed = await chat(moments([-1, "Hello", "li.answer"], [0, "Hello\nDo you ship?", "li.answer li.question b.wait"], [9_000, "Reply", "li.answer li.answer li.question"]), { data, around: "li.answer" });
+  assert.deepEqual([renamed.ended, renamed.evidence, renamed.looks.length], ["passed", "appeared: 1 × li.answer, 1 before; gone: b.wait", 1]);
+  assert.equal(renamed.reports.at(-1), `omniqa: re-verified ${step}: evidence "appeared: 1 × div.left; gone: div.typing" -> "appeared: 1 × li.answer, 1 before; gone: b.wait" (a reply is there; 1 model call)`);
+  const gone = await chat(silent, { data });
+  assert.deepEqual([gone.ended, gone.looks.length], [`behavior changed at ${step}: no new div.left came within 180 s and the claim no longer holds: no reply yet`, 1]);
+  // It came while the model was looking, as it was recorded: nothing is healed.
+  const late = await chat(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], [179_900, "Reply", "div.left div.right div.left div.typing"], [181_500, "Reply", "div.left div.right div.left"]), { data, around: "div.left" });
+  assert.deepEqual([late.ended, late.evidence, late.reports], ["passed", "appeared: 1 × div.left; gone: div.typing", [`omniqa: verified ${step}: appeared: 1 × div.left, 1 before; gone: div.typing (${late.looks.length} model calls)`]]);
+});
+
+test("where the page gives no block to count, the words are the evidence as ever: no point, nothing new at the point, no step before the assert, an engine that does not count", async () => {
+  const words = "Hello\nDo you ship?\nReply: on Sundays";
+  assert.equal((await chat(TALK, { around: null })).evidence, words, "the verifier saw the result in no one place");
+  const drawn = await chat(moments([-1, "Hello", "main.chat canvas.picture"], [0, "Hello\nDo you ship?", "main.chat canvas.picture i.dot"], [9_000, "Reply", "main.chat canvas.picture"]), { around: "canvas.picture main.chat" });
+  assert.equal(drawn.evidence, "Reply", "a picture drawn in place is no new block");
+  const native = await chat(TALK, { counts: false, around: "div.left" });
+  assert.deepEqual([native.evidence, native.looks[0]!.schema], [words, VERIFICATION_SCHEMA], "and the verifier is asked for no point");
+  const alone = await chat((_, now) => TALK(now), { around: "div.left", steps: (agent) => agent.assert(REPLY, { timeout: 180_000 }) });
+  assert.deepEqual([alone.ended, alone.looks.at(-1)!.schema], ["passed", VERIFICATION_SCHEMA]);
+  assert.deepEqual(alone.data.t![stepKey(0, REPLY)], { claim: REPLY, evidence: words });
+});
+
+test("an assert without a timeout asks and answers what it always did, and a proof it cannot count is none", async () => {
+  const now = { around: "div.left", steps: (agent: Agent) => agent.do(SEND).then(() => agent.assert(REPLY)) };
+  const a = await chat(moments([-1, "Hello", "div.left"], [0, "Reply", "div.left div.left"]), now);
+  assert.deepEqual([a.evidence, a.looks.length, a.looks[0]!.schema, a.points], ["Reply", 1, VERIFICATION_SCHEMA, []]);
+  assert.doesNotMatch(a.looks[0]!.system + a.looks[0]!.prompt, /x and y|Screenshot:/);
+  // Its timeout was taken out by hand: the words are recorded in the proof's place, and nothing is waited for that is not looked for.
+  const taken = await chat(moments([-1, "Hello", "div.left"], [0, "Reply", "div.left div.left"]), { ...now, data: talked("appeared: 1 × div.left") });
+  assert.deepEqual([taken.evidence, taken.at < 5], ["Reply", true]);
+});
+
+test("a proof that had held at a look which found the claim unproven proves nothing: the next block is taken, or the words", async () => {
+  // The sent message stands in a turn of its own with the reply to it, and for a while nothing shows that a reply is on its way.
+  const turn = await chat(moments([-1, "Hello", "ul.turns"], [0, "Do you ship?", "ul.turns li.turn div.message"], [9_000, "Do you ship?\nReply", "ul.turns li.turn div.message div.message"]), { around: "div.message li.turn ul.turns" });
+  assert.equal(turn.evidence, "appeared: 2 × div.message", "one more turn had come with the message alone");
+  // A reply that takes the place of three dots in the words of its block: no element says that it has come.
+  const inPlace = await chat(moments([-1, "Hello", "ul"], [0, "Do you ship?\n...", "ul div.right div.left"], [9_000, "Do you ship?\nReply", "ul div.right div.left"]), { around: "div.left ul" });
+  assert.equal(inPlace.evidence, "Do you ship?\nReply");
+  // The block was there at such a look, and still being written: a page that moves is none a run would pass on.
+  const moving = await chat(moments([-1, "Hello", "ul"], [0, "Do you ship?", "ul div.right"], ...writing(1_000, 5_000, "Well,", "ul div.right div.left"), [5_000, "Reply", "ul div.right div.left"]), { around: "div.left ul" });
+  assert.deepEqual([moving.evidence, moving.looks.length], ["appeared: 1 × div.left", 2]);
+  // A verifier that was wrong about a page that has not changed since says nothing against the proof.
+  const wrong = await chat(moments([-1, "Hello", "ul"], [0, "Do you ship?", "ul div.right"], [1_000, "Do you ship?\nReply", "ul div.right div.left"]), { around: "div.left ul", blind: 1 });
+  assert.deepEqual([wrong.evidence, wrong.looks.length], ["appeared: 1 × div.left", 2]);
+});
+
+/** A chat that is still opening when the message is sent: its greeting comes `hello` ms after it was opened, and nothing it shows before says so; the reply so many ms after the message. */
+const opening = (reply: number, hello = 1_500) => (since: number, now: number): Shown => {
+  const greeting = now < hello ? "" : " div.left";
+  if (since < 0) return ["Chat", `main${greeting}`];
+  return since < reply ? ["Do you ship?", `main${greeting} div.right`] : ["Do you ship?\nReply: We do", `main${greeting} div.right div.left`];
+};
+
+test("a replay counts from a page at rest: what the page before the message still loads (a chat's greeting) is no reply", async () => {
+  const data = talked("appeared: 1 × div.left; gone: div.typing");
+  const cached = { explore: false, pending: () => Date.now() < 1_500 };
+  const answered = await chat(opening(20_000), { ...cached, data });
+  assert.deepEqual([answered.ended, answered.at], ["passed", 21], "the greeting had not been taken for the reply");
+  const never = await chat(opening(Infinity), { ...cached, data });
+  assert.match(never.ended, /: no new div\.left came within 180 s; /);
+  // The step it counts from is not always the one before it: an assert on what the page shows at once stands between.
+  const shown = "the sent message is in the chat";
+  const steps = async (agent: Agent) => { await agent.do(SEND); await agent.assert(shown); await agent.assert(REPLY, { timeout: 180_000 }); };
+  const between = { t: { [SENT]: data.t![SENT]!, [stepKey(1, shown)]: { claim: shown, evidence: "Do you ship?" }, [stepKey(2, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div.left" } } };
+  const later = await chat(opening(20_000), { ...cached, data: between, steps });
+  assert.deepEqual([later.ended, later.at], ["passed", 21]);
+  // A test whose assert was reworded replays the steps before it: what the assert then records is counted from a page at rest too.
+  const reworded = await chat((since, now) => (since < 20_000 ? opening(Infinity)(since, now) : ["Reply", "main div.left div.right div.left"]), { ...cached, explore: true, data: { t: { [SENT]: data.t![SENT]! } }, around: "div.left main" });
+  assert.equal(reworded.evidence, "appeared: 1 × div.left, 1 before");
+  // Every other step goes on at once, the last of a test too: the message was sent before the greeting, and the reply is there by its words.
+  for (const explore of [false, true]) {
+    const words = await chat(opening(3_000), { ...cached, explore, data: talked("We do") });
+    assert.deepEqual([answered.sent, words.ended, words.looks.length, words.sent], [2.5, "passed", 0, 0]);
+  }
+  // Nor does one wait for an assert that has nothing recorded and may not ask a model: it fails whatever has come.
+  const barred = await chat(opening(3_000), { ...cached, data: { t: { [SENT]: data.t![SENT]! } } });
+  assert.match(barred.ended, /no recording for step 2/);
+  assert.equal(barred.sent, 0);
+});
+
+test("a replayed step begins once the page has as many blocks of the result's kind as its proof was made beside: a greeting that comes by itself, with no request open, is not taken for the reply", async () => {
+  // The model took its time, so the assistant had said hello before the message was sent. A replay sent it after a second, and the greeting came then.
+  const walk = await chat(opening(20_000), { around: "div.left main" });
+  assert.deepEqual([walk.ended, walk.evidence], ["passed", "appeared: 1 × div.left, 1 before"]);
+  const cached = { explore: false, data: walk.data };
+  const answered = await chat(opening(20_000, 3_000), cached);
+  assert.deepEqual([answered.ended, answered.sent, answered.at], ["passed", 4, 21]);
+  const never = await chat(opening(Infinity, 3_000), cached);
+  assert.match(never.ended, /: no new div\.left came within 180 s; /);
+  // A page that never has as many (the account's list was emptied) is waited for as long as anything a replay looks for. The step then goes on, and the result is one more than there is.
+  const emptied = await chat(opening(20_000, Infinity), cached);
+  assert.deepEqual([emptied.ended, emptied.sent, emptied.at], ["passed", 5, 21]);
+  // Evidence written before the number was kept says of none, and its step begins once the page stands still, as it did.
+  const older = await chat(opening(20_000, 3_000), { explore: false, data: talked("appeared: 1 × div.left") });
+  assert.equal(older.sent, 1);
+});
+
+test("a replayed step waits for what each of the asserts that count from it was proven beside, not the first alone", async () => {
+  const shown = "the message appeared in the chat";
+  const steps = async (agent: Agent) => { await agent.do(SEND); await agent.assert(shown, { timeout: 180_000 }); await agent.assert(REPLY, { timeout: 180_000 }); };
+  const data = { t: { [SENT]: talked("").t![SENT]!, [stepKey(1, shown)]: { claim: shown, evidence: "appeared: 1 × div.right" }, [stepKey(2, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div.left, 1 before" } } };
+  const answered = await chat(opening(20_000, 3_000), { explore: false, data, steps });
+  assert.deepEqual([answered.ended, answered.sent, answered.at], ["passed", 4, 21]);
+  const never = await chat(opening(Infinity, 3_000), { explore: false, data, steps });
+  assert.match(never.ended, /^recording stale at step 3 [^\n]*: no new div\.left came within 180 s; /);
+});
+
+test("a proof that differs from the recorded one by the number of blocks before the step alone is the same proof: a list that has grown since heals nothing, and another device's list is no evidence of its own", async () => {
+  const data = talked("appeared: 1 × div.left, 1 before; gone: div.typing");
+  const three = "div.left div.left div.left";
+  // The reply came after its time, while the model was looking.
+  const grown = await chat(moments([-1, "Hello", three], [0, "Hello\nDo you ship?", `${three} div.right`], [179_900, "Reply", `${three} div.right div.left div.typing`], [181_500, "Reply", `${three} div.right div.left`]), { data, around: "div.left" });
+  assert.deepEqual([grown.ended, grown.data, grown.reports], ["passed", data, [`omniqa: verified step 2 (${JSON.stringify(REPLY)}): appeared: 1 × div.left, 3 before; gone: div.typing (${grown.looks.length} model calls)`]]);
+  // The phone's page has three replies before the message, where the desktop's had one.
+  const drawn = fakeEngine([page([el("e1", "button", "Send")], "Hello"), page([el("e1", "button", "Send")], "Reply")]).engine;
+  const engine: Engine = { ...drawn, kinds: async (at) => ({ counts: { "div.left": (await drawn.snapshot()).text === "Reply" ? 4 : 3 }, ...(at === undefined ? {} : { at: ["div.left"] }) }) };
+  const desktops = talked("appeared: 1 × div.left, 1 before").t!;
+  const phone = await onPhone(desktops, { pages: [], engine, stillTime: 20, script: { executor: [{ holds: true, pending: false, evidence: "Reply", reasoning: "a reply is there", x: 300, y: 200 }] } });
+  await phone.agent.do(SEND);
+  await phone.agent.assert(REPLY, { timeout: 5_000 });
+  assert.deepEqual([phone.reports, await phone.steps()], [[`omniqa: verified step 2 (${JSON.stringify(REPLY)}) on mobile: appeared: 1 × div.left, 3 before (1 model call)`], desktops]);
+});
+
+/** A chat whose assistant types for four seconds before it says hello, and types again once the message is sent; the reply comes so many ms after the message. */
+const greeting = (reply: number) => (since: number, now: number): Shown => {
+  if (since < 0) return now < 4_000 ? ["Chat", "main div.typing"] : ["Hi, I am Ann", "main div.left"];
+  return since < reply ? ["Hi, I am Ann\nDo you ship?", "main div.left div.right div.typing"] : ["Hi, I am Ann\nDo you ship?\nWe do", "main div.left div.right div.left"];
+};
+
+test("a replay counts from the page its first action finds: what comes while that action waits for its element is no result of it, with a recorded wait before it and without one", async () => {
+  // The message can be sent once the assistant has said hello. The page stands still long before, and the greeting passed for the reply of a product that gives none.
+  for (const first of [[], [{ verb: "wait" }]] as Action[][]) {
+    const data = talked("appeared: 1 × div.left; gone: div.typing");
+    (data.t![SENT] as DoEntry).actions.unshift(...first);
+    const cached = { explore: false, opens: 4_000, data };
+    const answered = await chat(greeting(20_000), cached);
+    assert.deepEqual([answered.ended, answered.sent, answered.at], ["passed", 4, 21]);
+    const never = await chat(greeting(Infinity), cached);
+    assert.match(never.ended, /: no new div\.left came within 180 s; /);
+  }
+});
+
+test("the page is counted at a step's first action that acts, right before it, and while the step waits, and not at its scrolls, nor at a later action, whose page has what the first one started", async () => {
+  const log: string[] = [];
+  const engine: Engine = {
+    ...fakeEngine([cartPage]).engine,
+    async replay(action, before) {
+      log.push(`${action.verb}?`);
+      await before?.();
+      log.push(`${action.verb}!`);
+    },
+    async kinds() {
+      log.push("counted");
+      return { counts: {} };
+    },
+  };
+  const [ONE, TWO] = ["write the message and send it", "close the chat"];
+  const click: Action = { verb: "click", reaction: "none" };
+  const a = agentWith({ pages: [], engine, explore: false, data: { t: { [stepKey(0, ONE)]: { intent: ONE, actions: [{ verb: "scroll" }, { verb: "wait" }, { verb: "fill", reaction: "none" }, click] }, [stepKey(1, TWO)]: { intent: TWO, actions: [click] } } } });
+  await a.agent.do(ONE);
+  await a.agent.do(TWO);
+  assert.deepEqual(log, ["counted", "scroll?", "scroll!", "wait?", "counted", "wait!", "fill?", "counted", "fill!", "click?", "click!", "counted", "click?", "counted", "click!"]);
+});
+
+/** A chat whose reply comes in a bubble that shows typing dots first, and no word of them: the bubble so many ms after the message, its words in the dots' place. */
+const bubble = (from: number, filled: number) => moments([-1, "Hello", "main"], [0, "Hello\nDo you ship?", "main div.mine"], [from, "Hello\nDo you ship?", "main div.mine div.bubble i.dot"], [filled, "Hello\nDo you ship?\nReply: we do", "main div.mine div.bubble"]);
+
+test("what comes and goes while a step waits is seen, in the step that sent the message and in one of its own after it: a later run is not over once the bubble is there, but once its dots have gone", async () => {
+  // The dots were there only while the executor's wait stayed on the page. The recording had the bubble alone, and a product that never answers has that.
+  const AWAIT = "wait for the reply";
+  const own = { decisions: [d("click", "e1"), d("done"), d("wait"), d("done")], steps: async (agent: Agent) => { await agent.do(SEND); await agent.do(AWAIT); await agent.assert(REPLY, { timeout: 180_000 }); } };
+  const sending = { decisions: [d("click", "e1"), d("wait"), d("done")] };
+  // A model takes two seconds, so the message is two seconds old when the sending step's wait begins, and four when that of a step of its own does.
+  for (const [who, from, filled, o] of [
+    ["the wait of the sending step", 2_500, 7_000, sending],
+    ["the wait of a step of its own", 4_500, 9_000, own],
+    ["the model that is asked what the step of its own does first", 2_500, 3_500, own],
+    ["the engine's own part of the sending step's wait", 2_500, 5_500, { ...sending, idle: 5_000 }],
+    ["the engine's own part of the wait of a step of its own", 4_500, 7_500, { ...own, idle: 5_000 }],
+  ] as const) {
+    const walk = await chat(bubble(from, filled), { ...o, around: "div.bubble main" });
+    const proof = Object.values(walk.data.t!).flatMap((entry) => ("evidence" in entry ? [entry.evidence] : []));
+    assert.deepEqual([walk.ended, proof], ["passed", ["appeared: 1 × div.bubble; gone: i.dot"]], who);
+    const cached = { ...o, data: walk.data, explore: false };
+    const answered = await chat(bubble(4_000, 20_000), cached);
+    assert.deepEqual([answered.ended, answered.at], ["passed", 21], who);
+    const never = await chat(bubble(4_000, Infinity), cached);
+    assert.match(never.ended, /^recording stale at step \d \("a reply to the message appeared"\): i\.dot did not go within 180 s; /, who);
+  }
+});
+
+test("a replayed wait is watched as the executor's is: where the steps replay and the assert after them is recorded anew, the dots that came and went within the wait are recorded as gone", async () => {
+  // The assert was reworded, or the product gave its reply another block. The reply stood where the dots had been when the replayed wait
+  // was over, and nobody had looked meanwhile: the bubble alone was recorded, and a product that never answers has that.
+  for (const was of [undefined, "appeared: 1 × li.answer"]) {
+    const data = talked(was ?? "");
+    (data.t![SENT] as DoEntry).actions.push({ verb: "wait" });
+    if (was === undefined) delete data.t![REPLIED];
+    const anew = await chat(bubble(1_000, 3_000), { data, idle: 5_000, around: "div.bubble main" });
+    assert.deepEqual([anew.ended, anew.evidence], ["passed", "appeared: 1 × div.bubble; gone: i.dot"], was);
+    const cached = { data: anew.data, idle: 5_000, explore: false };
+    const answered = await chat(bubble(1_000, 20_000), cached);
+    assert.deepEqual([answered.ended, answered.at], ["passed", 21], was);
+    const never = await chat(bubble(1_000, Infinity), cached);
+    assert.match(never.ended, /^recording stale at step 2 \("a reply to the message appeared"\): i\.dot did not go within 180 s; /, was);
+  }
+});
+
+test("a step that only scrolls or finds its goal reached starts nothing: an assert after it counts from the step before", async () => {
+  const down = (agent: Agent) => agent.do(SEND).then(() => agent.do("scroll to the newest message")).then(() => agent.assert(REPLY, { timeout: 180_000 }));
+  const key = stepKey(2, REPLY);
+  const recording = { ...talked("").t, [stepKey(1, "scroll to the newest message")]: { intent: "scroll to the newest message", actions: [{ verb: "scroll" as const, value: "down" }] } };
+  delete recording[REPLIED];
+  const a = await chat(TALK, { data: { t: recording }, around: "div.left", steps: down });
+  assert.deepEqual(a.data.t![key], { claim: REPLY, evidence: "appeared: 1 × div.left, 1 before; gone: div.typing, i.dot" });
+});
+
+test("what something else does to the product after a step ends what an assert counts from: the block came with the step, so an assert with a timeout is proven by words, and a proof recorded before is none", async () => {
+  // The message opens a ticket, and the shop's admin answers in it: the block the reply stands in was there before the reply.
+  let answered = false;
+  const ticket = (since: number): Shown => (since < 0 ? ["Hello", "main"] : [answered ? "Do you ship?\nReply: on Sundays" : "Do you ship?", "main div.ticket"]);
+  const run = (answers: boolean, data: Record<string, Record<string, Entry>>, explore = true) => {
+    answered = false;
+    return chat(ticket, { data, explore, around: "div.ticket main", steps: async (agent) => {
+      await agent.do(SEND);
+      agent.elsewhere();
+      answered = answers;
+      await agent.assert(REPLY, { timeout: 180_000 });
+    } });
+  };
+  const words = "Do you ship?\nReply: on Sundays";
+  const first = await run(true, {});
+  assert.deepEqual([first.ended, first.evidence, first.looks[0]!.schema, first.points], ["passed", words, VERIFICATION_SCHEMA, []]);
+  const replay = await run(true, first.data, false);
+  assert.deepEqual([replay.ended, replay.looks.length], ["passed", 0]);
+  const step = `step 2 (${JSON.stringify(REPLY)})`;
+  const broken = await run(false, first.data, false);
+  assert.equal(broken.ended, `recording stale at ${step}: evidence ${JSON.stringify(words)} is no longer visible; run with --heal or --allow-explore staging`);
+  const before = talked("appeared: 1 × div.ticket");
+  const asked = await run(true, before);
+  assert.deepEqual([asked.ended, asked.looks.length, asked.evidence], ["passed", 1, words]);
+  const unanswered = await run(false, before);
+  assert.equal(unanswered.ended, `behavior changed at ${step}: evidence "appeared: 1 × div.ticket" is gone and the claim no longer holds: no reply yet`);
+  // The next step is counted from as ever.
+  const next = await chat(TALK, { around: "div.left", steps: async (agent) => {
+    agent.elsewhere();
+    await agent.do(SEND);
+    await agent.assert(REPLY, { timeout: 180_000 });
+  } });
+  assert.equal(next.evidence, "appeared: 1 × div.left, 1 before; gone: div.typing, i.dot");
+});
+
+test("with replay off the verifier judges every run, and a proof is left as it was recorded", async () => {
+  const data = talked("appeared: 1 × div.left; gone: div.typing");
+  const a = await chat(TALK, { data, replay: false, around: "div.left" });
+  assert.deepEqual([a.ended, a.evidence, a.looks.length > 0], ["passed", "appeared: 1 × div.left; gone: div.typing", true]);
+  assert.match(a.reports.at(-1)!, /^omniqa: verified step 2 /);
+});
+
+test("a kind that carries an account's value is not kept", async () => {
+  const named = '[data-testid="demo@shop.test"]';
+  const a = await chat(moments([-1, "Hello", "ul"], [0, "Do you ship?", `ul i${named}`], [9_000, "Reply", `ul div.left b${named}`]), { around: `b${named} div.left ul`, redact });
+  assert.equal(a.evidence, "appeared: 1 × div.left");
 });
 
 test("executorPrompt tells the model where its last action took the page", () => {
@@ -568,6 +1091,86 @@ test("plan shows the executor the page before and after its last action", async 
   await a.agent.do(INTENT);
   assert.doesNotMatch(a.calls[0]!.request.prompt, /Last action/);
   assert.match(a.calls[1]!.request.prompt, /Last action: the page went from http:\/\/app\/ to http:\/\/app\/cart\n/);
+});
+
+test("executorPrompt shows how a step was recorded, between its words and the actions taken: every action in order, its element by every locator, marked where it is done already; a step without a recording reads as before", () => {
+  const next = linkAt("Next", "body > main > a:nth-child(2)");
+  const email: Action = { verb: "fill", targets: [{ kind: "label", value: "Email" }], value: "a@b.test" };
+  const down: Action = { verb: "scroll", value: "down" };
+  const was = [next, { verb: "wait" } as Action, down, email, next];
+  const size = { width: 1280, height: 720 };
+  const shown = (taken: Action[], how = was) => executorPrompt("go on", taken, page([], "Shop"), undefined, undefined, undefined, size, how).split("\n");
+  const rest = ["Page: http://app/ — App", "Elements:", "Scroll: nothing more to scroll", "Visible text:", "Shop"];
+  assert.deepEqual(shown([next, { verb: "wait" }, down]), [
+    "Step: go on",
+    "Screenshot: 1280 × 720 pixels",
+    "How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working):",
+    '1. click role link "Next" (also text "Next", css "body > main > a:nth-child(2)") | done already',
+    "2. wait",
+    '3. scroll = "down"',
+    '4. fill label "Email" = "a@b.test"',
+    '5. click role link "Next" (also text "Next", css "body > main > a:nth-child(2)")',
+    "Actions taken so far in this step:",
+    '1. click role link "Next"',
+    "2. wait",
+    '3. scroll = "down"',
+    ...rest,
+  ]);
+  // What was done is marked, not how much was: a menu a phone opens first is not the link behind it, which is still to be clicked.
+  const marked = (...taken: Action[]) => shown(taken).flatMap((line) => /^(\d)\. .* \| done already$/.exec(line)?.[1] ?? []);
+  assert.deepEqual([marked(), marked(linkAt("Menu", "body > header > button")), marked(email), marked(next, email, next)], [[], [], ["4"], ["1", "4", "5"]]);
+  // One of several alike (every card has its Add to cart) is recorded by its place or its test id alone, and the table has neither: its words are named.
+  const card: Action = { verb: "click", targets: [{ kind: "testid", value: "add-2" }, { kind: "css", value: "body > ul > li:nth-child(2) > button" }], fingerprint: { tag: "button", text: "Add to cart" } };
+  assert.equal(shown([], [card])[3], '1. click testid "add-2" (also css "body > ul > li:nth-child(2) > button") (named "Add to cart")');
+  assert.equal(shown([], [{ ...card, fingerprint: { tag: "button", text: "" } }])[3], '1. click testid "add-2" (also css "body > ul > li:nth-child(2) > button")', "an icon without a word has none to name");
+  const plain = ["Step: go on", "Screenshot: 1280 × 720 pixels", "Actions taken so far in this step:", '1. click role link "Next"', ...rest];
+  assert.deepEqual([shown([next], []), executorPrompt("go on", [next], page([], "Shop"), undefined, undefined, undefined, size).split("\n")], [plain, plain]);
+});
+
+test("with replay off the executor is shown how the step was recorded, and of several controls that fit the step's words it takes the recorded one: the plan repeats the recording and no reviewer is asked", async () => {
+  // By the step's words alone a later run took another control than the one recorded, and the reviewer failed a test that had just passed.
+  const shop = page([el("e1", "button", "Add to cart and pay"), el("e2", "button", "Add to cart")]);
+  const run = async (data: Record<string, Record<string, Entry>>) => {
+    const { engine, performed } = fakeEngine([shop, page([], "Cart: 1 item")]);
+    const roles: Role[] = [];
+    // An executor that goes by its prompt, as a model does: the control the recorded action names, else the first that fits.
+    const models: Models = {
+      async complete<T>(role: Role, { prompt }: ModelRequest): Promise<T> {
+        roles.push(role);
+        if (role === "reviewer") return { verdict: "unsure", reasoning: "another control" } as T;
+        if (/^Actions taken so far in this step:\n1\./m.test(prompt)) return d("done") as T;
+        const named = /^1\. click text "([^"]+)"$/m.exec(prompt)?.[1] ?? ".*";
+        return d("click", new RegExp(`^(e\\d+) \\| button \\| ${named}$`, "m").exec(prompt)?.[1]) as T;
+      },
+    };
+    const { store } = memoryStore(data);
+    await createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, replay: false, missTimeout: 0, report: () => undefined }).do(INTENT);
+    return { clicked: performed.map((p) => p.ref), roles, data };
+  };
+  assert.deepEqual((await run({})).clicked, ["e1"], "without a recording the first control that fits the words");
+  assert.deepEqual(await run(recorded("Add to cart")), { clicked: ["e2"], roles: ["executor"], data: recorded("Add to cart") });
+});
+
+test("what a step has done of its recording is marked in each of the executor's prompts, replayed after a miss or planned with replay off; a control taken in place of a recorded one marks nothing", async () => {
+  const how = (a: ReturnType<typeof agentWith>, call: number) => /^How this step was done [^\n]*\n([^]*?)\nPage: /m.exec(a.calls[call]!.request.prompt)?.[1]?.split("\n");
+  const pages = [page([el("e1", "button", "Next")]), page([el("e1", "button", "Continue")], "Making your picture"), page([el("e1", "button", "Go on")], "Your picture is ready"), page([], "Your gallery")];
+  const data = (...actions: Action[]) => ({ t: { [KEY]: { intent: INTENT, actions } } });
+  const missed = agentWith({ pages, data: data(press("Next"), { verb: "wait" }, press("Continue")), script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] } });
+  await missed.agent.do(INTENT);
+  const was = ['1. click text "Next" | done already', "2. wait", '3. click text "Continue"', "Actions taken so far in this step:", '1. click text "Next"', "2. wait"];
+  assert.deepEqual(how(missed, 0), was, "the wait was replayed too, and is none of what counts as done");
+  assert.deepEqual(how(missed, 1), [...was, '3. click text "Go on"', "Last action: the address stayed and what is on screen changed"]);
+  const planned = agentWith({ pages, data: data(press("Next"), press("Continue")), replay: false, script: { executor: [d("click", "e1"), d("click", "e1")] } });
+  await planned.agent.do(INTENT);
+  assert.deepEqual([how(planned, 0), how(planned, 1)?.slice(0, 2)], [['1. click text "Next"', '2. click text "Continue"', "Actions taken so far in this step:", "none"], ['1. click text "Next" | done already', '2. click text "Continue"']]);
+  const first = agentWith({ pages, script: { executor: [d("click", "e1"), d("done")] } });
+  await first.agent.do(INTENT);
+  assert.doesNotMatch(first.calls.map((c) => c.request.prompt).join("\n"), /recorded|done already/, "nothing of it in a step without a recording");
+});
+
+test("the executor is told to do a step that has a recording as it was recorded, to its last action, and otherwise only where the page does not offer that; a recorded scroll or wait is no reason to scroll or wait now", () => {
+  // A recorded control renamed on a page whose next one has a control of the old name: the list alone would ask for that one too.
+  assert.match(EXECUTOR_SYSTEM, / Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them\. Act otherwise only where it does not, and what you did in place of a recorded action stands for it\. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working\. /);
 });
 
 test("an action the page already answered, answered again, is held back once: one click is what \"click the Next button\" asks for on a wizard whose every page has a Next", async () => {
@@ -887,6 +1490,10 @@ test("the verifier is told that the url and the title count as evidence", () => 
   assert.match(VERIFIER_SYSTEM, /^You verify a claim/);
   assert.match(VERIFIER_SYSTEM, /url and title[^.]*count as visible evidence/);
   assert.match(VERIFIER_SYSTEM, /element table[^.]*counts as visible evidence/);
+});
+
+test("the verifier is told to quote only what proves the claim, and nothing beside it that is another on the next run (a sent message was quoted with its clock time, so every later run asked the model again and wrote the recording anew)", () => {
+  assert.match(VERIFIER_SYSTEM, /\nQuote the fewest words that prove the claim, and leave out what stands beside them and is another on every run \(a clock time, a date, a counter, a name the product made up\): the evidence is looked for on the page again on the next run, and one word of it that is gone costs that run a look of yours\.\n/);
 });
 
 test("elementLine shows a link's target as a path on the same origin and in full elsewhere", () => {
@@ -1224,6 +1831,228 @@ test("the executor is told never to reach a step's goal another way when the con
   assert.match(EXECUTOR_SYSTEM, /When the control a step names changed nothing on the page, do not reach the step's goal another way \(another control, a scroll to where it would have led, a navigate to its address\): answer blocked\./);
 });
 
+test("the executor is told what a disabled row asks of it: wait while the page works, never blocked and never another control, else what the page needs first", () => {
+  assert.match(EXECUTOR_SYSTEM, /A row marked disabled cannot be acted on\. While the page is still working \(it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did\), answer wait, again if it still is, never blocked and never another control\. Where the control is disabled because the page needs something first \(a field to fill, a box to tick\), do that\.$/);
+});
+
+test("an action on a disabled row never reaches the engine: the next prompt names the element, that it is disabled and the two ways out", async () => {
+  const form = (enabled?: false) => page([el("e1", "textbox", "Email", { value: "" }), el("e2", "button", "Continue", enabled === undefined ? {} : { enabled })]);
+  const a = agentWith({ pages: [form(false), form(), page([], "Thanks")], script: { executor: [d("click", "e2"), d("fill", "e1", "a@b.test"), d("click", "e2"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(a.performed.map((p) => [p.verb, p.ref]), [["fill", "e1"], ["click", "e2"]]);
+  assert.match(a.calls[1]!.request.prompt, /^Last attempt failed: click "Continue" was not done: e2 is disabled\. Answer wait while the page is still working, or do first what the page needs before it enables it \(a field to fill, a box to tick\)$/m);
+  assert.match(a.calls[1]!.request.prompt, /^e2 \| button \| Continue \| disabled$/m);
+  assert.doesNotMatch(a.calls[2]!.request.prompt, /Last attempt failed/);
+  // What the environment denies is denied, disabled or not: the step ends there, and no way round it is offered.
+  const denied = agentWith({ pages: [form(false)], deny: ["continue"], script: { executor: [d("click", "e2")] } });
+  await assert.rejects(denied.agent.do(INTENT), /^Error: blocked at step 1 [^\n]*click "Continue" matches deny pattern "continue"/);
+  // A native app takes a press as a key, whatever the node it names: nothing is acted on that could be disabled.
+  const ios = agentWith({ pages: [form(false)], platform: "ios", script: { executor: [d("press", "e2", "Enter"), d("done")] } });
+  await ios.agent.do(INTENT);
+  assert.equal(ios.performed.length, 1);
+});
+
+test("a control the step has clicked already, disabled on the page the click led to, is held back as done before it is called disabled: one click is what the step asked for", async () => {
+  const a = agentWith({ pages: [page([el("e1", "button", "Next")], "Step 1"), page([el("e1", "button", "Next", { enabled: false })], "Step 2")], script: { executor: [d("click", "e1"), d("click", "e1"), d("click", "e1"), d("done")] } });
+  await a.agent.do("click the Next button");
+  assert.equal(a.performed.length, 1);
+  assert.match(a.calls[2]!.request.prompt, /^Last attempt failed: click "Next" was held back: this step has done it already/m);
+  assert.match(a.calls[3]!.request.prompt, /^Last attempt failed: click "Next" was not done: e1 is disabled\. /m);
+});
+
+/** An engine on a page that works by itself: each look at it is the next of `shown`, the last one from then on, and what is performed changes nothing. `looks` is when each was taken, `performed` how many were taken before each action. */
+function workingEngine(shown: Snapshot[]) {
+  const looks: number[] = [];
+  const performed: number[] = [];
+  const engine: Engine = {
+    async snapshot() {
+      looks.push(performance.now());
+      return shown[Math.min(looks.length, shown.length) - 1] as Snapshot;
+    },
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    async perform(decision) {
+      performed.push(looks.length);
+      return { verb: decision.verb as Verb };
+    },
+    replay: () => Promise.reject(new Error("unused")),
+  };
+  return { engine, looks, performed };
+}
+
+test("a wait stays until the page has changed and come to rest: the model is asked again on the finished page, not at every step of its progress", async () => {
+  const making = (text: string) => page([el("e1", "button", "Continue", { enabled: false })], text);
+  const ready = page([el("e1", "button", "Continue")], "Your picture is ready");
+  // The decision, then the looks of the wait: as it was, three steps of its progress, and the result, seen twice.
+  const working = workingEngine([making("Making your picture"), making("Making your picture"), making("Making your picture: 20%"), making("Making your picture: 60%"), ready, ready]);
+  const a = agentWith({ pages: [], engine: working.engine, waitTimeout: 600, script: { executor: [d("wait"), d("done")] } });
+  await a.agent.do("wait for the picture");
+  assert.equal(a.calls.length, 2);
+  assert.match(a.calls[1]!.request.prompt, /^Last action: the address stayed and what is on screen changed$/m);
+  assert.match(a.calls[1]!.request.prompt, /^Your picture is ready$/m);
+  assert.equal(working.looks.length, 7, "one for the first decision, five for the wait, one for the decision after it");
+  // A page that finished while the model was asked has changed already: it is at rest as soon as a second look says the same.
+  const quick = workingEngine([making("Making your picture"), ready]);
+  const b = agentWith({ pages: [], engine: quick.engine, waitTimeout: 600, script: { executor: [d("wait"), d("done")] } });
+  await b.agent.do("wait for the picture");
+  assert.equal(quick.looks.length, 4);
+});
+
+test("a wait on a page that never changes ends with its time, and the executor is told that nothing changed", async () => {
+  const still = workingEngine([page([], "Making your picture")]);
+  const a = agentWith({ pages: [], engine: still.engine, waitTimeout: 120, script: { executor: [d("wait"), d("blocked", "", "", "it never came")] } });
+  const started = performance.now();
+  await assert.rejects(a.agent.do(INTENT), /^Error: blocked at step 1 [^\n]*: it never came$/);
+  assert.ok(performance.now() - started >= 118, "the whole of its time");
+  assert.match(a.calls[1]!.request.prompt, /^Last action: nothing on the page changed$/m);
+});
+
+test("the waits of one step stay for so long together, each looking at the page less often than the one before; after that a wait is refused, and the executor is told to answer blocked", async () => {
+  // A page that says something else each time it is looked at, for good: a result that never comes.
+  const endless = workingEngine(Array.from({ length: 2_000 }, (_, i) => page([], `Making your picture, part ${i}`)));
+  const a = agentWith({ pages: [], engine: endless.engine, waitTimeout: 600, workTimeout: 1_500, script: { executor: [d("wait"), d("wait"), d("wait"), d("wait"), d("blocked", "", "", "the picture never came")] } });
+  await assert.rejects(a.agent.do(INTENT), /^Error: blocked at step 1 [^\n]*: the picture never came$/);
+  assert.equal(endless.performed.length, 3, "600 ms, 600 ms and the 300 that are left");
+  assert.match(a.calls[4]!.request.prompt, /^Last attempt failed: wait was not done: this step has waited for the page as long as it may\. Answer blocked, and say what the page is still doing$/m);
+  // A sixtieth of the first wait's time between its looks, and twice as long with each wait after it. A slow machine makes a gap longer, never shorter.
+  const gaps = endless.performed.map((from) => Math.min(...[1, 2].map((i) => (endless.looks[from + i] as number) - (endless.looks[from + i - 1] as number))));
+  assert.ok((gaps[0] as number) >= 9 && (gaps[1] as number) >= 19 && (gaps[2] as number) >= 39, gaps.join(" ms, "));
+});
+
+test("only the time a wait stays for is handed to the test's clock, with the most it may take", async () => {
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item"), page([], "Cart: 1 item, saved")], waitTimeout: 60, workTimeout: 90, waiting, script: { executor: [d("click", "e1"), d("wait"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(lifted, [60]);
+  // Replayed, a recorded wait is the engine's own alone: no look at the page, and nothing to lift the clock for.
+  const recordedWait = { t: { [KEY]: { intent: INTENT, actions: [{ verb: "wait" } as Action] } } };
+  let looked = 0;
+  const replayed = agentWith({ pages: [], engine: { ...fakeEngine([cartPage]).engine, async snapshot() { looked++; return cartPage; } }, data: recordedWait, waiting });
+  await replayed.agent.do(INTENT);
+  assert.deepEqual([lifted, looked], [[60], 0]);
+});
+
+test("the executor is told what a wait does", () => {
+  assert.match(EXECUTOR_SYSTEM, /\| wait \(the page is still working: you are asked again once it has changed and come to rest, a minute at most\) \|/);
+});
+
+test("the executor is told that a step which names one control ends with the page's answer: a button the answer brings is the next step's (a Chat button clicked at the end of a step that said to click Create and chat, once the wait for the new character was over)", () => {
+  assert.match(EXECUTOR_SYSTEM, / A step that names one control is done once that control was used and the page has answered: never go on to what the answer brings \(a button of the dialog that opened, a control of the next page\), however close its name is to this step's words\. That is the next step's\./);
+});
+
+const press = (name: string): Action => ({ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, reaction: "screen" });
+
+/** A wizard as a replay meets it. `asked` is what the engine is asked for, in order; every click is answered, but one on `dead`; the page's work ends while the engine waits for an element, or, where `gone` says so, the element never comes. */
+function wizardEngine({ dead, gone = false }: { dead?: string; gone?: boolean } = {}) {
+  const asked: string[] = [];
+  let text = "One question left";
+  const engine: Engine = {
+    async snapshot() {
+      asked.push("look");
+      return page([], text);
+    },
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    perform: () => Promise.reject(new Error("unused")),
+    async ready(action, ms) {
+      asked.push(`ready ${action.fingerprint?.text}, ${ms} ms`);
+      if (gone) throw new ReplayMiss(`no element named ${action.fingerprint?.text}`);
+      text = "Your picture is ready";
+    },
+    async replay(action) {
+      const name = action.fingerprint?.text;
+      asked.push(name ?? action.verb);
+      if (name !== undefined && name !== dead) text = `After ${name}`;
+    },
+  };
+  return { engine, asked };
+}
+
+test("a replay gives the element of the first action after a recorded wait its time, in that step or in the next one, off the test's clock; every other action has the miss timeout as ever", async () => {
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  const within = wizardEngine();
+  const a = agentWith({ pages: [], engine: within.engine, waiting, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }, { verb: "scroll", value: "down" }, press("Continue"), press("Save")] } } } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(within.asked, ["look", "Next", "look", "wait", "scroll", "ready Continue, 180000 ms", "look", "Continue", "look", "look", "Save", "look"], "the page is read for the click's answer once the element has had its time");
+  assert.deepEqual(lifted, [180_000]);
+  // The executor waits at the end of the step that started the work as often as at the start of the next.
+  const across = wizardEngine();
+  const NEXT = "click Continue";
+  const b = agentWith({ pages: [], engine: across.engine, workTimeout: 90, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }] }, [stepKey(1, NEXT)]: { intent: NEXT, actions: [press("Continue")] } } } });
+  await b.agent.do(INTENT);
+  await b.agent.do(NEXT);
+  assert.deepEqual(across.asked.slice(3), ["wait", "ready Continue, 90 ms", "look", "Continue", "look"]);
+  // An engine that cannot wait for an element (a native app's) is not asked, and the clock is left alone.
+  const plain = wizardEngine();
+  delete plain.engine.ready;
+  await agentWith({ pages: [], engine: plain.engine, waiting, data: { t: { [KEY]: { intent: INTENT, actions: [{ verb: "wait" }, press("Continue")] } } } }).agent.do(INTENT);
+  assert.deepEqual([plain.asked, lifted], [["wait", "look", "Continue", "look"], [180_000]]);
+});
+
+test("a wait the executor planned gives the next step's replay the same time", async () => {
+  const NEXT = "click Continue";
+  const pages = [cartPage, page([], "Making your picture"), page([el("e1", "button", "Continue")], "Making your picture"), page([], "Done")];
+  const fake = fakeEngine(pages);
+  const ready: string[] = [];
+  fake.engine.ready = async (action) => void ready.push(String(action.fingerprint?.text));
+  const a = agentWith({ pages: [], engine: fake.engine, waitTimeout: 0, data: { t: { [stepKey(1, NEXT)]: { intent: NEXT, actions: [press("Continue")] } } }, script: { executor: [d("click", "e1"), d("wait"), d("done")] } });
+  await a.agent.do(INTENT);
+  await a.agent.do(NEXT);
+  assert.deepEqual(ready, ["Continue"]);
+});
+
+test("a click that does nothing after a recorded wait fails its step, though the page's work ended while its element was waited for", async () => {
+  const wizard = wizardEngine({ dead: "Continue" });
+  const { agent } = agentWith({ pages: [], engine: wizard.engine, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }, press("Continue")] } } } });
+  await assert.rejects(agent.do(INTENT), /^Error: behavior changed at step 1 \("add the product to the cart"\): click text "Continue" changed nothing on the page; when recorded it changed what is on screen$/);
+});
+
+test("an element that has not come when its time after a recorded wait is up is a miss like any other", async () => {
+  const wizard = wizardEngine({ gone: true });
+  const { agent } = agentWith({ pages: [], engine: wizard.engine, explore: false, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }, press("Continue")] } } } });
+  await assert.rejects(agent.do(INTENT), /^Error: recording stale at step 1 \("add the product to the cart"\): action 3 click text "Continue" did not match \(no element named Continue\); /);
+  assert.equal(wizard.asked.at(-1), "ready Continue, 180000 ms", "nothing was clicked");
+});
+
+test("an assert that follows a recorded wait gives its evidence the time a page that works has, off the test's clock: the run that recorded it had stayed until the result was there", async () => {
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  const READY = "the picture is ready";
+  const evidence = { [stepKey(1, READY)]: { claim: READY, evidence: "Your picture is ready" } };
+  const shown = [...Array.from({ length: 5 }, () => page([], "Making your picture")), page([], "Your picture is ready")];
+  const step = (...actions: Action[]) => ({ t: { [KEY]: { intent: INTENT, actions }, ...evidence } });
+  const still = () => ({ ...workingEngine(shown).engine, replay: async () => undefined });
+  const a = agentWith({ pages: [], engine: still(), waiting, data: step({ verb: "wait" }) });
+  await a.agent.do(INTENT);
+  await a.agent.assert(READY);
+  assert.deepEqual([a.calls.length, lifted.length, Math.round((lifted[0] ?? 0) / 1000)], [0, 1, 180]);
+  // Without the wait the evidence has the miss timeout, 0 here: the verifier is asked at once.
+  const b = agentWith({ pages: [], engine: still(), waiting, data: step({ verb: "scroll", value: "down" }), script: { executor: [{ holds: false, evidence: "", reasoning: "it is still being made" }] } });
+  await b.agent.do(INTENT);
+  await assert.rejects(b.agent.assert(READY), /^Error: behavior changed at step 2 /);
+  assert.deepEqual([b.calls.length, lifted.length], [1, 1]);
+});
+
+test("with replay off a step whose recording ended in a wait is not done before the executor has been asked again: what comes next meets the page the recording left", async () => {
+  const NEXT = page([], "Making your picture");
+  const data = { t: { [KEY]: { intent: INTENT, actions: [press("Add to cart"), { verb: "wait" } as Action] } } };
+  const waits = agentWith({ pages: [cartPage, NEXT, page([], "Your picture is ready")], replay: false, waitTimeout: 0, data: structuredClone(data), script: { executor: [d("click", "e1"), d("wait"), d("click", "e1")] } });
+  await waits.agent.do(INTENT);
+  assert.deepEqual([waits.performed.map((p) => p.verb), waits.calls.length, waits.data], [["click", "wait"], 2, data], "the wait repeats the recording, and nobody is asked for more");
+  const quick = agentWith({ pages: [cartPage, page([], "Your picture is ready")], replay: false, data: structuredClone(data), script: { executor: [d("click", "e1"), d("done")] } });
+  await quick.agent.do(INTENT);
+  assert.deepEqual([quick.calls.length, quick.data], [2, data], "a page that is done needs no wait, and the recording stays");
+});
+
 test("a cached run fails the step where a recorded action no longer gets its reaction: no model is asked, the memory keeps a note and the recording stays", async () => {
   const { memory, entries } = fakeMemory();
   const dead = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart"), memory, explore: false });
@@ -1266,6 +2095,57 @@ test("a reaction that comes late is waited for within the miss timeout, and an a
   const quiet = agentWith({ pages: [], engine: late, data: recorded("Add to cart", "none"), missTimeout: 2_000 });
   await quiet.agent.do(INTENT);
   assert.equal(snapshots, 0);
+});
+
+/** A page whose click asks for something: its request is unanswered for `looks` looks at the page (for good without a number), and the answer is shown at the next one where the page `shows` it. */
+function askingEngine(looks = Infinity, shows = true) {
+  let since: number | undefined;
+  const click = async (): Promise<Action> => {
+    since = 0;
+    return press("Add to cart");
+  };
+  const engine: Engine = {
+    async snapshot() {
+      if (since === undefined) return cartPage;
+      return ++since > looks && shows ? page([], "Cart: 1 item") : cartPage;
+    },
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    perform: click,
+    replay: async () => void (await click()),
+    pending: async () => since !== undefined && since <= looks,
+  };
+  return engine;
+}
+
+test("an answer the page is still waiting for is waited for past the miss timeout, and only that time is taken off the test's clock", async () => {
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  // The miss timeout is 0 here: without the request the first look would be the last.
+  const replayed = agentWith({ pages: [], engine: askingEngine(3), data: recorded("Add to cart"), waiting });
+  await replayed.agent.do(INTENT);
+  assert.deepEqual(lifted, [180_000]);
+  const planned = agentWith({ pages: [], engine: askingEngine(3), waiting, script: { executor: [d("click", "e1"), d("done")] } });
+  await planned.agent.do(INTENT);
+  assert.match(planned.calls[1]!.request.prompt, /^Last action: the address stayed and what is on screen changed$/m);
+  assert.deepEqual(planned.data, recorded("Add to cart"), "the reaction is recorded");
+  lifted.length = 0;
+  await agentWith({ pages: [], engine: askingEngine(2), data: recorded("Add to cart"), missTimeout: 5_000, waiting }).agent.do(INTENT);
+  assert.deepEqual(lifted, [], "an answer within the miss timeout is the test's own time");
+});
+
+test("a page whose answer came and changed nothing has a moment to show it, and then the action changed nothing; an answer that never comes is waited for as long as a page that works may take", async () => {
+  const silent = agentWith({ pages: [], engine: askingEngine(2, false), data: recorded("Add to cart") });
+  const started = performance.now();
+  await assert.rejects(silent.agent.do(INTENT), /click text "Add to cart" changed nothing on the page; when recorded it changed what is on screen$/);
+  const took = performance.now() - started;
+  assert.ok(took >= 500 && took < 5_000, `${took} ms`);
+  const lost = agentWith({ pages: [], engine: askingEngine(), data: recorded("Add to cart"), workTimeout: 700 });
+  const from = performance.now();
+  await assert.rejects(lost.agent.do(INTENT), /click text "Add to cart" changed nothing on the page; when recorded it changed what is on screen$/);
+  assert.ok(performance.now() - from >= 698, "the whole of its time");
 });
 
 test("only whether the page answered is checked: another kind of reaction passes, and one where none was recorded leaves the recording as it is", async () => {
@@ -1311,6 +2191,259 @@ test("a recording without reactions is filled in by the first run in which its s
   const again = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: structuredClone(cached.data) });
   await again.agent.do(INTENT);
   assert.deepEqual(again.reports, [], "written once");
+});
+
+/**
+ * A run of the test on the phone, the second project, on the recording the desktop, the default one, left on disk: its first run there
+ * unless `firstRun` says otherwise. A reviewer nobody scripted an answer for fails the step.
+ */
+async function onPhone(steps: Record<string, StoredEntry>, o: Partial<AgentOptions> & { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>> }) {
+  const { pages, script, ...options } = o;
+  const file = join(await mkdtemp(join(tmpdir(), "omniqa-phone-")), "shop.json");
+  await writeFile(file, JSON.stringify({ t: steps }));
+  const { engine, performed, replayed } = fakeEngine(pages);
+  const { models, calls } = fakeModels(script ?? {});
+  const { memory, entries } = fakeMemory();
+  const reports: string[] = [];
+  const store = await openRecording(file, { project: "mobile", defaultProject: "desktop" });
+  const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, project: "mobile", firstRun: true, missTimeout: 0, settleTimeout: 0, memory, report: (m) => reports.push(m), ...options });
+  return { agent, performed, replayed, roles: () => calls.map((c) => c.role), prompt: (i: number) => calls[i]!.request.prompt, entries, reports, steps: async () => (JSON.parse(await readFile(file, "utf8")) as Recording).t };
+}
+
+const ABOUT = "open the About page";
+const ABOUT_KEY = stepKey(0, ABOUT);
+/** The desktop's walk: the link is on the page. A phone hides it behind its menu. */
+const desktopAbout = { [ABOUT_KEY]: { intent: ABOUT, actions: [press("About")] } };
+const phoneAbout = { [ABOUT_KEY]: { ...desktopAbout[ABOUT_KEY]!, projects: { mobile: [press("Menu"), press("About")] } } };
+const behindMenu = () => [page([el("e1", "button", "Menu")], "Shop"), page([el("e1", "button", "Menu"), el("e2", "link", "About")], "Shop"), page([], "About us")];
+
+test("a test's first run on a device records its own actions for a step the default project's do not fit: it is planned there with the default's as the reference, no reviewer is asked whether the product changed, and later runs replay it", async () => {
+  // Held to the desktop's walk, the first run on a phone had the heal reviewer say "unsure" of seven cases whose product had not changed: the phone had never been walked.
+  const first = await onPhone(desktopAbout, { pages: behindMenu(), tier: "prod", environment: "live", script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await first.agent.do(ABOUT);
+  assert.deepEqual(first.roles(), ["executor", "executor", "executor"]);
+  assert.match(first.prompt(0), /\nHow this step was done when it was recorded [^\n]*:\n1\. click text "About"\nActions taken so far in this step:\nnone\nPage: /);
+  assert.deepEqual(await first.steps(), phoneAbout, "a layer of its own, and the desktop's actions as they were");
+  assert.deepEqual(first.reports, [
+    'omniqa: recorded step 1 ("open the About page") on mobile: its own actions, the default project\'s did not fit (replay missed action 1: no element named About): 3 model calls',
+    'omniqa: explored on production (live): step 1 "open the About page"',
+  ]);
+  assert.deepEqual(first.entries, [], "nothing healed, so there is nothing to remember");
+  const later = await onPhone(phoneAbout, { pages: behindMenu(), firstRun: false });
+  await later.agent.do(ABOUT);
+  assert.deepEqual([later.roles(), later.reports], [[], []]);
+  // An ordinary run is no first run: there the desktop's actions had fitted the phone, and what misses now is for the reviewer.
+  const ordinary = await onPhone(desktopAbout, { pages: behindMenu(), firstRun: false, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")], reviewer: [{ verdict: "unsure", reasoning: "a menu came in between" }] } });
+  await assert.rejects(ordinary.agent.do(ABOUT), /^Error: needs human review at step 1 \("open the About page"\) on mobile: a menu came in between$/);
+  // And so it is on a first run for a step the device has recorded itself.
+  const own = { [ABOUT_KEY]: { ...desktopAbout[ABOUT_KEY]!, projects: { mobile: [press("More"), press("About")] } } };
+  const held = await onPhone(own, { pages: behindMenu(), script: { executor: [d("click", "e1"), d("click", "e2"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "the menu has a new name" }] } });
+  await held.agent.do(ABOUT);
+  assert.deepEqual(held.roles(), ["executor", "executor", "executor", "reviewer"]);
+});
+
+test("a device's first run goes on from the default project's actions that did replay, and writes nothing for a step they all fit", async () => {
+  const BUY = "add the product to the cart and check out";
+  const both = { [stepKey(0, BUY)]: { intent: BUY, actions: [press("Add to cart"), press("Checkout")] } };
+  const part = await onPhone(both, { pages: [cartPage, page([el("e1", "button", "Go to checkout")], "Cart: 1 item"), page([], "Pay")], script: { executor: [d("click", "e1"), d("done")] } });
+  await part.agent.do(BUY);
+  assert.match(part.prompt(0), /\n1\. click text "Add to cart" \| done already\n2\. click text "Checkout"\nActions taken so far in this step:\n1\. click text "Add to cart"\n/);
+  assert.deepEqual([part.replayed.length, part.performed.length], [2, 1], "the first is not done again");
+  assert.deepEqual(await part.steps(), { [stepKey(0, BUY)]: { ...both[stepKey(0, BUY)]!, projects: { mobile: [press("Add to cart"), press("Go to checkout")] } } });
+  const all = await onPhone(both, { pages: [cartPage, page([el("e1", "button", "Checkout")], "Cart: 1 item"), page([], "Pay")] });
+  await all.agent.do(BUY);
+  assert.deepEqual([all.roles(), all.reports, await all.steps()], [[], [], both]);
+});
+
+test("after a recorded wait the element of a borrowed action has the miss timeout: what a phone keeps behind its menu never comes, and its step is planned as soon as any other that does not fit; on the device that recorded the wait the element has the three minutes", async () => {
+  // A phone's first run stood for three minutes before the link in its closed menu: the desktop had waited for the page there.
+  const data = { t: { [KEY]: { intent: INTENT, actions: [press("Add to cart"), { verb: "wait" } as Action] }, [stepKey(1, ABOUT)]: { intent: ABOUT, actions: [press("About")] } } };
+  /** The step after the wait on a first run, on the device that recorded it (`owns`) or on another: its link is there after `comes` ms. How many seconds the step took, and who was asked. */
+  const next = (owns: boolean, comes: number, pages: Snapshot[]) => onClock(async () => {
+    const { engine } = fakeEngine([cartPage, page([], "Making your picture"), ...pages]);
+    engine.ready = async (action, ms) => {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(ms, comes)));
+      if (ms < comes) throw new ReplayMiss(`no element named ${action.fingerprint?.text}`);
+    };
+    const a = agentWith({ pages: [], engine, firstRun: true, owns, missTimeout: 5_000, data: structuredClone(data), script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+    await a.agent.do(INTENT);
+    const from = Date.now();
+    await a.agent.do(ABOUT);
+    return [Math.floor((Date.now() - from) / 1000), a.calls.map((c) => c.role)];
+  });
+  assert.deepEqual(await next(false, Infinity, behindMenu()), [5, ["executor", "executor", "executor"]]);
+  assert.deepEqual(await next(true, 100_000, [page([el("e1", "link", "About")], "Shop"), page([], "About us")]), [100, []]);
+});
+
+const STOCK = "show the widgets in stock";
+const stockPage = page([el("e1", "button", "In stock"), el("e2", "button", "Apply")], "40 widgets");
+/** The desktop's list is filtered at the click. A phone's waits for its Apply. */
+const desktopStock = { [stepKey(0, STOCK)]: { intent: STOCK, actions: [press("In stock")] } };
+
+test("an action of the default project's that gets no answer on a device's first run does not fit there: the executor goes on from it, told that it changed nothing, and the device's recording keeps what it did", async () => {
+  const phone = await onPhone(desktopStock, { pages: [stockPage, stockPage, page([], "7 widgets")], script: { executor: [d("click", "e2"), d("done")] } });
+  await phone.agent.do(STOCK);
+  assert.match(phone.prompt(0), /\n1\. click text "In stock" \| done already\nActions taken so far in this step:\n1\. click text "In stock"\nLast action: nothing on the page changed\n/);
+  const own = { [stepKey(0, STOCK)]: { ...desktopStock[stepKey(0, STOCK)]!, projects: { mobile: [{ ...press("In stock"), reaction: "none" as const }, press("Apply")] } } };
+  assert.deepEqual(await phone.steps(), own);
+  assert.deepEqual(phone.reports, ['omniqa: recorded step 1 ("show the widgets in stock") on mobile: its own actions, the default project\'s did not fit (replay missed action 1: click text "In stock" changed nothing on the page; when recorded it changed what is on screen): 2 model calls']);
+  assert.deepEqual(phone.entries, []);
+  const later = await onPhone(own, { pages: [stockPage, stockPage, page([], "7 widgets")], firstRun: false });
+  await later.agent.do(STOCK);
+  assert.deepEqual(later.roles(), []);
+});
+
+test("an action of the default project's that finds its element on a device's first run and cannot be done on it does not fit there either: a phone's closed menu may lie beside the screen, its links in the page", async () => {
+  const aside = fakeEngine(behindMenu());
+  const engine: Engine = { ...aside.engine, replay: () => Promise.reject(new Error("locator.click: Timeout 10000ms exceeded.\nCall log:\n  - element is outside of the viewport")) };
+  const phone = await onPhone(desktopAbout, { pages: [], engine, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await phone.agent.do(ABOUT);
+  assert.deepEqual(await phone.steps(), phoneAbout);
+  assert.match(phone.reports[0]!, /\(replay missed action 1: locator\.click: Timeout 10000ms exceeded\.\): 3 model calls$/);
+  const ordinary = await onPhone(desktopAbout, { pages: [], engine, firstRun: false });
+  await assert.rejects(ordinary.agent.do(ABOUT), /^Error: locator\.click: Timeout 10000ms exceeded\./);
+});
+
+test("a step that cannot be done on a device fails its first run there with what the device showed and why the default project's actions did not fit, and nothing is written", async () => {
+  const hidden = await onPhone(desktopAbout, { pages: behindMenu(), script: { executor: [d("blocked", "", "", "the page has no link to About")] } });
+  await assert.rejects(hidden.agent.do(ABOUT), /^Error: blocked at step 1 \("open the About page"\) on mobile: the page has no link to About; the default project's actions did not fit \(replay missed action 1: no element named About\)$/);
+  assert.deepEqual([await hidden.steps(), hidden.reports, hidden.entries], [desktopAbout, [], []]);
+  const dead = await onPhone(desktopStock, { pages: [stockPage], stepBudget: 1, script: { executor: [d("click", "e9")] } });
+  await assert.rejects(dead.agent.do(STOCK), /^Error: step budget of 1 exhausted at step 1 \("show the widgets in stock"\) on mobile; last error: ref "e9" is not in the table; the default project's actions did not fit \(replay missed action 1: click text "In stock" changed nothing on the page; when recorded it changed what is on screen\)$/);
+});
+
+/** An answer that does not come: the step that waits for it still runs whenever a test looks. */
+const NEVER = new Promise<never>(() => undefined);
+
+/** What the agent says on the phone while its step is still planned: the first click was refused, and the model has not answered again. */
+async function whilePlanned(firstRun: boolean): Promise<string | undefined> {
+  const { engine } = bannerEngine(behindMenu(), 'the topmost element there is div "Logged in as demo@shop.test"');
+  const phone = await onPhone(desktopAbout, { pages: [], engine, firstRun, redact, script: { executor: [d("click", "e1", "", "because", { x: 40, y: 12 }), NEVER] } });
+  void phone.agent.do(ABOUT);
+  while (phone.roles().length < 2) await sleep(1);
+  return phone.agent.running();
+}
+
+test("while a step runs the agent says which and on which device, how many model calls into it, the executor's last error and why the default project's actions did not fit, as the step's own failure does: what a test whose time is up there says", async () => {
+  const at = 'step 1 ("open the About page") on mobile, 2 model calls into it; last error: point (40, 12) is not on e1 "Menu": the topmost element there is div "Logged in as [redacted]"';
+  assert.equal(await whilePlanned(true), `${at}; the default project's actions did not fit (replay missed action 1: no element named About)`);
+  assert.equal(await whilePlanned(false), at, "an ordinary run's step is held to that recording, and its failure speaks of no other device either");
+});
+
+test("of a step that runs the agent says its own calls and errors alone, from its first moment, and of an assert which one it is and its calls; before, between and after the steps no step runs", async () => {
+  /** What the agent says while its second step runs. Its first took three calls and had an error on the way. */
+  const second = async (run: (agent: Agent) => Promise<void>): Promise<string | undefined> => {
+    let stuck = false;
+    const { engine } = bannerEngine([cartPage, page([], "Cart: 1 item")]);
+    const script = { executor: [d("click", "e1", "", "because", { x: 40, y: 12 }), d("click", "e1", "", "because", { x: 150, y: 12 }), d("done"), NEVER] };
+    const { agent } = agentWith({ pages: [], engine: { ...engine, kinds: () => (stuck ? NEVER : Promise.resolve({ counts: {} })) }, script });
+    assert.equal(agent.running(), undefined);
+    await agent.do(INTENT);
+    assert.equal(agent.running(), undefined);
+    stuck = true;
+    void run(agent);
+    await sleep(1);
+    return agent.running();
+  };
+  assert.equal(await second((agent) => agent.do("open the checkout")), 'step 2 ("open the checkout"), 0 model calls into it', "the page is still counted, and nobody was asked yet");
+  assert.equal(await second((agent) => agent.assert(CLAIM)), 'step 2 ("the cart shows one item"), 1 model call into it');
+  const failing = agentWith({ pages: [cartPage], script: { executor: [d("blocked"), { holds: false, evidence: "", reasoning: "the cart is empty" }] } });
+  await assert.rejects(failing.agent.do(INTENT));
+  assert.equal(failing.agent.running(), undefined);
+  await assert.rejects(failing.agent.assert(CLAIM));
+  assert.equal(failing.agent.running(), undefined);
+});
+
+test("with replay off a device's first run plans the step as ever: a plan that repeats the default project's actions, each answered, writes nothing; one that differs, or whose action the page does not answer, is the device's own recording", async () => {
+  const same = await onPhone(desktopAbout, { pages: [page([el("e1", "link", "About")], "Shop"), page([], "About us")], replay: false, script: { executor: [d("click", "e1")] } });
+  await same.agent.do(ABOUT);
+  assert.deepEqual([same.reports, await same.steps()], [['omniqa: planned step 1 ("open the About page") on mobile: 1 model call'], desktopAbout]);
+  const other = await onPhone(desktopAbout, { pages: behindMenu(), replay: false, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await other.agent.do(ABOUT);
+  assert.deepEqual(await other.steps(), phoneAbout);
+  assert.deepEqual([other.roles().includes("reviewer"), other.reports], [false, ['omniqa: recorded step 1 ("open the About page") on mobile: its own actions, the default project\'s did not fit (this run planned the step afresh and differs from the recording at action 1: click text "Menu" instead of click text "About"): 3 model calls']]);
+  // The plan has repeated the recording with its first click. The page did not answer it, so the step is not taken for done.
+  const silent = await onPhone(desktopStock, { pages: [stockPage, stockPage, page([], "7 widgets")], replay: false, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await silent.agent.do(STOCK);
+  assert.deepEqual((await silent.steps())![stepKey(0, STOCK)], { ...desktopStock[stepKey(0, STOCK)]!, projects: { mobile: [{ ...press("In stock"), reaction: "none" }, press("Apply")] } });
+  assert.match(silent.reports[0]!, /differs from the recording at action 1: click text "In stock" changed nothing on the page; when recorded it changed what is on screen\): 3 model calls$/);
+});
+
+test("on a device's first run an assert gives the default project's evidence the miss timeout and not its own time: the model looks then, and what it quotes is the device's own", async () => {
+  const claim = "the order is confirmed";
+  const key = stepKey(0, claim);
+  const desktop = { [key]: { claim, evidence: "Order confirmed, a receipt is on its way" } };
+  const quote = { holds: true, pending: false, evidence: "Confirmed", reasoning: "said in fewer words" };
+  const took = async (run: Awaited<ReturnType<typeof onPhone>>): Promise<number> => {
+    const from = performance.now();
+    await run.agent.assert(claim, { timeout: 2_000 });
+    return performance.now() - from;
+  };
+  const first = await onPhone(desktop, { pages: [page([], "Confirmed")], script: { executor: [quote] } });
+  assert.ok((await took(first)) < 1_500, "the model is asked at once, not when the time is up");
+  const own = { [key]: { ...desktop[key]!, projects: { mobile: "Confirmed" } } };
+  assert.deepEqual(await first.steps(), own);
+  // Evidence of its own has the assert's time, as on any run.
+  const again = await onPhone(own, { pages: [page([], "Thank you")], script: { executor: [{ ...quote, evidence: "Thank you" }] } });
+  assert.ok((await took(again)) >= 1_999);
+  const ordinary = await onPhone(desktop, { pages: [page([], "Confirmed")], firstRun: false, script: { executor: [quote] } });
+  assert.ok((await took(ordinary)) >= 1_999);
+  // After a recorded wait the page may still work, and an assert without a time of its own is looked at once: the evidence has its time there too.
+  const [WAIT, PICTURE] = ["wait for the picture", "the picture is ready"];
+  const waited = { [stepKey(0, WAIT)]: { intent: WAIT, actions: [{ verb: "wait" } as Action] }, [stepKey(1, PICTURE)]: { claim: PICTURE, evidence: "Your picture is ready" } };
+  const working = workingEngine([...Array.from({ length: 5 }, () => page([], "Making your picture")), page([], "Your picture is ready")]).engine;
+  const patient = await onPhone(waited, { pages: [], engine: { ...working, replay: async () => undefined } });
+  await patient.agent.do(WAIT);
+  await patient.agent.assert(PICTURE);
+  assert.deepEqual([patient.roles(), await patient.steps()], [[], waited]);
+});
+
+test("a device's first run that has no block to count for the default project's proof records what it saw: its quote is the device's own evidence, which the test's reviewer reads and later runs there replay; a proof of the device's own is never replaced by words", async () => {
+  const [proof, words] = ["appeared: 1 × div.reply; gone: div.typing", "Reply: on Sundays"];
+  const desktops = talked(proof).t!;
+  const withOwn = (mobile: string): Record<string, StoredEntry> => ({ ...desktops, [REPLIED]: { claim: REPLY, evidence: proof, projects: { mobile } } });
+  /** The test on the phone, whose page has a place for the reply from the start: the verifier sees it there, and no element more. */
+  const run = async (steps: Record<string, StoredEntry>, firstRun: boolean) => {
+    const drawn = fakeEngine([page([el("e1", "button", "Send")], "Hello"), page([el("e1", "button", "Send")], words)]).engine;
+    const engine: Engine = { ...drawn, kinds: async (at) => ({ counts: { main: 1, "div.reply": 1 }, ...(at === undefined ? {} : { at: ["div.reply", "main"] }) }) };
+    const phone = await onPhone(steps, { pages: [], engine, firstRun, stillTime: 20, script: { executor: [{ holds: true, pending: false, evidence: words, reasoning: "a reply is there", x: 300, y: 200 }] } });
+    await phone.agent.do(SEND);
+    await phone.agent.assert(REPLY, { timeout: 200 });
+    return { looks: phone.roles().length, reports: phone.reports, steps: await phone.steps() };
+  };
+  const step = `step 2 (${JSON.stringify(REPLY)}) on mobile`;
+  const own = withOwn(words);
+  assert.deepEqual(await run(desktops, true), { looks: 1, reports: [`omniqa: re-verified ${step}: evidence "${proof}" -> "${words}" (a reply is there; 1 model call)`], steps: own });
+  assert.deepEqual(await run(own, false), { looks: 0, reports: [], steps: own });
+  // A verifier that shows no block says nothing against a proof this device recorded itself, on its first run or on any other.
+  const counted = withOwn("appeared: 1 × li.reply");
+  for (const firstRun of [true, false]) assert.deepEqual(await run(counted, firstRun), { looks: 1, reports: [`omniqa: verified ${step}: "${words}" (1 model call)`], steps: counted });
+  const desktop = await chat(moments([-1, "Hello", "main div.left"], [0, words, "main div.left"]), { data: talked(proof), around: "div.left main" });
+  assert.deepEqual([desktop.ended, desktop.looks.length, desktop.evidence], ["passed", 1, proof]);
+});
+
+test("a claim that does not hold on a device's first run, against the default project's evidence, is a failed assertion that says what proved it on the device the test was written on; against the device's own evidence, and on any other run, it is a change of behaviour as before", async () => {
+  const claim = "the order is confirmed";
+  const key = stepKey(0, claim);
+  const by = (evidence: string) => ({ [key]: { claim, evidence } });
+  const no = { holds: false, pending: false, evidence: "", reasoning: "the cart of demo@shop.test is still open" };
+  /** How the claim fails on the phone. */
+  const fails = async (steps: Record<string, StoredEntry>, o: Partial<AgentOptions> & { pages?: Snapshot[]; timeout?: number } = {}): Promise<string> => {
+    const { timeout, ...options } = o;
+    const phone = await onPhone(steps, { pages: [page([], "Cart: 1 item")], script: { executor: [no, no] }, redact, ...options });
+    return phone.agent.assert(claim, timeout === undefined ? {} : { timeout }).then(() => "it holds", (err: Error) => err.message);
+  };
+  const failed = 'assertion failed at step 1 ("the order is confirmed") on mobile: ';
+  const why = "the cart of [redacted] is still open";
+  const there = "; the claim held on the device the test was written on";
+  assert.equal(await fails(by("Thank you, demo@shop.test")), `${failed}${why}${there} ("Thank you, [redacted]")`);
+  assert.equal(await fails(by("appeared: 1 × div.receipt; gone: i.spinner")), `${failed}${why}${there} (appeared: 1 × div.receipt; gone: i.spinner)`);
+  assert.equal(await fails(by("Thank you"), { timeout: 900 }), `${failed}nothing on the page was still being made, so the wait ended after 0 s of its 0.9 s: ${why}${there} ("Thank you")`);
+  assert.equal(await fails(by("Cart: 1 item"), { replay: false }), `${failed}${why}${there} ("Cart: 1 item")`, "words that are here too and prove nothing here");
+  assert.equal(await fails({}), `${failed}${why}`, "no recording, no other device to speak of");
+  const changed = `behavior changed at step 1 ("the order is confirmed") on mobile: evidence "Thank you" is gone and the claim no longer holds: ${why}`;
+  assert.equal(await fails({ [key]: { ...by("Order placed")[key]!, projects: { mobile: "Thank you" } } }), changed);
+  assert.equal(await fails(by("Thank you"), { firstRun: false }), changed);
 });
 
 test("a project that replays another project's actions is held to their reactions and writes none of its own", async () => {

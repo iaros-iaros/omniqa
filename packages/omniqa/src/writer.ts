@@ -4,7 +4,7 @@ import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { ADMIN_FILE, adminLine, loadAdmin } from "./admin.ts";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, describeEvidence, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -645,7 +645,12 @@ export function unstableValue(text: string): string | undefined {
 }
 const idLike = (w: string): boolean => /^\d+$/.test(w) || /[0-9a-f]{12,}/i.test(w) || (w.length >= 24 && /\d/.test(w) && /[a-z]/i.test(w));
 
-/** `1. do "…": click role button "Add to cart"`, `2. assert "…": evidence "…"`: what the recording holds for a test's do and assert steps. */
+/**
+ * `1. do "…": click role button "Add to cart"`, `2. assert "…": evidence "…"` (or, for a result it waited for, `evidence appeared: 1 × …`):
+ * what the recording holds for a test's do and assert steps. An action the page did not answer when it was recorded says so: a control
+ * that is dead on one device is the same action there, no later run on that device fails for it, and the reviewer of these lines is
+ * the one who can tell.
+ */
 export async function recordedStepLines(testDir: string, file: string, c: PlanCase, steps: TestStep[], project: RecordingProject): Promise<string[]> {
   const store = await openRecording(recordingPath(testDir, file), project);
   const lines: string[] = [];
@@ -655,8 +660,8 @@ export async function recordedStepLines(testDir: string, file: string, c: PlanCa
     const entry = store.get(testTitle(c), stepKey(j, s.value));
     const n = lines.length + 1;
     if (entry === undefined) lines.push(`${n}. ${s.kind} ${JSON.stringify(s.value)}: not recorded`);
-    else if ("actions" in entry) lines.push(`${n}. do ${JSON.stringify(s.value)}: ${entry.actions.map(describeAction).join("; ") || "no actions"}`);
-    else lines.push(`${n}. assert ${JSON.stringify(s.value)}: evidence ${JSON.stringify(entry.evidence)}`);
+    else if ("actions" in entry) lines.push(`${n}. do ${JSON.stringify(s.value)}: ${entry.actions.map((a) => `${describeAction(a)}${a.reaction === "none" ? " (changed nothing on the page)" : ""}`).join("; ") || "no actions"}`);
+    else lines.push(`${n}. assert ${JSON.stringify(s.value)}: evidence ${describeEvidence(entry.evidence)}`);
     j++;
   }
   return lines;
@@ -738,15 +743,19 @@ export interface Writer {
 
 /**
  * The writer's decisions per round: the knowledge reads, the session steps, write_test. A flow of ten steps takes about 25 and one of
- * twenty about 40, so a round ends on its own well before this; the case's cap (CASE_BUDGET) is the limit that binds a runaway round.
+ * twenty about 40, so a round ends on its own well before this; the cap on its and its session's calls (ROUND_BUDGET) is the limit that binds a runaway round.
  */
 export const WRITER_BUDGET = 48;
 /**
- * Model calls one case may spend in all (counted as WriteResult.calls: the writer, the session, the first runs, the reviewer); at the
- * cap the case ends (needs-human, with the last draft the reviewer judged where there is one) and the run goes on. A written case costs about 35 and a round that writes nothing up to 60, but a flow of ten
- * steps costs about 70 a round once its first run plans every step again (agentic runs): the cap leaves such a flow a second round.
+ * Model calls the writer and its session may spend in one round of a case; the next round counts from none again, WRITER_ROUNDS of
+ * them at most. A round that reaches the cap ends the case (needs-human, with the last draft the reviewer judged where there is one)
+ * and the run goes on. The first runs and the reviewer's one call come after the writing and are outside the cap: it is there to end a
+ * writer that runs away, and a draft whose first run passed is not dropped for want of its last call. A written case costs about 35 and
+ * a round that writes nothing up to 60, but a flow of ten steps spent about 130 in its first round on a real product, its first run
+ * planning every step again (agentic runs). The cap was the whole case's then, every call in it, and left such a flow no second round:
+ * 12 of 22 cases ended at it with a draft nobody could revise.
  */
-export const CASE_BUDGET = 160;
+export const ROUND_BUDGET = 160;
 /** Executor actions per session step: one intent is one to three actions; a looping executor is cut off here, not at the agent's 25 (seen on the stage: 25 calls on one step, 84 in a round). */
 export const SESSION_STEP_BUDGET = 8;
 export const WRITER_MAX_TOKENS = 8_000;
@@ -1044,11 +1053,27 @@ export async function citedKnowledge(knowledgeDir: string, refs: string[]): Prom
 /** The accounts a `login` step, open_session's `account` and an API actor can name, for the writer's task and the reviewer's facts: an actor product.yaml lacks signs in as the case states it, typed. */
 export const accountsLine = (product: Pick<Product, "accounts">): string => `Accounts of product.yaml: ${Object.keys(product.accounts).join(", ") || "none"}`;
 
-export function caseFacts(s: Selected): string {
+/** Where a case is written or fixed: the environment its test runs on. */
+type Where = Pick<WriterOptions, "envName" | "environment">;
+
+/**
+ * The line on a case whose group the environment never replays (`noReplay`), for whoever writes its test and whoever judges it:
+ * what its asserts may claim follows another rule there (the skills say it). An API test has no step a model walks.
+ * ponytail: by the tag of the plan's row. A test a hand gave another tag in its file alone runs in the file's group; reading the
+ * file's tag list here (scanTestSource) once somebody meets that.
+ */
+function neverReplayed(c: PlanCase, o: Where): string[] {
+  const group = testGroup(c.tags ?? []);
+  if (c.type === "api" || !o.environment.noReplay.includes(group)) return [];
+  return [`Never replayed: ${group} is in noReplay on ${o.envName}, so the model walks this test on every run: an assert may claim what a generated result holds, and its evidence need not hold on the next visit.`];
+}
+
+export function caseFacts(s: Selected, o: Where): string {
   const c = s.case;
   return [
     `Case ${c.id} of suite ${s.suite.slug} (${s.suite.title}; suite tiers ${s.suite.tiers.join(", ")}): ${c.title}`,
     `type ${c.type}; priority ${c.priority}; tiers ${c.tiers.join(", ")}; ${c.mutating ? "mutating" : "read-only"}; preconditions: ${c.preconditions || "none"}; knowledge: ${c.knowledge.join("; ") || "none"}; routes: ${c.routes.join(", ") || "none"}`,
+    ...neverReplayed(c, o),
   ].join("\n");
 }
 
@@ -1091,11 +1116,12 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   const endpoints = parseEndpoints(await readFile(join(knowledgeDir, "api", "endpoints.md"), "utf8").catch(() => ""));
   /** A 402 or a provider out of reach met inside the session (a tool error to the kernel) stops the case once the writer's round ends. */
   let providerStop: ModelError | undefined;
-  /** The budget's count when the current case began: every call of the case goes through caseModels, which refuses the one past CASE_BUDGET. */
-  let caseStart = 0;
+  /** The current case's round and the budget's count when it began: the writer's calls and its session's go through caseModels, which refuses a round's call past ROUND_BUDGET. */
+  let round = 0;
+  let roundStart = 0;
   const caseModels: Models = {
     async complete<T>(role: Role, req: ModelRequest): Promise<T> {
-      if (budget.used - caseStart >= CASE_BUDGET) throw new GaveUp(`case cap of ${CASE_BUDGET} model calls reached`);
+      if (budget.used - roundStart >= ROUND_BUDGET) throw new GaveUp(`round ${round} reached its cap of ${ROUND_BUDGET} model calls`);
       return budget.models.complete<T>(role, req);
     },
   };
@@ -1117,7 +1143,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   /**
    * A session that does not open and a step the product does not take are the writer's to read, whole, and to go on from:
    * two of them in a row are no end of its round, as two calls it got wrong are. What stops the case passes as it is.
-   * ponytail: only the round's decisions and the case's cap bound a writer that words a dead step again and again; count a
+   * ponytail: only the round's decisions and its cap bound a writer that words a dead step again and again; count a
    * page's failed steps here if a run shows one that does.
    */
   const walked = <T>(step: Promise<T>): Promise<T> =>
@@ -1394,7 +1420,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   }
 
   const readTools: AgentTool[] = [
-    { name: "read_case", description: "The plan row of the case being written and its suite.", schema: object({}), run: async () => caseFacts(current) },
+    { name: "read_case", description: "The plan row of the case being written and its suite.", schema: object({}), run: async () => caseFacts(current, o) },
     {
       name: "read_scheme",
       description: "The product scheme knowledge/scheme.md: parts, connections (which pages call which endpoints), entry points per actor, entities, limitations.",
@@ -1458,7 +1484,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       },
     },
     { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page; a step that fails says why, what it did before it failed (it stays done, and none of it is recorded) and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: (a) => walked(openOrFail().do(String(a.intent))) },
-    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence quoted; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing): the page is looked at again until the claim holds or the time is up, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result that is still on its way; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
+    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence, which a later run waits for: a quote of the page or, with timeout, what appeared since the step before (`appeared: 1 × div.reply; gone: div.typing`), whatever the result says; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing) or makes anew on every run (a reply, a generated picture): the page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result the product makes; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
     { name: "snapshot", description: "The open session's page as the executor sees it: url, title, numbered elements, visible text.", schema: object({}), run: () => openOrFail().snapshot() },
     ...(product.mailbox === undefined
       ? []
@@ -1542,6 +1568,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       c.type === "api"
         ? `The request is made now and on the first run against ${o.envName} (${o.environment.url}), the ${o.environment.tier} tier${o.environment.mutations ? "" : ", which is read-only: no POST, PUT, PATCH or DELETE"}.${c.tiers.includes("prod") && !productionWritable ? " The case also runs on the read-only production tier: GET only." : ""}`
         : `The session and the first run happen on ${o.envName} (${o.environment.url}), the ${o.environment.tier} tier.${c.tiers.includes("prod") && !productionWritable ? " Production is read-only: this case may only follow links and read (a do that clicks a link is fine; no login, no typing, no button)." : ""}`,
+      ...neverReplayed(c, o),
       c.type === "api"
         ? `Work: list_tests to reuse what exists; read_endpoints for the endpoint's row (method, path, statuses per actor) and read_knowledge on what the case cites; when the case needs an account and ${authRel} does not exist yet (list_tests shows it), read api/auth.md and crawl/forms.md and call write_auth; then write_api_test once with the method, a concrete path, the actor and, for a mutating request, the body; finish with one line.`
         : `Work: list_tests to reuse what exists; read the knowledge above; open_session (with the path the test's one goto opens and the account the preconditions name), then do and assert step by step exactly as the test will run them, reaching every other page by clicking its link or button the way a user does; close; write_test once with the steps; finish with one line. A wrong-password case: open_session with the account and wrongPassword, then a wrongPassword step and a loginError step with a substring of the error the banner reported; a new-account case: write_signup once (list_tests shows ${authRel} when it exists), open_session with signUp, then a signUp step; where that account signs in again: login_again (with refused where the product must turn it away), then a loginAgain step, or a loginRefused step and a loginError step with a substring of the error it answered.${adminFile === undefined ? "" : " A case that needs what the product's admin does: open_session with signUp, the admin tool with the action, then an admin step where the session ran it."}`,
@@ -1561,11 +1588,11 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     ms: number;
   }
 
-  /** One run of a draft's test on a device; the report of the writer's own device keeps the name it had, another device's ends with its name. */
+  /** One run of a draft's test on a device; the report of the writer's own device keeps the name it had, another device's ends with its name. On another device nobody has walked the case: the run is told so (OMNIQA_FIRST_RUN) and records that device's own actions where the walked ones do not fit. */
   async function runOn(device: string, c: PlanCase, d: Draft): Promise<{ error?: string; calls: number }> {
     const report = join(cwd, "test-results", `omniqa-write-${c.id}${device === project ? "" : `-${device}`}.json`);
     await rm(report, { force: true });
-    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report }, (line) => progress(`first run: ${line}`));
+    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, ...(device === project ? {} : { OMNIQA_FIRST_RUN: "1" }) }, (line) => progress(`first run: ${line}`));
     let json: JsonReport;
     try {
       json = JSON.parse(await readFile(report, "utf8")) as JsonReport;
@@ -1581,8 +1608,6 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     }
     const calls = summary.modelCalls ?? 0;
     budget.charge(calls);
-    // The case's cap bounds the writer's work and one device's first runs, as it did: what another device's cost is the run's budget's alone.
-    if (device !== project) caseStart += calls;
     const ran = json.stats.expected + json.stats.unexpected + json.stats.flaky;
     const error = failedSpecs(json).get(`${relative(testDir, d.file)}\n${testTitle(c)}`) ?? (ran === 0 ? `no test ran (omniqa test exited ${code}): the title ${JSON.stringify(testTitle(c))} was not found in ${d.rel}` : undefined);
     const stop = error === undefined ? undefined : firstRunStop(error);
@@ -1603,14 +1628,29 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     return { passed: true, where: devices.length > 1 ? ` on ${devices.join(" and ")}` : "", calls, ms: Date.now() - t0 };
   }
 
-  const recordedLines = (c: PlanCase, d: Draft): Promise<string[]> => recordedStepLines(testDir, d.file, c, d.steps, { project, defaultProject });
+  const recordedLines = (c: PlanCase, d: Draft, device = project): Promise<string[]> => recordedStepLines(testDir, d.file, c, d.steps, { project: device, defaultProject });
+
+  /**
+   * What each further device of the case recorded its own way on its first run, under a line that names it: the steps whose line reads
+   * otherwise there than on the writer's device. No heal reviewer was asked about them, so nobody else looks: a control that only
+   * looks like the one the step names would be replayed by every later run on that device.
+   */
+  async function ownLines(s: Selected, d: Draft): Promise<string[]> {
+    const base = await recordedLines(s.case, d);
+    const lines: string[] = [];
+    for (const device of s.also ?? []) {
+      const own = (await recordedLines(s.case, d, device)).filter((line, i) => line !== base[i]);
+      if (own.length > 0) lines.push(`Steps that ${device} recorded its own way on its first run:`, ...own);
+    }
+    return lines;
+  }
 
   async function review(s: Selected, d: Draft, run: FirstRun): Promise<ReviewVerdict> {
     // ponytail: a red first run needs no reviewer call; the error is the feedback. A reviewer that reads failures would cost a call per failed round.
     if (!run.passed) return { verdict: "revise", feedback: `the first run failed${run.where}: ${run.error}`, evidence: run.error ?? "" };
     const cited = await citedKnowledge(knowledgeDir, s.case.knowledge);
     const facts = [
-      caseFacts(s),
+      caseFacts(s, o),
       productSummary(product).split("\n")[1] as string,
       accountsLine(product),
       ...(adminFile !== undefined && d.steps.some((x) => x.kind === "admin") ? [adminLine(adminFile.actions)] : []),
@@ -1621,8 +1661,10 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       ...helpersWritten.flatMap((h) => [`${h.label} written this round (${authRel}): ${h.check}`, h.source.trimEnd()]),
       `First run on ${o.envName} (${[project, ...(s.also ?? [])].join(", ")}): passed in ${secs(run.ms)}, ${plural(run.calls, "model call")}`,
       ...(d.kind === "api" ? [] : [`Recorded steps (${relative(cwd, recordingPath(testDir, d.file))}):`, ...(await recordedLines(s.case, d))]),
+      ...(await ownLines(s, d)),
     ].join("\n");
-    return caseModels.complete<ReviewVerdict>("reviewer", { system: system(reviewSkill), prompt: facts, schema: REVIEW_SCHEMA });
+    // By the run's budget and not the round's cap: a draft whose first run passed is always judged.
+    return budget.models.complete<ReviewVerdict>("reviewer", { system: system(reviewSkill), prompt: facts, schema: REVIEW_SCHEMA });
   }
 
   const setStatus = (id: string, status: CaseStatus, file?: string): Promise<void> => setCaseStatus(planFile, id, status, file);
@@ -1634,11 +1676,10 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       lastRecording = undefined;
       helpersWritten = [];
       providerStop = undefined;
-      caseStart = budget.used;
+      round = 0;
       const c = s.case;
       const t0 = Date.now();
       const by = { writer: 0, session: 0, run: 0, reviewer: 0 };
-      let round = 0;
       let roundLine = "";
       let previous: Draft | undefined;
       let judged: Judged | undefined;
@@ -1672,6 +1713,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           label: `write ${c.id}`,
           create: async (feedback) => {
             round++;
+            roundStart = budget.used;
             draft = undefined;
             explored = [];
             failedStep = undefined;
@@ -1735,7 +1777,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           throw err;
         }
         const why = firstLine((err as Error).message);
-        // A later round that ends without a test (the writer wrote none, the case's cap was reached) keeps the last draft the reviewer
+        // A later round that ends without a test (the writer wrote none, the round reached its cap) keeps the last draft the reviewer
         // judged, as the rounds running out do: the file and its recording as that draft's first run left them, a later unreviewed draft gone.
         const kept = judged as Judged | undefined;
         if (kept !== undefined) {
@@ -1749,7 +1791,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           await restore(sidecar, untouched.recording);
           log(`${c.id}: the draft of ${relative(cwd, own)} and its recording were restored (the writer gave up before an approval)`);
         }
-        // The writer's own end without a test (it says so, its decisions ran out, the case's cap) is its answer about the case, and the next run would spend the same calls
+        // The writer's own end without a test (it says so, its decisions ran out, the round's cap) is its answer about the case, and the next run would spend the same calls
         // for the same answer: the row says needs-human, with no file, until `--case` names it. Any other failure (two failed calls in a row and a round in which no session opened among them) is no answer, and the case stays planned.
         // A case that has its test (written before, named again by `--case`) keeps that test and its row.
         if (err instanceof GaveUp && existing === undefined) {

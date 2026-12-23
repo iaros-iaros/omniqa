@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readState } from "@omniqa/core";
+import { readState, stepKey } from "@omniqa/core";
 import { fakeGitHub, flat, gitIn, gitProject, linkOmniqa, pkgDir, runCli, runNotes, shopSite, withMarkers } from "./helpers.ts";
 
 const SHOP = `<!doctype html><title>Shop</title>
@@ -23,7 +23,7 @@ const SHOP = `<!doctype html><title>Shop</title>
   </script>
 </main>`;
 
-/** A model stand-in: picks the table row sharing the most words with the quoted label and reads its point off the screenshot's marker when the schema asks for one, quotes page text as evidence, judges re-plans by their outcome. Logs every call. */
+/** A model stand-in: picks the table row sharing the most words with the quoted label and reads its point off the screenshot's marker when the schema asks for one, waits while that row is disabled, quotes page text as evidence (its point is the last row that shares a word with the claim), judges re-plans by their outcome. Logs every call. */
 const FAKE_MODELS = `import { appendFileSync } from "node:fs";
 import { markerPoint } from ${JSON.stringify(join(pkgDir, "..", "core", "test", "png.ts"))};
 const LOG = new URL("../model-calls.log", import.meta.url);
@@ -47,20 +47,22 @@ export const models = {
       const want = words(lines[0].slice("Claim: ".length)).filter((w) => w.length > 2);
       const scored = lines.slice(lines.indexOf("Visible text:") + 1).map((l) => ({ l, score: words(l).filter((w) => want.includes(w)).length }));
       const evidence = scored.filter((x) => x.score > 0).sort((a, b) => b.score - a.score)[0]?.l ?? "";
-      return { holds: evidence !== "", evidence, reasoning: evidence ? "quoted" : "nothing on the page mentions it" };
+      const ref = [...p.matchAll(/^(e\\d+) \\| \\w+ \\| ([^|\\n]+)/gm)].findLast((m) => words(m[2]).some((w) => want.includes(w)))?.[1] ?? "";
+      return pointed(request, { ref, holds: evidence !== "", pending: p.includes("Working on it"), evidence, reasoning: evidence ? "quoted" : "nothing on the page mentions it" });
     }
     const [, verb, label, value] = /^Step: (\\w+) "([^"]+)"(?: with "([^"]*)")?/.exec(p) ?? [];
     const want = words(label ?? "");
     const taken = p.slice(p.indexOf("Actions taken so far in this step:"), p.indexOf("\\nPage: "));
     const acted = [...taken.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     if (acted.some((n) => words(n).some((w) => want.includes(w)))) return pointed(request, { verb: "done", ref: "", value: "", reason: "did it" });
-    const rows = [...p.matchAll(/^(e\\d+) \\| \\w+ \\| ([^|\\n]+)/gm)].map((m) => ({ ref: m[1], name: m[2].trim() }));
+    const rows = [...p.matchAll(/^(e\\d+) \\| \\w+ \\| ([^|\\n]+)(.*)/gm)].map((m) => ({ ref: m[1], name: m[2].trim(), disabled: m[3].includes("| disabled") }));
     const best = rows.map((r) => ({ r, score: words(r.name).filter((w) => want.includes(w)).length })).filter((x) => x.score > 0).sort((a, b) => b.score - a.score)[0];
     if (best === undefined) {
       const menu = rows.find((r) => r.name === "Menu");
       if (menu && !taken.includes('"Menu"')) return pointed(request, { verb: "click", ref: menu.ref, value: "", reason: "open the menu" });
       return pointed(request, { verb: "blocked", ref: "", value: "", reason: "nothing on the page matches " + label });
     }
+    if (best.r.disabled) return pointed(request, { verb: "wait", ref: "", value: "", reason: label + " is disabled" });
     return pointed(request, { verb, ref: best.r.ref, value: value ?? "", reason: "best match" });
   },
 };
@@ -108,12 +110,12 @@ test("buyer can check out", async ({ page, agent }) => {
 });
 `;
 
-/** A page whose result takes eight seconds to come. */
-const SLOW = `<!doctype html><title>Studio</title>
+/** A page whose result takes `ms` to come. */
+const slow = (ms: number) => `<!doctype html><title>Studio</title>
 <main>
   <h1>Studio</h1>
   <p id="state">Working on it: 25%</p>
-  <script>setTimeout(() => { document.getElementById("state").textContent = "Your result is ready"; }, 8000);</script>
+  <script>setTimeout(() => { document.getElementById("state").textContent = "Your result is ready"; }, ${ms});</script>
 </main>`;
 const SLOW_SPEC = `import { test } from "omniqa/test";
 import { models } from "./fake-models.ts";
@@ -125,18 +127,138 @@ test("the studio shows its result", async ({ page, agent }) => {
   await agent.assert("the result is ready", { timeout: 20_000 });
 });
 `;
+const SLOWER_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("the studio shows its result", async ({ page, agent }) => {
+  await page.goto("/slower");
+  await agent.do("give the page a moment");
+  await agent.assert("the result is ready", { timeout: 15_000 });
+});
+`;
+
+/** A chat that answers a message with `reply` a second and a half later, with a button to copy it, or not at all; its greeting is there with the page, or half a second `late`. */
+const chat = (reply?: string, late = false) => `<!doctype html><title>Chat</title>
+<main>
+  <h1>Chat</h1>
+  <section id="log"></section>
+  <button id="send">Send message</button>
+  <script>
+    const log = document.getElementById("log");
+    const greet = () => log.insertAdjacentHTML("afterbegin", '<div role="article" class="bubble left">Hello from the shop</div>');
+    ${late ? "setTimeout(greet, 500);" : "greet();"}
+    document.getElementById("send").onclick = () => {
+      log.insertAdjacentHTML("beforeend", '<div role="article" class="bubble right">Do you ship on Sundays?</div><i class="typing">Working on it</i>');
+      ${reply === undefined ? "" : `setTimeout(() => { log.querySelector(".typing").remove(); log.insertAdjacentHTML("beforeend", '<div role="article" class="bubble left">${reply} <button>Copy reply</button></div>'); }, 1500);`}
+    };
+  </script>
+</main>`;
+const REPLY_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("a visitor gets a reply", async ({ page, agent }) => {
+  await page.goto("/chat");
+  await agent.do('click "Send message"');
+  await agent.assert("a reply appeared", { timeout: 6_000 });
+});
+`;
+
+/** A wizard whose last button is on screen and disabled while the page works: eight seconds, more than its test has. */
+const WIZARD = `<!doctype html><title>Studio</title>
+<main>
+  <h1>Studio</h1>
+  <p id="state">One question left</p>
+  <button id="next">Next</button> <button id="on" disabled>Continue</button>
+  <script>
+    const state = document.getElementById("state"), on = document.getElementById("on");
+    document.getElementById("next").onclick = () => { state.textContent = "Making your picture"; setTimeout(() => { state.textContent = "Your picture is ready"; on.disabled = false; }, 8000); };
+    on.onclick = () => { state.textContent = "The gallery is open"; };
+  </script>
+</main>`;
+const WIZARD_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("the wizard goes on once its picture is made", async ({ page, agent }) => {
+  await page.goto("/wizard");
+  await agent.do('click "Next"');
+  await agent.do('click "Continue"');
+  await agent.assert("the gallery is open");
+});
+`;
+
+/** Three tests that hang, one after its step, one in it and one in an assert with a second of its own: the model's third answer names a point beside the button, and none comes after it. */
+const HANGING_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+let asked = 0;
+test.use({ models: {
+  async complete(role, request) {
+    if (++asked >= 4) return new Promise(() => {});
+    const answer = await models.complete(role, request);
+    return asked === 3 ? { ...answer, x: 1, y: 1 } : answer;
+  },
+} });
+
+test("hangs after its step", async ({ page, agent }) => {
+  await page.goto("/wizard");
+  await agent.do('click "Next"');
+  await new Promise(() => {});
+});
+
+test("hangs in its step", async ({ page, agent }) => {
+  await page.goto("/wizard");
+  await agent.do('click "Next"');
+});
+
+test("hangs in its assert", async ({ page, agent }) => {
+  await page.goto("/wizard");
+  await agent.assert("the gallery is open", { timeout: 1_000 });
+});
+`;
+
+/** A chat that words its reply anew every time it is asked. */
+const CHAT = `<!doctype html><title>Chat</title>
+<main>
+  <h1>Chat</h1>
+  <button>Ask about delivery</button>
+  <p id="reply"></p>
+  <script>document.querySelector("button").onclick = () => { document.getElementById("reply").textContent = "Delivery takes " + Math.random() + " days"; };</script>
+</main>`;
+const CHAT_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("the reply answers the question", { tag: ["@chat"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "Ask about delivery"');
+  await agent.assert("the reply says how long delivery takes");
+});
+
+test("a visitor can ask", { tag: ["@smoke", "@chat"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "Ask about delivery"');
+});
+`;
 
 let server: Server;
 let html = SHOP;
 /** Pages served once each to the next requests of "/", before html: a page that differs on one load. */
 const once: string[] = [];
 let navHtml = RESPONSIVE;
+let chatHtml = "";
 let dir: string;
 
 before(async () => {
   server = createServer(withMarkers((req, res) => {
     res.setHeader("content-type", "text/html");
-    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? SLOW : (req.url === "/" ? once.shift() : undefined) ?? html);
+    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? slow(8_000) : req.url === "/slower" ? slow(13_000) : req.url === "/wizard" ? WIZARD : req.url === "/chat" ? chatHtml : (req.url === "/" ? once.shift() : undefined) ?? html);
   }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -145,10 +267,9 @@ before(async () => {
   const init = await runCli(["init", "--yes", "--name", "Shop", "--url", url, "--prod-url", url], dir);
   assert.equal(init.code, 0, init.stderr);
   // These tests replay on production: explore: false is the per-environment switch (both tiers explore by default).
-  // They are the cached mode's tests, so both environments replay, on every project (a device's replay is false where its line does not
-  // name it, the shipped default of agentic runs; --no-replay below).
+  // They are the cached mode's tests: both environments replay on every project, as init wrote them (--no-replay below).
   const yaml = join(dir, ".omniqa", "product.yaml");
-  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/(tier: prod[^\n]*\n)/, "$1    explore: false\n").replace(/replay: \{ desktop: false \}/g, "replay: true"));
+  await writeFile(yaml, (await readFile(yaml, "utf8")).replace(/(tier: prod[^\n]*\n)/, "$1    explore: false\n"));
   await writeFile(join(dir, "package.json"), '{ "name": "shop-tests", "private": true, "type": "module" }\n');
   await writeFile(join(dir, "tests", "fake-models.ts"), FAKE_MODELS);
   await writeFile(join(dir, "tests", "shop.e2e.ts"), SPEC);
@@ -425,6 +546,51 @@ test("--no-replay sends a step whose fresh plan differs from the recording to th
   assert.match(gone.stdout, /behavior changed at step 3 \("click \\"Checkout\\""\) on desktop: the flow is gone/);
 });
 
+test("a test whose group is in the environment's noReplay is walked by the model on every run, and a reply worded anew changes no recording; a test that has the tag second replays, and --replay is every group's for the run", async () => {
+  const yaml = join(dir, ".omniqa", "product.yaml");
+  const saved = await readFile(yaml, "utf8");
+  const recordings = join(dir, "tests", "__recordings__", "chat.json");
+  const args = ["--env", "staging", "--project", "desktop", "tests/chat.e2e.ts"];
+  html = CHAT;
+  await writeFile(join(dir, "tests", "chat.e2e.ts"), CHAT_SPEC);
+  await writeFile(yaml, saved.replace(/\n {4}replay: [^\n]*\n/, (line) => `${line}    noReplay: ["@chat"]\n`));
+  try {
+    const first = await run(...args);
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const recorded = await readFile(recordings, "utf8");
+    assert.match(recorded, /"evidence": "Delivery takes 0\.\d+ days"/, "the first walk is recorded, as every test's");
+    await gitIn(dir, "add", "-A");
+    await gitIn(dir, "commit", "-q", "-m", "test: ask the chat");
+    const n = (await calls()).length;
+    const second = await run(...args, "--persist");
+    assert.equal(second.code, 0, second.stdout + second.stderr);
+    assert.deepEqual((await calls()).slice(n), ["executor", "executor"], "the group's test: its step planned, its reply judged; the other test asked nothing");
+    assert.match((await runNotes(dir)).join("\n"), /^omniqa: planned step 1 \("click \\"Ask about delivery\\""\) on desktop: 1 model call\nomniqa: verified step 2 \("the reply says how long delivery takes"\) on desktop: "Delivery takes 0\.\d+ days" \(1 model call\)$/);
+    assert.equal(await readFile(recordings, "utf8"), recorded, "nothing of another reply is kept");
+    assert.match(second.stdout + second.stderr, /omniqa persist: nothing to commit\n/);
+    const m = (await calls()).length;
+    const cached = await run(...args, "--replay");
+    assert.equal(cached.code, 0, cached.stdout + cached.stderr);
+    assert.deepEqual((await calls()).slice(m), ["executor"], "the step replays; the model is asked about the reply alone, whose recorded words are not on the page");
+    assert.match((await runNotes(dir)).join("\n"), /^omniqa: re-verified step 2 /m);
+    // In CI a failed test of the group is tried once more, as one that replays is not, unless --retries says how often.
+    const ci = (...more: string[]) => runCli(["test", "--reporter=list", "--no-persist", ...args, ...more], dir, { CI: "true" });
+    const down = CHAT.replace("<button>", "<button hidden>");
+    once.push(down, CHAT, down);
+    const tried = await ci();
+    assert.equal(tried.code, 1, tried.stdout + tried.stderr);
+    assert.match(tried.stdout, /\n  Failed {7}chat\.e2e\.ts › a visitor can ask\n[^]*\n  Flaky {8}chat\.e2e\.ts › the reply answers the question \(passed on a retry\)\n\n  Tests {8}0 passed · 1 failed · 1 flaky\n/);
+    once.push(down);
+    const single = await ci("--retries=0");
+    assert.match(single.stdout, /\n  Failed {7}chat\.e2e\.ts › the reply answers the question\n[^]*\n  Tests {8}1 passed · 1 failed\n/, single.stdout + single.stderr);
+  } finally {
+    once.length = 0;
+    await writeFile(yaml, saved);
+    await rm(join(dir, "tests", "chat.e2e.ts"), { force: true });
+    await rm(recordings, { force: true });
+  }
+});
+
 test("omniqa test prints a test's model calls on its line and the run's in the summary; --max-calls stops the run cleanly at the limit, names what did not run to the end and exits 1", async () => {
   html = SHOP.replace("Add to cart", "Add to sack");
   const full = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/shop.e2e.ts");
@@ -537,5 +703,85 @@ test("an assert with a timeout waits for a result the product is still making, a
   } finally {
     await rm(join(dir, "tests", "slow.e2e.ts"), { force: true });
     await rm(join(dir, "tests", "__recordings__", "slow.json"), { force: true });
+  }
+});
+
+test("a wait inside an assert's own time does not end that time: on a phone's first run the desktop's evidence has five seconds of it after a recorded wait, and the test, which has six, still sees a result that takes thirteen", async () => {
+  const file = join(dir, "tests", "__recordings__", "slower.json");
+  const [intent, claim] = ["give the page a moment", "the result is ready"];
+  await writeFile(join(dir, "tests", "slower.e2e.ts"), SLOWER_SPEC);
+  // As the desktop recorded it: its page says so in words the phone's never shows.
+  const desktop = { [stepKey(0, intent)]: { intent, actions: [{ verb: "wait" }] }, [stepKey(1, claim)]: { claim, evidence: "Ready to open in the gallery" } };
+  await writeFile(file, JSON.stringify({ "the studio shows its result": desktop }));
+  try {
+    const first = await runCli(["test", "--reporter=list", "--env", "staging", "--project", "mobile", "--timeout=6000", "tests/slower.e2e.ts"], dir, { OMNIQA_FIRST_RUN: "1" });
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const recorded = Object.values((JSON.parse(await readFile(file, "utf8")) as Record<string, Record<string, { evidence?: string; projects?: Record<string, unknown> }>>)["the studio shows its result"]!);
+    assert.deepEqual([recorded[1]?.evidence, recorded[1]?.projects], ["Ready to open in the gallery", { mobile: "Your result is ready" }]);
+  } finally {
+    await rm(join(dir, "tests", "slower.e2e.ts"), { force: true });
+    await rm(file, { force: true });
+  }
+});
+
+test("a result that is another one on every run (a chat's reply) is recorded by the fact that it came: a run with another reply passes with no model call, though the chat's greeting comes late, and a run without a reply fails", async () => {
+  const file = join(dir, "tests", "__recordings__", "reply.json");
+  await writeFile(join(dir, "tests", "reply.e2e.ts"), REPLY_SPEC);
+  try {
+    chatHtml = chat("We do, every Sunday");
+    const first = await run("--env", "staging", "--project", "desktop", "tests/reply.e2e.ts");
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const evidence = 'appeared: 1 × div[role="article"].bubble.left, 1 before; gone: i.typing';
+    const recorded = await readFile(file, "utf8");
+    assert.deepEqual(Object.values((JSON.parse(recorded) as Record<string, Record<string, { evidence?: string }>>)["a visitor gets a reply"]!).map((step) => step.evidence), [undefined, evidence]);
+    assert.doesNotMatch(recorded, /every Sunday/);
+    assert.ok((await runNotes(dir)).some((note) => note.startsWith(`omniqa: verified step 2 ("a reply appeared") on desktop: ${evidence} (`)), (await runNotes(dir)).join("\n"));
+    const n = (await calls()).length;
+    chatHtml = chat("Sorry, we are closed", true);
+    const replay = await run("--env", "staging", "--project", "desktop", "tests/reply.e2e.ts");
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    chatHtml = chat(undefined, true);
+    const silent = await run("--env", "production", "--project", "desktop", "tests/reply.e2e.ts");
+    assert.equal(silent.code, 1, silent.stdout + silent.stderr);
+    assert.match(flat(silent.stdout), /recording stale at step 2 \("a reply appeared"\) on desktop: no new div\[role="article"\]\.bubble\.left came within 6 s; run with --heal or --allow-explore production/);
+    assert.equal((await calls()).length, n, "neither run made a model call");
+    assert.equal(await readFile(file, "utf8"), recorded);
+  } finally {
+    await rm(join(dir, "tests", "reply.e2e.ts"), { force: true });
+    await rm(file, { force: true });
+  }
+});
+
+test("a step whose control is disabled while the page works waits for it, its replay does so without a model call, and neither wait is the test's time", async () => {
+  await writeFile(join(dir, "tests", "wizard.e2e.ts"), WIZARD_SPEC);
+  try {
+    const first = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/wizard.e2e.ts");
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const rec = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "wizard.json"), "utf8")) as Record<string, Record<string, { actions?: { verb: string }[] }>>;
+    assert.deepEqual(Object.values(rec["the wizard goes on once its picture is made"]!).map((step) => step.actions?.map((a) => a.verb)), [["click"], ["wait", "click"], undefined], "one wait, not one for every look at the page");
+    const n = (await calls()).length;
+    const replay = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/wizard.e2e.ts");
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.equal((await calls()).length, n, "the replay made no model call");
+  } finally {
+    await rm(join(dir, "tests", "wizard.e2e.ts"), { force: true });
+    await rm(join(dir, "tests", "__recordings__", "wizard.json"), { force: true });
+  }
+});
+
+test("a test whose time is up in a step says which step it was in, on which device, its model calls so far and what failed last there; one whose time is up outside a step says its time alone, and an assert's own time is on top of the test's", async () => {
+  await writeFile(join(dir, "tests", "hanging.e2e.ts"), HANGING_SPEC);
+  try {
+    const r = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/hanging.e2e.ts");
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    const report = JSON.parse(await readFile(join(dir, "test-results", "omniqa-run.json"), "utf8")) as { suites: { specs: { title: string; tests: { results: { status: string; error?: { message: string } }[] }[] }[] }[] };
+    const [outside, inside, asserting] = report.suites.flatMap((suite) => suite.specs.flatMap((spec) => spec.tests.flatMap((t) => t.results.map((x) => [spec.title, x.status, x.error?.message ?? ""] as const))));
+    assert.deepEqual(outside, ["hangs after its step", "timedOut", "Error: Test timeout of 6000ms exceeded."]);
+    assert.deepEqual(inside?.slice(0, 2), ["hangs in its step", "timedOut"]);
+    assert.match(inside?.[2] ?? "", /^Error: Test timeout of 6000ms exceeded at step 1 \("click \\"Next\\""\) on desktop, 2 model calls into it; last error: point \(1, 1\) is not on e1 "Next": [^\n]+$/);
+    assert.deepEqual(asserting, ["hangs in its assert", "timedOut", 'Error: Test timeout of 7000ms exceeded at step 1 ("the gallery is open") on desktop, 1 model call into it']);
+  } finally {
+    await rm(join(dir, "tests", "hanging.e2e.ts"), { force: true });
+    await rm(join(dir, "tests", "__recordings__", "hanging.json"), { force: true });
   }
 });

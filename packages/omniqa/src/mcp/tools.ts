@@ -10,6 +10,7 @@ import { reviewPage, type ReviewPage } from "../commands/plan-review.ts";
 import { collectStatus, planStateText, renderStatus, schemeStateText } from "../commands/status.ts";
 import { createQaAgent, readSyncReport, testFiles, toolsLine } from "../qa.ts";
 import { dotenv, HEAL_LOG, reason, type JsonReport } from "../commands/test.ts";
+import { ROUND_BUDGET, WRITER_ROUNDS } from "../writer.ts";
 import type { Tool } from "./server.ts";
 import { DEFAULT_TITLE, openSession, type Session } from "./session.ts";
 
@@ -45,7 +46,7 @@ const ALLOW = str("Name of an environment whose explore flag is off, to allow fi
 /** An optional string argument, validated by the schema already. */
 const opt = (v: unknown): string | undefined => (v === undefined ? undefined : String(v));
 
-const envFlags = (e: Environment) => [e.tier, ...(e.mutations ? [] : ["read-only"]), `explore ${e.explore ? "on" : "off"}`, `replay ${replayWords(e.replay)}`, ...(e.deny.length === 0 ? [] : [`deny: ${e.deny.join(", ")}`])].join(", ");
+const envFlags = (e: Environment) => [e.tier, ...(e.mutations ? [] : ["read-only"]), `explore ${e.explore ? "on" : "off"}`, `replay ${replayWords(e)}`, ...(e.deny.length === 0 ? [] : [`deny: ${e.deny.join(", ")}`])].join(", ");
 
 export function createTools(cwd: string, log: (line: string) => void): { tools: Tool[]; close(): Promise<void> } {
   let session: Session | undefined;
@@ -122,7 +123,7 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
     },
     {
       name: "omniqa_coverage",
-      description: "omniqa coverage: the tree scheme part → feature → test file → test with status, tags, recorded steps and last result (the test files first, then the plan and the last runs), the uncovered scheme parts, routes and endpoints, the counts; feature or tier narrow it. Read-only: omniqa plan add and omniqa coverage --page add tests.",
+      description: "omniqa coverage: the tree scheme part → feature → test file → test with status, tags, recorded steps and last result, and why where a case needs a human (the test files first, then the plan and the last runs), the uncovered scheme parts, routes and endpoints, the counts; feature or tier narrow it. Read-only: omniqa plan add and omniqa coverage --page add tests.",
       inputSchema: object({ feature: str("A plan suite slug or a test file name, e.g. home"), tier: str("dev or prod") }),
       run: (a) => coverageText(cwd, { ...(a.feature === undefined ? {} : { feature: String(a.feature) }), ...(a.tier === undefined ? {} : { tier: String(a.tier) }) }),
     },
@@ -159,7 +160,7 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
     {
       name: "omniqa_write",
       description: "omniqa write: the test writer on the planned cases of tests/plan.md (filtered by suite, case, priority, tier or type): each case is walked in a browser session on its own tier (a prod case on a production-tier environment that explores), written as one test() with the tags of its row, run once and judged by the reviewer; tests/plan.md and state.json follow. Returns the writer's summary. Minutes and model calls; dryRun lists the cases instead.",
-      inputSchema: object({ suite: str("A suite slug"), case: str("A case id, e.g. home-1"), priority: str("P0, P1 or P2"), tier: str("dev or prod"), type: str("e2e or api"), env: str("The environment for the cases of its tier: the dev ones, or the production-only ones where it explores (default: each tier's first exploring environment)"), project: PROJECT, budget: int("Model calls at most for this run (default: the worst case, 160 a selected case and at least 400, so a run is not stopped by it; a case that reaches 160 calls ends on its own: needs a human with its last reviewed draft, else failed)"), dryRun: bool("List the cases in writing order and stop"), persist: bool("Commit the written files on the branch under test, or open a PR (default: on in CI)") }),
+      inputSchema: object({ suite: str("A suite slug"), case: str("A case id, e.g. home-1"), priority: str("P0, P1 or P2"), tier: str("dev or prod"), type: str("e2e or api"), env: str("The environment for the cases of its tier: the dev ones, or the production-only ones where it explores (default: each tier's first exploring environment)"), project: PROJECT, budget: int(`Model calls at most for this run (default: the worst case, ${WRITER_ROUNDS} rounds of ${ROUND_BUDGET} for every selected case, so a run is not stopped by it; a round whose writer and session reach ${ROUND_BUDGET} calls ends its case: needs a human, with its last reviewed draft if it has one)`), dryRun: bool("List the cases in writing order and stop"), persist: bool("Commit the written files on the branch under test, or open a PR (default: on in CI)") }),
       async run(a) {
         const r = await cli(cwd, ["write", ...flag("--suite", a.suite), ...flag("--case", a.case), ...flag("--priority", a.priority), ...flag("--tier", a.tier), ...flag("--type", a.type), ...flag("--env", a.env), ...flag("--project", a.project), ...flag("--budget", a.budget), ...flag("--dry-run", a.dryRun), ...(a.persist === undefined ? [] : [a.persist === true ? "--persist" : "--no-persist"])]);
         if (!/^write: /m.test(r.stdout)) throw new Error(reason(r.stderr, `omniqa write exited ${r.code}`));
@@ -168,7 +169,7 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
     },
     {
       name: "omniqa_test",
-      description: "Run the suite, or the given files, with omniqa test: agentic or replayed as the environment's replay switch says (agentic by default: every step and assert through the models), heal on a miss where explore allows. Returns passed, failed, skipped, each failure's first error line and the heal lines. A real suite takes minutes.",
+      description: "Run the suite, or the given files, with omniqa test: replayed or agentic as the environment's replay and noReplay say (replayed by default, the models asked only where a recording is missing or misses; agentic: every step and assert through the models), heal on a miss where explore allows. Returns passed, failed, skipped, each failure's first error line and the heal lines. A real suite takes minutes.",
       inputSchema: object({ project: PROJECT, env: ENV, files: { type: "array", items: { type: "string" }, description: "Test files or directories relative to the project (default: the whole suite)" }, heal: bool("Re-plan on a replay miss even where explore is off"), allowExplore: ALLOW }),
       async run(a) {
         const files = testFiles(cwd, (await loadConfig(cwd)).testDir, a.files);
@@ -235,7 +236,7 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
     },
     {
       name: "omniqa_assert",
-      description: "Verify a claim about the visible page through the verifier model (agent.assert). Returns the verdict and the quoted evidence; a claim the page does not prove is an error. With timeout, for a result the product is still making: the page is looked at again until the claim holds or the time is up, and the spec's assert keeps the timeout.",
+      description: "Verify a claim about the visible page through the verifier model (agent.assert). Returns the verdict and the evidence: a quote of the page or, with timeout, what appeared since the step before (appeared: 1 × div.reply; gone: div.typing); a claim the page does not prove is an error. With timeout, for a result the product is still making or makes anew on every run (a reply, a generated picture): the page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and the spec's assert keeps the timeout.",
       inputSchema: object({ claim: str('One claim about the visible page, e.g. "the cart shows exactly one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes); leave it out for a claim the page proves now") }, ["claim"]),
       run: (a) => open().assert(String(a.claim), a.timeout === undefined || a.timeout === null ? undefined : Number(a.timeout)),
     },

@@ -289,7 +289,7 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
     },
     {
       name: "write_plan",
-      description: `Write the whole plan to tests/plan.md. Ids and statuses are assigned; the plan is validated first (one tier and one to three tags a case, read-only production cases, api only in scope, every case anchored to an existing knowledge file or a route) and refused with the problems to fix. leftOut takes what the plan does not cover although the product has it or the user asked for it: ${MAX_LEFT_OUT} lines at most, each with why no test can do it here and what would allow it; the user is shown them beside the plan.`,
+      description: `Write the whole plan to tests/plan.md. Ids and statuses are assigned; the plan is validated first (one tier and one tag a case, read-only production cases, api only in scope, every case anchored to an existing knowledge file or a route) and refused with the problems to fix. leftOut takes what the plan does not cover although the product has it or the user asked for it: ${MAX_LEFT_OUT} lines at most, each with why no test can do it here and what would allow it; the user is shown them beside the plan.`,
       schema: { ...PLAN_SCHEMA, description: "The plan: suites with their cases, and what it leaves out" },
       run: (a) => save(a as unknown as PlanDraft),
     },
@@ -319,14 +319,16 @@ export async function createPlanner(o: PlannerOptions): Promise<Planner> {
     if (commit !== undefined) header.productCommit = commit;
     const knowledge = (await readState(o.cwd)).knowledge?.commit;
     if (knowledge !== undefined) header.knowledgeCommit = knowledge;
-    // A case of the planner's carries its tags: the groups a user runs by are made here, with the plan.
-    const untagged = draftProblems(draft);
-    if (untagged.length > 0) throw new Error(untagged.join("; "));
+    // A case of the planner's carries one tag: the groups a user runs by are made here, with the plan.
+    const problems = draftProblems(draft);
     for (const suite of draft.suites) for (const c of suite.cases) c.knowledge = c.knowledge.map(cite(knowledgeDir));
+    // What else the plan breaks is said in the same refusal: a second in a row ends the planner's run, and over an older plan, whose
+    // cases carry several tags, the first is soon spent on them. It is read without the tags: one of no form stops the parser.
+    const read = problems.length === 0 ? draft : { ...draft, suites: draft.suites.map((s) => ({ ...s, cases: s.cases.map((c) => ({ ...c, tags: [] })) })) };
     // The ids the tests on disk carry are taken too: a case a re-plan dropped long ago may have left its test there.
     // The planner knows no device: an e2e case runs on the ones new cases run on here, and one a re-plan found again keeps its own.
-    const plan = parsePlan(renderPlan(carryStatuses(buildPlan(draft, header, await newCaseDevices(o.cwd, o.config, previousPlan)), previousPlan, await testIds(o.cwd, join(o.cwd, o.config.testDir)))));
-    const problems = checkPlan(plan, ctx);
+    const plan = parsePlan(renderPlan(carryStatuses(buildPlan(read, header, await newCaseDevices(o.cwd, o.config, previousPlan)), previousPlan, await testIds(o.cwd, join(o.cwd, o.config.testDir)))));
+    problems.push(...checkPlan(plan, ctx));
     for (const c of plan.suites.flatMap((s) => s.cases)) problems.push(...referenceProblems(knowledgeDir, c));
     if (problems.length > 0) throw new Error(problems.join("; "));
     await writePlan(file, plan);
@@ -503,7 +505,8 @@ export async function proposeCases(o: ProposeOptions): Promise<{ plan: Plan; add
     const title = c.title.trim();
     const slug = c.suite.trim();
     const tiers: Tier[] = [o.environment?.tier ?? c.tier];
-    const tags = [...new Set(c.tags ?? [])];
+    // One tag a case. The planner is asked once here, so a case it gave several is not lost over them: it keeps the first, its group, where write_plan has the plan revised.
+    const tags = (c.tags ?? []).slice(0, 1);
     const knowledge = c.knowledge.map(cite(knowledgeDir));
     // the case is tried on a copy: a refused one leaves the plan as it was
     const next: Plan = structuredClone(plan);
@@ -514,7 +517,7 @@ export async function proposeCases(o: ProposeOptions): Promise<{ plan: Plan; add
     const problems: string[] = [];
     if (!c.routes.some((r) => cited.has(r)) && !o.additions.endpoints.some((e) => title.includes(e))) problems.push(`it cites none of the routes the change touches or added (${[...cited, ...o.additions.endpoints].join(", ") || "none"})`);
     if (suite.cases.some((x) => x.title.trim().toLowerCase() === title.toLowerCase() && x.tiers.includes(tiers[0] as Tier))) problems.push(`suite ${slug} already has a case with this title on the ${tiers[0]} tier`);
-    problems.push(...draftProblems({ suites: [{ slug, title: "", cases: [c] }] }).map((problem) => problem.replace(/^case .*? of suite \S+ /, "it ").replace(/^it: /, "")));
+    problems.push(...draftProblems({ suites: [{ slug, title: "", cases: [{ ...c, tags }] }] }).map((problem) => problem.replace(/^case .*? of suite \S+ /, "it ").replace(/^it: /, "")));
     const id = caseNumbering([...plan.suites.flatMap((s) => s.cases.map((x) => x.id)), ...carried])(slug);
     const made: PlanCase = { id, title, type: c.type, priority: c.priority, tiers, ...(tags.length === 0 ? {} : { tags }), ...(c.type === "e2e" ? { devices } : {}), mutating: c.mutating, preconditions: c.preconditions.trim(), knowledge, routes: c.routes, status: "planned" };
     suite.cases.push(made);

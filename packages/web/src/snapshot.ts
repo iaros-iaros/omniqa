@@ -79,11 +79,32 @@ async function enter(frame: FrameLike, hole: Hole): Promise<FrameLike | null> {
   return at;
 }
 
-/** The numbered element table and visible text the executor sees beside the screenshot. */
+/** How long a page on its way to another document has to show that one's body, in ms. */
+const NEXT_DOCUMENT = 5_000;
+
+/**
+ * The numbered element table and visible text the executor sees beside the screenshot. A page goes elsewhere by itself too (the
+ * result it was working on is another page's), and a read at that moment is cut off, or finds a document whose body has not
+ * come yet. That is no answer: the next document is read, as the driver asks it for an element again. A document that is
+ * complete without a body (a picture, a feed) will have none.
+ */
 export async function takeSnapshot(page: PageLike): Promise<WebSnapshot> {
-  const result = await read(page.mainFrame());
-  if (result === null) throw new Error("omniqa: the page has no document body; is it still navigating?");
-  result.elements = result.elements.slice(0, MAX_ELEMENTS).map((e, i) => ({ ...e, ref: `e${i + 1}` }));
+  const until = Date.now() + NEXT_DOCUMENT;
+  const whole = () =>
+    read(page.mainFrame()).catch((err: Error) => {
+      if (/Execution context was destroyed/.test(err.message)) return null;
+      throw err;
+    });
+  let result = await whole();
+  while (result === null) {
+    const bare = await page.evaluate(() => document.body === null && document.readyState === "complete").catch(() => false);
+    if (bare || Date.now() >= until) throw new Error("omniqa: the page has no document body; is it still navigating?");
+    await page.waitForTimeout(100);
+    result = await whole();
+  }
+  // Of more rows than the table holds the disabled ones go first: the taken seats of a seat map pushed out the button after it.
+  let over = result.elements.length - MAX_ELEMENTS;
+  result.elements = result.elements.filter((e) => e.enabled !== false || over-- <= 0).slice(0, MAX_ELEMENTS).map((e, i) => ({ ...e, ref: `e${i + 1}` }));
   result.text = result.text.slice(0, MAX_TEXT);
   return result;
 }

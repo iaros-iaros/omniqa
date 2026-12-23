@@ -1,8 +1,8 @@
 import { resolve, sep } from "node:path";
-import type { FrameLike, LocatorLike, PageLike } from "./driver.ts";
-import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
+import type { FrameLike, LocatorLike, PageLike, RequestLike } from "./driver.ts";
+import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Kinds, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
-import { cssPathOf, describeElement, frameRoot, hitTest, resolveTarget } from "./locators.ts";
+import { cssPathOf, describeElement, frameRoot, hitTest, isDisabled, kindsOf, readNow, resolveTarget } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
 import { takeSnapshot, type WebSnapshot } from "./snapshot.ts";
 
@@ -59,6 +59,21 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
   const settle = () => page.waitForTimeout(100);
   /** Image pixels per CSS pixel of the last screenshot: a refusal gives the model its own point back in them. */
   let shot = 1;
+
+  /**
+   * What the page has asked for since the last action and has no answer to yet, each with the document that asked: Chrome never says
+   * how a request ended whose document was replaced. A script's requests and the documents on their way, told by what they are for:
+   * to Firefox an event stream, a socket and a beacon are documents too, and the first two stay open by design.
+   * ponytail: a long poll and a stream a script reads through fetch are requests like any other, so an action that changes nothing on a
+   * page that keeps one open takes three minutes to say so; a worker's requests are not seen. By how long an address has kept its
+   * requests open before, if that bites.
+   */
+  const asked = new Map<RequestLike, string>();
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() || ["xhr", "fetch"].includes(request.resourceType())) asked.set(request, page.mainFrame().documentId);
+  });
+  page.on("requestfinished", (request) => asked.delete(request));
+  page.on("requestfailed", (request) => asked.delete(request));
 
   // The model reads the page, and a page may hold text written for it. Two of its actions take a value that reaches past the
   // page, so code keeps each inside what a test is about: a file of the test directory, a page of the product.
@@ -127,40 +142,48 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     return box === null ? null : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
 
-  async function act(locator: LocatorLike, verb: Verb, value: string): Promise<void> {
+  /** `before` is a replay's: what the agent does once the element takes the action, right before it lands. */
+  async function act(locator: LocatorLike, verb: Verb, value: string, before?: () => Promise<unknown>): Promise<void> {
+    asked.clear();
     try {
       switch (verb) {
         case "click":
-          return await locator.click({ timeout });
+          return await locator.click({ timeout, before });
         case "fill":
-          return await locator.fill(value, { timeout });
+          return await locator.fill(value, { timeout, before });
         case "select":
-          await locator.selectOption({ label: value }, { timeout });
+          await locator.selectOption({ label: value }, { timeout, before });
           return;
         case "check":
-          if (value === "off") return await locator.uncheck({ timeout });
+          if (value === "off") return await locator.uncheck({ timeout, before });
           // Playwright's check clicks and then reads the state again. A page that swaps a chosen option for its summary has taken
           // the element away by then: that read waited out the timeout and failed an action that was done, and the step was
           // planned again on a page already past it. So the click is made here, and the state is read again only where the
           // element is still on the page.
           if (await locator.isChecked({ timeout })) return;
-          await locator.click({ timeout });
+          await locator.click({ timeout, before });
           if ((await locator.count()) === 1 && (await locator.isChecked({ timeout: 1_000 }).catch(() => true)) === false) throw new Error("locator.check: Clicking the checkbox did not change its state");
           return;
         case "press":
-          return await locator.press(value, { timeout });
+          return await locator.press(value, { timeout, before });
         case "upload":
-          return await locator.setInputFiles(uploadFile(value), { timeout });
+          return await locator.setInputFiles(uploadFile(value), { timeout, before });
         default:
           throw new Error(`${verb} does not act on an element`);
       }
     } catch (err) {
+      // The input was sent, and what ran out is the driver's wait for the document it leads to: an export that takes its server a
+      // minute. The action is made, once, and the page is still working (`pending`); to Chrome a link's click is not even over before.
+      const sent = /- (performing \w+ action|waiting for scheduled navigations to finish)\n$/.test((err as Error).message);
+      if (sent && [...asked.keys()].some((request) => request.isNavigationRequest())) return;
       throw explained(err as Error);
     }
   }
 
-  async function pageAction(verb: Verb, value: string): Promise<Action> {
+  async function pageAction(verb: Verb, value: string, before?: () => Promise<unknown>): Promise<Action> {
     await shoot({ verb, ...valued(value) });
+    await before?.();
+    asked.clear();
     switch (verb) {
       case "navigate":
         onProduct(value);
@@ -306,16 +329,41 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       return action;
     },
 
-    async replay(action: Action): Promise<void> {
+    async replay(action: Action, before?: () => Promise<unknown>): Promise<void> {
       if (action.targets === undefined) {
-        await pageAction(action.verb, action.value ?? "");
+        await pageAction(action.verb, action.value ?? "", before);
       } else {
         const locator = await resolveTarget(frameRoot(page, action.frame), action.targets, action.fingerprint, opts.testIdAttribute, missTimeout);
         const name = targetName(action.targets);
         await shoot({ verb: action.verb, ...valued(action.value ?? ""), ...(name === undefined ? {} : { name }) }, await middle(locator));
-        await act(locator, action.verb, action.value ?? "");
+        await act(locator, action.verb, action.value ?? "", before);
       }
       await settle();
+    },
+
+    async ready(action: Action, ms: number): Promise<void> {
+      const until = Date.now() + ms;
+      for (;;) {
+        const locator = await resolveTarget(frameRoot(page, action.frame), action.targets ?? [], action.fingerprint, opts.testIdAttribute, until - Date.now());
+        if ((await readNow(locator, isDisabled)) === false || Date.now() >= until) return;
+        await settle();
+      }
+    },
+
+    async pending(): Promise<boolean> {
+      const now = page.mainFrame().documentId;
+      return [...asked].some(([request, document]) => request.isNavigationRequest() || document === now);
+    },
+
+    async kinds(at?: { x: number; y: number }): Promise<Kinds> {
+      for (const until = Date.now() + missTimeout; ; await settle()) {
+        try {
+          return await page.evaluate(kindsOf, { testIdAttribute: opts.testIdAttribute, at });
+        } catch (err) {
+          // The page went elsewhere under the question: it is asked again there, as its snapshot is.
+          if (!/Execution context was destroyed/.test((err as Error).message) || Date.now() >= until) throw err;
+        }
+      }
     },
   };
 }

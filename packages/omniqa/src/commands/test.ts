@@ -22,7 +22,7 @@ export interface TestFlags {
   persist?: boolean;
   /** --scheduled: persist through a pull request. */
   scheduled: boolean;
-  /** --replay true (the cached mode), --no-replay false (agentic: every step through the models) for this run; unset means product.yaml's `replay`. */
+  /** --replay true (the cached mode), --no-replay false (agentic: every step through the models) for this run, its `noReplay` groups included; unset means product.yaml's `replay` and `noReplay`. */
   replay?: boolean;
   /** --max-calls: the run's model calls stop at this many; the tests that would make more are skipped at their next call and listed. */
   maxCalls?: number;
@@ -476,8 +476,9 @@ const USAGE = `omniqa test [dev|prod] [e2e|api|visual]... [@tag]... [files or di
                           test is in one group, and the groups' runs together are the suite's, each test once
   --groups                The groups of the run's tests and how many tests each has; nothing runs
   --env <name>            The environment to run on
-  --replay, --no-replay   Cached (recordings alone) or agentic (every step through the models) for this run; default:
-                          the environment's replay in product.yaml
+  --replay, --no-replay   Cached (recordings alone) or agentic (every step through the models) for this run, on every
+                          device and in every group; default: the environment's replay and noReplay in product.yaml,
+                          cached where they do not say
   --heal                  Plan a step again when its recording no longer holds, also where the environment's explore is off
   --allow-explore <env>   Let the models plan steps on this environment for this run, whatever its explore says
   --max-calls <n>         Stop the run's model calls at n: the tests that would make more are skipped and listed

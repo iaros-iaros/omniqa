@@ -57,7 +57,7 @@ Commands
             --heal                  re-plan on a replay miss even where explore is off
             --allow-explore <name>  allow first runs and heals on <name> for this run; logged
             --replay | --no-replay  this run replays the recordings, or plans every step and verifies every assert through
-                                    the models (default: product.yaml's replay, false where explore is on)
+                                    the models (default: what product.yaml's replay and noReplay say, else a replay)
             --max-calls <n>         stop at n model calls: the tests that would make more are skipped and listed; exit 1
             --project <name>        run one project of omniqa.config.ts (repeatable); default: every project
             dev|prod                the tier: its tests, on the first environment of that tier unless --env says otherwise (--tier too)

@@ -215,7 +215,7 @@ export async function createQaAgent(o: QaOptions): Promise<QaAgent> {
     },
     {
       name: "run_tests",
-      description: "Run omniqa test (agentic or replayed as the environment's replay switch says, agentic by default; heal on a miss where explore allows) on the given project, environment and files, and return the run summary. Takes minutes. Heal on a production-tier environment whose explore is off needs the user's confirmation.",
+      description: "Run omniqa test (replayed or agentic as the environment's replay and noReplay say, replayed by default; heal on a miss where explore allows) on the given project, environment and files, and return the run summary. Takes minutes. Heal on a production-tier environment whose explore is off needs the user's confirmation.",
       schema: object({ project: str("A project of omniqa.config.ts (default: every project)"), env: str("A product.yaml environment (default: the first with explore on, dev tier first, else the first)"), files: { type: "array", items: { type: "string" }, description: "Test files or directories relative to the project (default: the whole suite)" }, heal: bool("Re-plan on a replay miss even where explore is off") }),
       run: async (a) => {
         const envName = a.env as string | undefined;
@@ -268,14 +268,14 @@ export async function createQaAgent(o: QaOptions): Promise<QaAgent> {
     },
     {
       name: "read_coverage",
-      description: "What is covered, from the test files first (every test with its plan id, tags and recorded steps, hand-written ones included), the plan (feature, tier, priority) and the last runs: the tree scheme part → feature → test file → test with status and last result, the uncovered scheme parts, routes and endpoints, the counts. Call it for any question about what is covered, what is not, or what a feature's tests are; a feature slug or a tier narrows it.",
+      description: "What is covered, from the test files first (every test with its plan id, tags and recorded steps, hand-written ones included), the plan (feature, tier, priority) and the last runs: the tree scheme part → feature → test file → test with status and last result, and why where a case needs a human, the uncovered scheme parts, routes and endpoints, the counts. Call it for any question about what is covered, what is not, or what a feature's tests are; a feature slug or a tier narrows it.",
       schema: object({ feature: str("A plan suite slug or a test file name, e.g. home"), tier: str("dev or production") }),
       run: async (a) => clip(await coverageText(o.cwd, { ...(a.feature === undefined ? {} : { feature: String(a.feature) }), ...(a.tier === undefined ? {} : { tier: String(a.tier) }) })),
     },
     {
       name: "propose_plan",
       description: "Run omniqa plan: the groundwork, the planner and the reviewer, leaving a new draft in tests/plan.md for the user to approve (omniqa plan --approve or omniqa init). With feedback, one planner round that revises the current plan. Takes minutes. Overwriting an approved plan needs the user's confirmation in omniqa chat. With add, appends the listed cases to the current plan instead (ids continue the suite's numbering, a new suite slug creates the suite, one planner round anchors them, the plan stays approved, no confirmation needed): the way to add a test for something specific the user names.",
-      schema: object({ feedback: str("What the new plan must change, e.g. add a checkout suite (default: a fresh plan)"), add: { type: "array", description: "Cases to append instead of re-planning", items: object({ suite: str("The suite slug (a new one creates the suite)"), title: str("One sentence: the actor and the outcome, e.g. A guest sees the footer links"), type: str("e2e (default) or api"), tier: str("dev (default) or prod: the one tier the case runs on"), tags: { type: "array", items: { type: "string" }, description: "The groups the case joins, e.g. @auth (default: the tags its suite's cases share)" }, priority: str("P0, P1 (default) or P2"), note: str("A precondition or a hint for the writer") }, ["suite", "title"]) } }),
+      schema: object({ feedback: str("What the new plan must change, e.g. add a checkout suite (default: a fresh plan)"), add: { type: "array", description: "Cases to append instead of re-planning", items: object({ suite: str("The suite slug (a new one creates the suite)"), title: str("One sentence: the actor and the outcome, e.g. A guest sees the footer links"), type: str("e2e (default) or api"), tier: str("dev (default) or prod: the one tier the case runs on"), tags: { type: "array", items: { type: "string" }, description: "The case's one tag, the group it joins: [\"@auth\"] (default: the tag its suite's cases share). More only where the user names them" }, priority: str("P0, P1 (default) or P2"), note: str("A precondition or a hint for the writer") }, ["suite", "title"]) } }),
       run: async (a) => {
         const add = a.add as { suite: string; title: string; type?: string; tier?: string; tags?: string[]; priority?: string; note?: string }[] | undefined;
         if (add !== undefined && add.length > 0) {

@@ -50,7 +50,7 @@ Status: pre-release. Apache-2.0.
    kinds (end-to-end always; API and visual tests if you choose them, there or later with `omniqa add api` or `omniqa add visual`),
    the devices they run on (a desktop browser window, a phone, or both), models, and anything else the agents should know. No test account is asked for: the plan stage looks for them in the
    repositories and the documentation and asks before it adds one.
-2. **Test plan** (`omniqa plan`): a planner proposes suites and cases and tags each case with its area (`@cart`), a
+2. **Test plan** (`omniqa plan`): a planner proposes suites and cases and gives each case one tag, its area (`@cart`), a
    reviewer checks them, you approve or adjust them on a page in your browser, where a case is unchecked, a tag
    renamed and a device taken off a case (again later with `omniqa plan review`). A case is an action and the product's
    reaction (`A guest adds a widget to the cart`); that a button is there is a step of such a case, never a case of its own,
@@ -59,8 +59,9 @@ Status: pre-release. Apache-2.0.
    capture, a map from screens and endpoints to code, and a product scheme that a reviewer approves.
 4. **Test writer** (`omniqa write`): each planned case is walked once in a real browser, written as a test, run, and
    approved by the reviewer.
-5. **Runs** (`omniqa test`): agentic by default, so every step is decided by the model on every run (about 2 to 4 model
-   calls per test). Set `replay: true` to replay the recorded steps instead, with zero model calls.
+5. **Runs** (`omniqa test`): the recorded steps replay with zero model calls, and a model is asked only where a step fails: it
+   finds the step's way again, and a reviewer decides whether that heals the test or the product broke. Set `replay: false`
+   for agentic runs, where the model decides every step on every run (about 2 to 4 model calls per test).
 6. **Maintenance** (`omniqa sync`): after a deploy, the suite runs on the deployed environment; failures reach the team channel and the
    fixer, which heals what only moved, rewrites what changed on purpose and reports what broke; the knowledge and the scheme are
    rewritten where the change lands; when a test changed (a healed step, a fixed test, a proposed case) everything lands in one commit or pull request, and a deploy that changed none opens nothing. A pull request that is still open takes the next deploys' changes too: one per branch, until it is merged. When the deploy added functionality no test
@@ -149,7 +150,8 @@ omniqa chat                                 # ask the QA agent anything about it
   | Switch | Default | Meaning |
   |---|---|---|
   | `explore` | `true` | The model may plan new steps and heal changed ones here. `false` replays recordings only. Not asked by `omniqa init`, and it has no say in a crawl. |
-  | `replay` | the opposite of `explore` | `false`: agentic runs. `true`: replay recorded steps with zero model calls. Each device has its own: `{ desktop: false, mobile: true }`. |
+  | `replay` | `true` | `true`: replay recorded steps with zero model calls. `false`: agentic runs, every step decided by the model. Each device has its own: `{ desktop: false, mobile: true }`. |
+  | `noReplay` | `[]` | Groups of tests, by tag (`["@paywall"]`), that the model walks on every run while the others replay: for results that are new each time, such as a chat's reply. |
   | `mutations` | `true` | `false` makes the environment read-only. |
   | `deny` | `[]` | URL and text patterns the agent refuses before acting. |
   | `cookies`, `localStorage` | `[]` | Set before every page, e.g. to dismiss a cookie banner. |
@@ -202,8 +204,8 @@ Measured with Sonnet 5.5 for every role and Opus 5.5 as the reviewer, at roughly
 | Test plan | 9 to 14 |
 | Knowledge base | 14 to 33 |
 | Writing one e2e test / one API test | 17 to 52, about 40 on most products (10 to 26 on the sample shop) / 5 to 10 |
-| One agentic run, per e2e test | about 2 to 4 |
-| One replayed run (`replay: true`) | 0 |
+| One run, its recordings replayed (the default) | 0 |
+| One agentic run (`replay: false`), per e2e test | about 2 to 4 |
 | One product change through `omniqa sync` | 20 to 30 |
 
 A 50-case suite costs about $20 to $45 to set up. Budgets (`--budget`, `--max-calls`) stop any command cleanly.

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { fileKind, fileTier, loadConfig, scanTestSource, SPEC_FILE, UNTAGGED, type CaseType, type OmniqaConfig, type Tier } from "@omniqa/core";
 import type { ReportTest } from "./commands/generate.ts";
 import type { JsonReport } from "./commands/test.ts";
-import { defaultRetries, grepPattern, posix, projectOptions, runtimeOptions, type AndroidUse, type DeviceDescriptor, type OmniqaUse, type Viewport } from "./devices.ts";
+import { grepPattern, posix, projectOptions, runtimeOptions, type AndroidUse, type DeviceDescriptor, type OmniqaUse, type Viewport } from "./devices.ts";
 import { STEP } from "./film.ts";
 import { terminalSinks } from "./progress.ts";
 import { bad, bold, dim, good, key as pathPaint, section, todo, width, wrap } from "./ui.ts";
@@ -33,7 +33,8 @@ export interface RunOptions {
   /** Only the tests that carry one of these tags (omniqa test @cart), their describe blocks' included. */
   tags?: string[];
   repeatEach: number;
-  retries: number;
+  /** --retries. Absent, a test that fails has its own default: one more try in CI where the model walks it (`defaultRetries`). */
+  retries?: number;
   /** Per-test deadline in ms; 0 for none. */
   timeout: number;
   headed: boolean;
@@ -88,8 +89,8 @@ export interface TestGroup {
 
 /** How a line of a test process's stdout starts when it is a message to the runner and not something a test printed. */
 export const MESSAGE = "\x1eomniqa ";
-/** What a test process tells the runner: a test that starts, a step it notes, an attempt that ended. `test` is the test's place in its file. */
-export type Message = { type: "test"; name: string } | { type: "step"; name: string; text: string } | { type: "attempt"; test: number; record: AttemptRecord } | { type: "group"; name: string; test: string };
+/** What a test process tells the runner: a test that starts, a step it notes, an attempt that ended, `last` where no retry follows it. `test` is the test's place in its file. */
+export type Message = { type: "test"; name: string } | { type: "step"; name: string; text: string } | { type: "attempt"; test: number; record: AttemptRecord; last: boolean } | { type: "group"; name: string; test: string };
 /** The entry of a test process, beside this module: built where this runs built, the source where it runs from source. */
 const SPEC_ENTRY = fileURLToPath(new URL(`./spec${extname(import.meta.url)}`, import.meta.url));
 
@@ -353,7 +354,7 @@ interface Note {
 /**
  * What a test says under its line: the steps that changed its recording (recorded, healed, verified again) and whatever
  * else was noted (a teardown that failed, a screenshot not taken). A planned or a verified step, a search and a step explored
- * on production are every run's routine: the line of what is running says them as they happen, the report keeps them
+ * on production are an agentic run's routine: the line of what is running says them as they happen, the report keeps them
  * and the summary counts the last.
  */
 function notes(annotations: AttemptRecord["annotations"]): Note[] {
@@ -542,7 +543,7 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
       ...(flags.group === undefined ? {} : { group: flags.group }),
       ...(flags.groups === true ? { groups: true as const } : {}),
       repeatEach: flags.repeatEach,
-      retries: flags.retries ?? defaultRetries(env, shared.environment, project.name),
+      ...(flags.retries === undefined ? {} : { retries: flags.retries }),
       // A first-run step is a handful of model calls at a few seconds each; Playwright's 30 s default cut flows short.
       timeout: flags.debug ? 0 : flags.timeout ?? 120_000,
       headed: flags.headed || flags.debug,
@@ -637,7 +638,7 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
           record.attempts.push(attempt);
           show(file, attemptLines(attempt, cwd));
           // The test's last attempt, and it failed.
-          if ((attempt.status === "failed" || attempt.status === "timedOut") && attempt.retry >= options.retries) failed();
+          if ((attempt.status === "failed" || attempt.status === "timedOut") && message.last) failed();
         });
         let over = false;
         const ended = (code: number | null, signal: NodeJS.Signals | null): void => {

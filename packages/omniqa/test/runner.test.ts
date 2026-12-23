@@ -102,7 +102,7 @@ test("attemptLines draws a test as its mark, its title wrapped under itself, its
     '                        + click role button "Pay now"',
     "         note         no longer seen: server-version 127.0.0.1:server; delete it",
   ]);
-  // A planned or a verified step is every run's routine: the line of what is running says it, the test's lines do not.
+  // A planned or a verified step is an agentic run's routine: the line of what is running says it, the test's lines do not.
   assert.deepEqual(attemptLines(attempt({ durationMs: 2_940, annotations: [noted('omniqa: planned step 1 ("x") on desktop: 2 model calls'), { type: "omniqa-calls", description: "1" }] }), "/p", 100), [`    ✓  ${"buys".padEnd(74)}    2.9s    1 call`]);
   assert.deepEqual(attemptLines(attempt({ durationMs: 6_000, retry: 1 }), "/p", 100), [`    ✓  ${"buys (retry #1)".padEnd(74)}    6.0s`], "no model call, no number");
   assert.equal(stepText('omniqa: planned step 2 ("click \\"Add to cart\\"") on desktop: 2 model calls'), 'planned step 2: click "Add to cart"', "a step in the line of what is running");
@@ -571,6 +571,9 @@ test("as many files run side by side as there are workers, each in a slot of its
   assert.equal(stopped.code, 1);
   assert.match(stopped.stdout, /\n  Tests {8}0 passed · 2 failed\n/);
   assert.doesNotMatch(stopped.stdout, /three fails/, "the file after the limit never starts");
+  const retried = await runCli(["test", "--max-failures=2", "--retries=1", "--workers=1", "tests/stop"], dir);
+  assert.match(retried.stdout, /\n  Tests {8}0 passed · 2 failed\n/);
+  assert.equal(retried.stdout.match(/ fails \(retry #1\)/g)?.length, 2, "a test counts once its retries are spent, not at its first failed attempt");
 });
 
 test("a failed test that had a page open has the page as it was left in the report; --screenshot off leaves the report without pictures; on a public repository's CI no report is written, and the summary says so", async () => {

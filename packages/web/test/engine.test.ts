@@ -5,10 +5,11 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { devices } from "@omniqa/browser";
 import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { isFirefox, launchBrowser } from "./helpers.ts";
-import { gapped, PointRefused, pngSize, ReplayMiss, type Act, type Decision, type Engine } from "@omniqa/core";
+import { gapped, PointRefused, pngSize, ReplayMiss, type Act, type Action, type Decision, type Engine } from "@omniqa/core";
 import { createShop } from "../../../examples/shop/shop.js";
 import { createWebEngine, explained, jpegWidth } from "../src/engine.ts";
 import { takeSnapshot, type WebSnapshot } from "../src/snapshot.ts";
@@ -162,6 +163,113 @@ test("replay re-executes recorded actions and misses once the element changed", 
   await page.setContent(APP.replace(">Save<", ">Store<"));
   await engine.replay(actions[0]!);
   await assert.rejects(engine.replay(actions[1]!), (e) => e instanceof ReplayMiss && /Store/.test(e.message));
+});
+
+/** A recorded action's element, by the name of its field in APP. */
+const formField = (name: string): Pick<Action, "targets"> => ({ targets: [{ kind: "css", value: `[name=${name}]` }] });
+
+test("a replayed action calls `before` once, on the page as the action finds it, whichever its verb and with an element or without one", async () => {
+  await page.goto("about:blank");
+  await page.setContent(APP);
+  /** What any of the actions below changes: the form's values, what was submitted, the focus and the address. */
+  const state = () => page.evaluate(() => {
+    const form = document.forms[0];
+    const values = form === undefined ? [] : [...new FormData(form)].map(([name, value]) => `${name}=${typeof value === "string" ? value : value.name}`);
+    return [...values, document.getElementById("out")?.textContent, (document.activeElement as HTMLInputElement | null)?.name, location.href];
+  });
+  for (const action of [
+    { verb: "fill", ...formField("name"), value: "Alice" },
+    { verb: "select", ...formField("country"), value: "Germany" },
+    { verb: "check", ...formField("agree") },
+    { verb: "upload", ...formField("avatar"), value: "fixtures/avatar.png" },
+    { verb: "click", targets: [{ kind: "text", value: "Save" }] },
+    { verb: "check", ...formField("agree"), value: "off" },
+    { verb: "press", ...formField("name"), value: "Enter" },
+    { verb: "press", value: "Tab" },
+    { verb: "navigate", value: "data:text/html,<h1>Elsewhere</h1>" },
+  ] as Action[]) {
+    const [found, seen] = [await state(), [] as unknown[]];
+    await engine.replay(action, async () => seen.push(await state()));
+    assert.deepEqual(seen, [found], JSON.stringify(action));
+    assert.notDeepEqual(await state(), found, JSON.stringify(action));
+  }
+});
+
+/** How long `ready` takes, given `ms`, for a recorded click on the button Continue. */
+async function untilReady(ms: number): Promise<number> {
+  const click: Action = { verb: "click", targets: [{ kind: "role", role: "button", name: "Continue" }], fingerprint: { tag: "button", text: "Continue" } };
+  const started = performance.now();
+  await engine.ready?.(click, ms);
+  return performance.now() - started;
+}
+
+test("ready waits until a recorded element is there and enabled; one that has not come is a miss, and one still disabled is left to the action, which says so", async () => {
+  // Not on the page yet, disabled itself, and in a part of the page that is.
+  for (const html of ["<p>Making your picture</p>", "<button disabled>Continue</button>", '<div aria-disabled="true"><button>Continue</button></div>']) {
+    await page.setContent(`<!doctype html><main>${html}</main><script>setTimeout(() => { document.querySelector("main").innerHTML = "<button>Continue</button>"; }, 700);</script>`);
+    assert.ok((await untilReady(20_000)) > 300, html);
+    assert.equal(await page.locator("main > button:enabled").count(), 1, html);
+  }
+  await page.setContent("<main><p>Making your picture</p></main>");
+  await assert.rejects(untilReady(300), (e) => e instanceof ReplayMiss && e.message === 'no candidate matched: role button "Continue" matched 0');
+  await page.setContent("<main><button disabled>Continue</button></main>");
+  const waited = await untilReady(300);
+  assert.ok(waited >= 299 && waited < 5_000, `${waited} ms`);
+});
+
+test("pending: a request the page made since the last action has no answer yet. A script's and a document on its way count; what stays open by design, what carries nothing the page waits for, what was asked before the action and what a document that is gone had asked do not", async (t) => {
+  const asks: Record<string, string> = {
+    fetch: "fetch('/answer')",
+    xhr: "const x = new XMLHttpRequest(); x.open('GET', '/answer'); x.send();",
+    frame: "const f = document.createElement('iframe'); f.src = '/answer'; document.body.append(f);",
+    leave: "setTimeout(() => { location.href = '/answer'; }, 300);",
+    // Chrome never says how a request ended whose document was replaced.
+    gone: "fetch('/answer?never'); setTimeout(() => { location.href = '/quiet'; }, 300);",
+    events: "window.kept = new EventSource('/events');",
+    socket: "window.kept = new WebSocket('ws://' + location.host + '/socket');",
+    beacon: "navigator.sendBeacon('/answer', 'x');",
+    picture: "new Image().src = '/answer';",
+    nothing: "",
+  };
+  const server = createServer((req, res) => {
+    if (req.url === "/answer") return void setTimeout(() => res.end("ok"), 1_200);
+    if (req.url === "/answer?never") return;
+    if (req.url === "/events") return void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
+    res.setHeader("content-type", "text/html");
+    if (req.url === "/quiet") return void res.end("<!doctype html><title>Shop</title><p>Nothing is asked here</p>");
+    res.end(`<!doctype html><title>Shop</title>${Object.entries(asks).map(([name, script]) => `<button onclick="${script}">${name}</button>`).join(" ")}<script>fetch("/answer?never").catch(() => undefined);</script>`);
+  });
+  // A socket whose handshake is never answered.
+  server.on("upgrade", (_req, socket) => socket.on("error", () => undefined));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const seen = await Promise.all(Object.keys(asks).map(async (name) => {
+    const own = await browser.newPage();
+    t.after(() => own.context().close());
+    const asking = createWebEngine(own, { testIdAttribute: "data-testid", rootDir });
+    await own.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    // The page's own request, before any action. Firefox tells of it a moment after the page has loaded.
+    for (const until = Date.now() + 5_000; (await asking.pending?.()) !== true; await sleep(50)) assert.ok(Date.now() < until, `${name}: the page's own request is not seen`);
+    await asking.replay({ verb: "click", targets: [{ kind: "role", role: "button", name }] });
+    const said = [];
+    for (const until = Date.now() + 2_500; Date.now() < until; await sleep(50)) said.push(await asking.pending?.());
+    return [name, said.includes(true), said.at(-1)];
+  }));
+  assert.deepEqual(seen, [
+    ["fetch", true, false],
+    ["xhr", true, false],
+    ["frame", true, false],
+    ["leave", true, false],
+    ["gone", true, false],
+    ["events", false, false],
+    ["socket", false, false],
+    ["beacon", false, false],
+    ["picture", false, false],
+    ["nothing", false, false],
+  ]);
 });
 
 test("navigate also opens a host the product links to where its owner switched it on (tests: true in .omniqa/approved-hosts.yaml): that host and no other, and the refusal names what is allowed", async (t) => {

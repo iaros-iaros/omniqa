@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describeAction, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, openRecording, recordingPath, stepKey, type Action, type DoEntry } from "../src/recording.ts";
+import { appearedText, describeAction, describeEvidence, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, openRecording, readAppeared, recordingPath, stepKey, type Action, type DoEntry } from "../src/recording.ts";
 
 test("stepKey is the step index plus a stable short hash of the English", () => {
   const key = stepKey(0, "add to cart");
@@ -76,6 +76,32 @@ test("describeAction renders verb, first target and value", () => {
   assert.equal(describeAction({ verb: "navigate", value: "https://x" }), 'navigate = "https://x"');
   assert.equal(describeAction({ verb: "wait" }), "wait");
   assert.equal(describeAction({ verb: "click", targets: [] }), "click (no targets)");
+});
+
+test("what appeared is kept as one line of evidence and read back exactly, whatever stands in the names of its kinds", () => {
+  const reply = { count: 1, kind: 'div[data-class="message-left"]', gone: ['div[data-class="typing"]', "span.dots"] };
+  assert.equal(appearedText(reply), 'appeared: 1 × div[data-class="message-left"]; gone: div[data-class="typing"], span.dots');
+  assert.equal(appearedText({ count: 12, kind: "img", gone: [] }), "appeared: 12 × img", "nothing left: nothing is said of it");
+  // An attribute's value is quoted as JSON quotes a string and a class name escaped as CSS escapes it: neither ends its kind early.
+  const odd = [...['say "hi", [now]', "a; gone: b, c", "back\\slash\\", "two\nlines", "2 × div"].map((id) => `li[data-testid=${JSON.stringify(id)}]`), 'p[role="note"].md\\:flex.before\\:content-\\[\\"\\,\\;\\"\\]', "x-card", "img"];
+  for (const kind of odd) for (const gone of [[], [kind], odd.toReversed()]) for (const before of [{}, { before: 12 }]) assert.deepEqual(readAppeared(appearedText({ count: 3, kind, ...before, gone })), { count: 3, kind, ...before, gone });
+  // Anything else is words the page showed.
+  for (const words of ["Cart: 1 item", "appeared: a new message", "appeared: 1 × ", "appeared: 0 × div", "appeared: 1 × div; gone: ", "appeared: 1 × div, span", "appeared: 1 × div two", 'appeared: 1 × div[data-testid="a]', " appeared: 1 × div", "appeared: 1 × div\n", "appeared: 1 × div, 0 before", "appeared: 1 × div, before", "appeared: 1 × div, 1 before, 2 before", "appeared: 1 × div; gone: i, 1 before"]) assert.equal(readAppeared(words), undefined, JSON.stringify(words));
+});
+
+test("what appeared says how many blocks of its kind the page had before, where it had any; evidence written before that was kept reads as it did", () => {
+  const reply = { count: 1, kind: "div.message", gone: ["div.typing", "i.dot"] };
+  assert.equal(appearedText({ ...reply, before: 1 }), "appeared: 1 × div.message, 1 before; gone: div.typing, i.dot");
+  assert.equal(appearedText({ count: 2, kind: "img", before: 40, gone: [] }), "appeared: 2 × img, 40 before");
+  assert.equal(appearedText({ ...reply, before: 0 }), "appeared: 1 × div.message; gone: div.typing, i.dot", "none before: nothing is said of it");
+  assert.deepEqual(readAppeared("appeared: 1 × div.message, 1 before; gone: div.typing, i.dot"), { ...reply, before: 1 });
+  assert.deepEqual(readAppeared("appeared: 1 × div.message; gone: div.typing, i.dot"), reply);
+  assert.equal(describeEvidence("appeared: 1 × div.message, 1 before"), "appeared: 1 × div.message, 1 before");
+});
+
+test("an assert's evidence is printed as a person reads it: the page's words in quotes, what appeared as it is", () => {
+  assert.equal(describeEvidence('Total: "80"'), '"Total: \\"80\\""');
+  assert.equal(describeEvidence('appeared: 1 × div[data-testid="reply"]'), 'appeared: 1 × div[data-testid="reply"]');
 });
 
 test("recordingPath mirrors the test file under __recordings__ without its extension", () => {
@@ -202,12 +228,24 @@ test("a recorded action keeps its reaction through a write and a read, and an ol
   assert.equal(gapped(reacting, (text) => text).reaction, "screen", "kept when an account value is taken out of the action's words");
 });
 
-test("a project owns the actions it wrote: the default project always, another one only with a layer of its own", async () => {
-  const file = await sidecar({ t: { "0:abc": { intent: "add", actions: [click("Add")] }, "1:def": { intent: "pay", actions: [click("Pay")], projects: { mobile: [click("Menu"), click("Pay")] } } } });
+test("a project owns the actions and the evidence it wrote: the default project always, another one only with a layer of its own", async () => {
+  const file = await sidecar({ t: { "0:abc": { intent: "add", actions: [click("Add")] }, "1:def": { intent: "pay", actions: [click("Pay")], projects: { mobile: [click("Menu"), click("Pay")] } }, "2:012": { claim: "paid", evidence: "Paid, thank you" }, "3:345": { claim: "sent", evidence: "Sent to you", projects: { mobile: "Sent" } } } });
   const desktop = await openRecording(file, { project: "desktop", defaultProject: "desktop" });
   const mobile = await openRecording(file, { project: "mobile", defaultProject: "desktop" });
   assert.equal(desktop.owns?.("t", "0:abc"), true);
   assert.equal((await openRecording(file)).owns?.("t", "0:abc"), true, "no project: the default's");
   assert.equal(mobile.owns?.("t", "0:abc"), false, "mobile replays the default project's actions");
   assert.equal(mobile.owns?.("t", "1:def"), true, "mobile has a layer of its own");
+  assert.deepEqual([desktop.owns?.("t", "2:012"), mobile.owns?.("t", "2:012"), mobile.owns?.("t", "3:345")], [true, false, true], "an assert's evidence like a step's actions");
+  assert.equal(mobile.owns?.("t", "4:678"), false, "nothing is recorded");
+});
+
+test("a store says what is recorded at a step's place, whatever the step's words were: a step that runs does not know the words of the next", async () => {
+  const add = { intent: "add", actions: [click("Add")] };
+  const file = await sidecar({ t: { "0:abc": add, "1:def": { claim: "it came", evidence: "Hello", projects: { mobile: "Hi" } }, "1:fed": { claim: "it is here", evidence: "Hey" }, "10:abc": { claim: "it stayed", evidence: "Bye" } } });
+  const desktop = await openRecording(file, { project: "desktop", defaultProject: "desktop" });
+  const mobile = await openRecording(file, { project: "mobile", defaultProject: "desktop" });
+  assert.deepEqual(desktop.at?.("t", 1), [{ claim: "it came", evidence: "Hello" }, { claim: "it is here", evidence: "Hey" }], "a reworded step leaves its old entry beside the new one");
+  assert.deepEqual(mobile.at?.("t", 1), [{ claim: "it came", evidence: "Hi" }, { claim: "it is here", evidence: "Hey" }], "as the project reads them");
+  assert.deepEqual([desktop.at?.("t", 0), desktop.at?.("t", 2), desktop.at?.("another", 0)], [[add], [], []]);
 });

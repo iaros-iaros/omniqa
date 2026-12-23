@@ -46,10 +46,12 @@ export interface OmniqaUse {
   models: OmniqaConfig["models"];
   /** The first configured project: its recordings are the default layer every other project falls back to. */
   defaultProject: string;
-  /** Undefined when no .omniqa/product.yaml was found. `explore` already includes --allow-explore; `replay` is product.yaml's, one value or a device's each (`replays` reads a project's), or the one value of --replay / --no-replay; `mutations: false` is the read-only switch. */
-  environment?: { name: string; url: string; tier: "prod" | "dev"; explore: boolean; replay: Environment["replay"]; mutations: boolean; deny: string[]; apps?: Partial<Record<DevicePlatform, string>>; /** The hosts the product links to that .omniqa/approved-hosts.yaml says `tests: true` for: a step's `navigate` may open them. */ linkedTests?: string[] };
+  /** Undefined when no .omniqa/product.yaml was found. `explore` already includes --allow-explore; `replay` and `noReplay` are product.yaml's (`replays` reads what they say of a test), or the one value of --replay / --no-replay; `mutations: false` is the read-only switch. */
+  environment?: { name: string; url: string; tier: "prod" | "dev"; explore: boolean; replay: Environment["replay"]; noReplay: string[]; mutations: boolean; deny: string[]; apps?: Partial<Record<DevicePlatform, string>>; /** The hosts the product links to that .omniqa/approved-hosts.yaml says `tests: true` for: a step's `navigate` may open them. */ linkedTests?: string[] };
   /** --heal: re-plan on a replay miss even where explore is off. */
   heal: boolean;
+  /** OMNIQA_FIRST_RUN, the writer's own switch: the test's first run on a device other than the one its case was walked on, which records its own actions where that one's do not fit. */
+  firstRun: boolean;
   /** Set per device project by projectOptions(). */
   device?: DeviceUse;
   stepBudget?: number;
@@ -84,9 +86,11 @@ export function selectRunEnvironment(rootDir: string, env: Record<string, string
   const on = switchedOn(existsSync(join(rootDir, HOSTS_FILE)) ? parseHosts(readFileSync(join(rootDir, HOSTS_FILE), "utf8")) : {});
   const explore = environment.explore || env.OMNIQA_ALLOW_EXPLORE === name;
   const replay = env.OMNIQA_REPLAY === "1" ? true : env.OMNIQA_REPLAY === "0" ? false : environment.replay;
+  // --replay is the whole run's: the groups that never replay do for that run.
+  const noReplay = env.OMNIQA_REPLAY === "1" ? [] : environment.noReplay;
   if (replay === false && !explore) throw new Error(`omniqa: replay is off for environment ${JSON.stringify(name)} (--no-replay) but explore is off there: every step would plan through the model, so nothing could run; pass --allow-explore ${name}, set explore: true, or run with --replay`);
   return {
-    environment: { name, url: resolveEnvironmentUrl(environment, vars), tier: environment.tier, explore, replay, mutations: environment.mutations, deny: environment.deny, ...(environment.apps === undefined ? {} : { apps: environment.apps }), ...(on.length === 0 ? {} : { linkedTests: on }) },
+    environment: { name, url: resolveEnvironmentUrl(environment, vars), tier: environment.tier, explore, replay, noReplay, mutations: environment.mutations, deny: environment.deny, ...(environment.apps === undefined ? {} : { apps: environment.apps }), ...(on.length === 0 ? {} : { linkedTests: on }) },
     product: text,
     knowledgeDir: join(rootDir, KNOWLEDGE_DIR),
     indexFile: join(rootDir, INDEX_FILE),
@@ -94,9 +98,9 @@ export function selectRunEnvironment(rootDir: string, env: Record<string, string
   };
 }
 
-/** What every project of a run shares: the config's models and test id, the selected environment, --heal. */
+/** What every project of a run shares: the config's models and test id, the selected environment, --heal, the writer's first run on a further device. */
 export function runtimeOptions(config: OmniqaConfig, env: Record<string, string | undefined>, rootDir: string): OmniqaUse {
-  return { testIdAttribute: config.testIdAttribute, models: config.models, defaultProject: config.projects[0]?.name ?? "desktop", heal: env.OMNIQA_HEAL === "1", ...selectRunEnvironment(rootDir, env) };
+  return { testIdAttribute: config.testIdAttribute, models: config.models, defaultProject: config.projects[0]?.name ?? "desktop", heal: env.OMNIQA_HEAL === "1", firstRun: env.OMNIQA_FIRST_RUN === "1", ...selectRunEnvironment(rootDir, env) };
 }
 
 /**
@@ -165,9 +169,9 @@ export function webContextOptions(o: { android?: AndroidUse | undefined; descrip
   return o.android !== undefined ? { viewport: null } : { ...o.descriptor, ...(o.viewport === undefined ? {} : { viewport: o.viewport }) };
 }
 
-/** An agentic run plans every step through the model, which may choose differently from one run to the next: CI retries a failure once (the summary lists what passed on retry as flaky); cached runs and local runs retry nothing. A project's own: its device may replay where another plans. */
-export function defaultRetries(env: Record<string, string | undefined>, environment: OmniqaUse["environment"], project: string): number {
-  return environment !== undefined && !replays(environment, project) && inCi(env) ? 1 : 0;
+/** An agentic run plans every step through the model, which may choose differently from one run to the next: CI retries a failure once (the summary lists what passed on retry as flaky); cached runs and local runs retry nothing. A test's own: its device or its group may plan where another replays. */
+export function defaultRetries(env: Record<string, string | undefined>, environment: OmniqaUse["environment"], project: string, group: string): number {
+  return environment !== undefined && !replays(environment, project, group) && inCi(env) ? 1 : 0;
 }
 
 /** A path with forward slashes, as the reports and the recordings name files. */

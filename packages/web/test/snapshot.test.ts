@@ -47,11 +47,12 @@ test("numbers visible interactive elements in document order with roles and name
       ["e3", "searchbox", "Search"],
       ["e4", "combobox", "Country"],
       ["e5", "checkbox", "Agree"],
-      ["e6", "button", "Add to cart"],
-      ["e7", "textbox", "Nickname"],
-      ["e8", "file", "Avatar"],
-      ["e9", "button", "Inner"],
-      ["e10", "button", "Pay now"],
+      ["e6", "button", "Disabled"],
+      ["e7", "button", "Add to cart"],
+      ["e8", "textbox", "Nickname"],
+      ["e9", "file", "Avatar"],
+      ["e10", "button", "Inner"],
+      ["e11", "button", "Pay now"],
     ],
   );
 });
@@ -66,8 +67,42 @@ test("rows carry tag, value, checked state and select options", async () => {
   assert.deepEqual(by("e4").options, ["United States", "Germany"]);
   assert.equal(by("e4").value, "Germany");
   assert.equal(by("e5").checked, true);
-  assert.equal(by("e6").tag, "button");
-  assert.equal(by("e6").value, undefined);
+  assert.equal(by("e7").tag, "button");
+  assert.equal(by("e7").value, undefined);
+});
+
+test("a control the page has disabled is a row that says so, by its own attribute or by what it stands in; a row that is not leaves it unsaid", async () => {
+  // A wizard's button is on screen, disabled, for as long as the page works: without a row the executor saw it in the screenshot and found nothing to name it by.
+  await page.setContent(`<button disabled>Continue</button>
+    <a href="/next" aria-disabled="true">Next page</a>
+    <fieldset disabled><input aria-label="Coupon" value="SAVE"></fieldset>
+    <div aria-disabled="true"><button>Pay</button></div>
+    <button aria-disabled="false">Back</button>
+    <button>Cancel</button>`);
+  const snap = await takeSnapshot(page);
+  assert.deepEqual(snap.elements.map((e) => [e.role, e.name, e.enabled]), [
+    ["button", "Continue", false],
+    ["link", "Next page", false],
+    ["textbox", "Coupon", false],
+    ["button", "Pay", false],
+    ["button", "Back", undefined],
+    ["button", "Cancel", undefined],
+  ]);
+  assert.equal(snap.elements[2]?.value, "SAVE", "with what any row of its kind says");
+  assert.equal("enabled" in snap.elements[5]!, false);
+});
+
+/** A map of `n` seats, one in ten free, with Continue after it: how many rows its table has, how many of them take an action, and the last one. */
+async function seatMap(n: number) {
+  const seats = Array.from({ length: n }, (_, i) => `<button${i % 10 === 0 ? "" : " disabled"} style="width:20px;height:16px;padding:0;font-size:8px">${i + 1}</button>`);
+  await page.setContent(`<main>${seats.join("")}<button>Continue</button></main>`);
+  const { elements } = await takeSnapshot(page);
+  return [elements.length, elements.filter((e) => e.enabled === undefined).length, elements.at(-1)?.name, elements.at(-1)?.ref];
+}
+
+test("a screen with more controls than the table holds keeps those that take an action: a seat map's taken seats do not push out the button after it", async () => {
+  assert.deepEqual(await seatMap(300), [250, 31, "Continue", "e250"]);
+  assert.deepEqual(await seatMap(100), [101, 11, "Continue", "e101"], "all of them where they fit");
 });
 
 test("elements in open shadow roots and same-origin iframes carry their node and frame path", async () => {
@@ -124,6 +159,32 @@ test("a frame of another site whose script is busy for good does not hold the sn
   assert.ok(Date.now() - started < 10_000, "within the frame's wait, not a test's own limit");
   // Away from the frame, so that the tests after this one have a page that answers at once.
   await page.setContent("<p>done</p>");
+});
+
+test("a page on its way to another document is read once that one is there: a look the navigation cut off, or one before the body came, is no answer; a document that gets no body fails at once", async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url === "/picture") return void res.setHeader("content-type", "image/svg+xml").end('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    res.setHeader("content-type", "text/html");
+    // The head is there, and the body half a second later: what a server that streams its page does while it makes the rest.
+    res.write(`<!doctype html><title>Result</title>${" ".repeat(2048)}`);
+    setTimeout(() => res.end("<body><button>Download</button></body>"), 500);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  await page.goto(`${origin}/result`, { waitUntil: "commit" });
+  assert.deepEqual((await takeSnapshot(page)).elements.map((e) => e.name), ["Download"]);
+  // The driver's words for a read whose document went under it: here once, on a page that is there when it is asked again.
+  let asked = 0;
+  const main = page.mainFrame();
+  const leaving = { mainFrame: () => ({ evaluate: (fn: () => unknown) => (asked++ === 0 ? Promise.reject(new Error("Execution context was destroyed, most likely because of a navigation.")) : main.evaluate(fn)) }), evaluate: page.evaluate.bind(page), waitForTimeout: page.waitForTimeout.bind(page) } as unknown as PageLike;
+  assert.deepEqual((await takeSnapshot(leaving)).elements.map((e) => e.name), ["Download"]);
+  assert.equal(asked, 2);
+  await page.goto(`${origin}/picture`);
+  const started = Date.now();
+  await assert.rejects(takeSnapshot(page), /^Error: omniqa: the page has no document body; is it still navigating\?$/);
+  assert.ok(Date.now() - started < 2_000, "nothing more is coming of a document that is complete");
+  await page.goto("about:blank");
 });
 
 test("visible text skips scripts and hidden content and the scroll flags reflect the page", async () => {
@@ -195,8 +256,10 @@ test("a plain element the page shows the hand cursor on is a row, clickable: the
     ["clickable", "Dark mode"],
     ["clickable", "Pause"],
     // One without a word (the 17 pixel square) is no row: nothing would name it to the executor, and nothing but its place would find it again.
+    ["clickable", "Locked"],
     ["clickable", "In a frame"],
   ]);
+  assert.deepEqual(snap.elements.filter((e) => e.enabled === false).map((e) => e.name), ["Locked"], "one the page has disabled says so, as a button does");
   assert.ok(card.startsWith("Review Works as described and came on time. Works") && card.length <= 80, `a card's words are cut: ${card.length} characters`);
   // Under a wrapper that shows the hand (a backdrop that closes on a click), what puts the arrow back starts anew: the controls inside it are rows.
   // A control's words are what it shows: a menu it hides and a style sheet inside it are none of them.
@@ -205,7 +268,7 @@ test("a plain element the page shows the hand cursor on is a row, clickable: the
     <div class="hand"><style>.x { color: red }</style><span>Green widget</span><ul style="display: none"><li>Edit</li><li>Delete</li></ul></div>
   </main>`);
   assert.deepEqual((await takeSnapshot(page)).elements.map((e) => [e.role, e.name]), [["clickable", "Pick a plan Monthly Yearly"], ["clickable", "Monthly"], ["clickable", "Yearly"], ["clickable", "Green widget"]]);
-  assert.deepEqual(snap.elements.filter((e) => e.role === "clickable").map((e) => e.tag), ["div", "div", "div", "div", "div", "label", "div", "div"]);
+  assert.deepEqual(snap.elements.filter((e) => e.role === "clickable").map((e) => e.tag), ["div", "div", "div", "div", "div", "label", "div", "div", "div"]);
   assert.equal(snap.elements.at(-1)!.frame.length, 1);
   // A page that shows the hand everywhere (a body rule, as some do for touch screens) marks no control by it.
   await page.setContent(`<!doctype html><body style="cursor:pointer"><div>Text</div><div><span>More</span></div><button>Go</button></body>`);

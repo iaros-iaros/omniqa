@@ -1,5 +1,5 @@
 import type { FrameLike, FrameLocatorLike, LocatorLike, PageLike } from "./driver.ts";
-import { describeTarget, fingerprintHolds, gapPattern, ReplayMiss, type Fingerprint, type Target } from "@omniqa/core";
+import { describeTarget, fingerprintHolds, gapPattern, ReplayMiss, type Fingerprint, type Kinds, type Target } from "@omniqa/core";
 
 /** Anything the driver can build locators on. */
 export type LocatorRoot = PageLike | FrameLike | FrameLocatorLike;
@@ -124,6 +124,50 @@ export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: nu
   return text === "" ? tag : `${tag} ${JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}…` : text)}`;
 }
 
+/**
+ * Every element the page renders, by kind, with how many of each there are; and for a point of the viewport the kinds of the
+ * element there and of the ones around it (through slots and shadow hosts), the innermost first. A kind is what tells a block from
+ * another and never what it holds: its tag, and the project's test id where it has one, else its role and its class names. A state
+ * is part of it on purpose: a message that is `message streaming` until it is whole is one kind that goes and another that comes.
+ * A test id or a class name that holds a digit is numbered or generated (`message-42`, `css-1x2y3`): the next block has another, so
+ * it is left out. An element that is only faded out counts: an online dot that pulses would come and go with every beat.
+ * ponytail: the top document and its open shadow roots, where an iframe is one element and what it shows is not counted, and names
+ * told apart by a digit alone. Each frame's own elements, under its iframe's kind, if a product shows its results in one.
+ */
+export function kindsOf({ testIdAttribute, at }: { testIdAttribute: string; at?: { x: number; y: number } }): Kinds {
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- serialized into the page, so it must be self-contained
+  const told = (name: string): boolean => name !== "" && !/\d/.test(name);
+  const kindOf = (el: Element): string => {
+    const id = el.getAttribute(testIdAttribute) ?? "";
+    if (told(id)) return `${el.localName}[${testIdAttribute}=${JSON.stringify(id)}]`;
+    const role = el.getAttribute("role") ?? "";
+    return [el.localName, ...(told(role) ? [`[role=${JSON.stringify(role)}]`] : []), ...[...el.classList].filter(told).toSorted().map((name) => `.${CSS.escape(name)}`)].join("");
+  };
+  const counts: Record<string, number> = {};
+  const count = (root: Document | ShadowRoot): void => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot !== null) count(el.shadowRoot);
+      if (!el.checkVisibility({ visibilityProperty: true })) continue;
+      const kind = kindOf(el);
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+  };
+  count(document);
+  if (at === undefined) return { counts };
+  let hit = document.elementFromPoint(at.x, at.y);
+  for (let root = hit?.shadowRoot ?? null; root !== null; root = hit?.shadowRoot ?? null) {
+    // Text slotted into a shadow tree hit-tests as a host outside of it: only an element of the root goes deeper.
+    const inner = root.elementFromPoint(at.x, at.y);
+    if (inner === null || inner.getRootNode() !== root) break;
+    hit = inner;
+  }
+  const around: string[] = [];
+  for (let n: Node | null = hit; n !== null; n = (n as Element).assignedSlot ?? (n.nodeType === 11 ? (n as ShadowRoot).host : n.parentNode)) {
+    if (n.nodeType === 1) around.push(kindOf(n as Element));
+  }
+  return { counts, at: around };
+}
+
 /** Attribute and label hints for candidate locators. Runs in the page. */
 function hintsOf(el: Element, testIdAttribute: string): { testid: string | null; label: string; placeholder: string | null; isField: boolean } {
   const field = el as HTMLInputElement;
@@ -201,6 +245,16 @@ export async function describeElement(frame: FrameLike, node: number, role: stri
   return { targets, fingerprint };
 }
 
+/** In the page: whether the control takes no action now, by the rule that marks its row `disabled` (vendor/snapshot.js). Closure-free for evaluate. */
+export const isDisabled = (el: Element): boolean => el.matches(":disabled") || el.closest('[aria-disabled="true"]') !== null;
+
+/**
+ * `fn` on the one element a locator was just counted to match, or undefined where it did not stay. The driver waits for an element
+ * that left to come back, as long as the context's default timeout says: in a test, for good. A page that swaps a button for the
+ * next one while a replay looks for it every tenth of a second is such a case.
+ */
+export const readNow = <R>(locator: LocatorLike, fn: (el: any) => R): Promise<R | undefined> => locator.evaluate(fn, undefined, { timeout: 2_000 }).catch(() => undefined);
+
 /** The first candidate that matches exactly one element whose fingerprint still holds. Pages render late, so a miss is declared only after `timeout` ms. */
 export async function resolveTarget(root: LocatorRoot, targets: Target[], fingerprint: Fingerprint | undefined, testIdAttribute: string, timeout = 5_000): Promise<LocatorLike> {
   if (targets.length === 0) throw new ReplayMiss("no candidate matched: no candidates recorded");
@@ -216,12 +270,13 @@ export async function resolveTarget(root: LocatorRoot, targets: Target[], finger
       }
       // A match the user cannot see (a link behind a phone's menu, a hidden tab) is a miss within missTimeout, not the action's wait for it to show.
       // ponytail: display and visibility only; an opacity: 0, zero-size, off-screen or covered match still waits out the action timeout (checkVisibility's opacityProperty and a rect check when one shows up).
-      if (!(await locator.evaluate((el) => (el as HTMLElement).checkVisibility({ visibilityProperty: true })))) {
-        tried.push(`${describeTarget(target)} matched a hidden element`);
+      const shown = await readNow(locator, (el) => (el as HTMLElement).checkVisibility({ visibilityProperty: true }));
+      const current = shown === true ? await readNow(locator, fingerprintOf) : undefined;
+      if (current === undefined) {
+        tried.push(`${describeTarget(target)} matched ${shown === false ? "a hidden element" : "an element that did not stay"}`);
         continue;
       }
       if (fingerprint !== undefined) {
-        const current = await locator.evaluate(fingerprintOf);
         // A role candidate matched its accessible name exactly; the visible text changes with the viewport (an icon-only sidebar entry, a short label), so only the tag and the recorded attributes must hold.
         const expected = target.kind === "role" ? { ...fingerprint, text: current.text } : fingerprint;
         if (!fingerprintHolds(expected, current)) {
