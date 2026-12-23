@@ -280,7 +280,7 @@ test("replay is said per device: a device its line names replays or plans as the
   const p = parseProduct("name: D\nenvironments:\n  staging: { url: https://s.d, replay: { desktop: false, mobile: true } }\n  frozen: { url: https://f.d, explore: false, replay: { desktop: true } }\n  short: { url: https://c.d, replay: false }\n  plain: { url: https://p.d }\n  none: { url: https://n.d, replay: {} }\n", {});
   assert.deepEqual(p.environments.staging?.replay, { desktop: false, mobile: true });
   assert.equal(p.environments.frozen?.replay, true, "without explore every device replays, whichever its line names");
-  const on = (env: string, device: string): boolean => replays(p.environments[env]!, device);
+  const on = (env: string, device: string): boolean => replays(p.environments[env]!, device, "@cart");
   assert.deepEqual([on("staging", "desktop"), on("staging", "mobile"), on("staging", "firefox")], [false, true, true], "a device the line does not name replays");
   assert.deepEqual([on("frozen", "desktop"), on("frozen", "mobile")], [true, true], "a replay-only environment replays on every device");
   assert.deepEqual([on("short", "desktop"), on("short", "mobile")], [false, false], "one value is every device's");
@@ -295,6 +295,11 @@ test("noReplay names the groups whose tests never replay on an environment: a li
   const p = parseProduct('name: D\nenvironments:\n  prod:\n    url: https://d\n    tier: prod\n    replay: true\n    noReplay: ["@paywall", "@chat-quality"]\n  staging: { url: https://s.d, replay: { desktop: false, mobile: true }, noReplay: ["@paywall"] }\n  agentic: { url: https://a.d, replay: false, noReplay: ["@paywall"] }\n  frozen: { url: https://f.d, explore: false, noReplay: [] }\n  plain: { url: https://p.d }\n', {});
   assert.deepEqual(Object.values(p.environments).map((e) => e.noReplay), [["@paywall", "@chat-quality"], ["@paywall"], ["@paywall"], [], []], "each environment has its own");
   assert.deepEqual(Object.values(p.environments).map((e) => replayWords(e)), ["on, @paywall off, @chat-quality off", "desktop off, mobile on, @paywall off", "off", "on", "on"], "as omniqa status says it; where nothing replays the groups add nothing");
+  const on = (env: string, group: string): boolean[] => ["desktop", "mobile"].map((device) => replays(p.environments[env]!, device, group));
+  assert.deepEqual([on("prod", "@paywall"), on("prod", "@chat-quality")], [[false, false], [false, false]], "a group it names, on every device");
+  assert.deepEqual([on("prod", "@cart"), on("prod", "untagged")], [[true, true], [true, true]], "no other group, nor the tests without a tag");
+  assert.deepEqual([on("staging", "@paywall"), on("staging", "@cart")], [[false, false], [false, true]], "on a device that replays too");
+  assert.deepEqual(on("plain", "@paywall"), [true, true], "one environment's line says nothing of another's");
   for (const [line, problem] of [
     ['noReplay: ["@chat", "paywall"]', /product\.yaml: environments\.prod\.noReplay: the tag "paywall" must be @ and lowercase letters, digits and dashes \(@auth, @check-out\)$/],
     ['noReplay: ["@Paywall"]', /environments\.prod\.noReplay: the tag "@Paywall" must be @ and/],

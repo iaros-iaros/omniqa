@@ -8,7 +8,7 @@ import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type D
 import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hostPatterns, linkedPatterns, pageApi, seedContext, SIGNED_UP, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
 import { createAdmin, type Admin } from "./admin.ts";
 import { authFile, heardApi, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
-import { browserFor, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
+import { browserFor, defaultRetries, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
 import { createFilm, type Film } from "./film.ts";
 import { createMail, MAIL_WAIT, type Mail, type MailPage } from "./mail.ts";
 
@@ -47,6 +47,8 @@ export interface TestInfo {
   title: string;
   /** The describe titles, then the title. */
   titlePath: string[];
+  /** The tags of the describes, then the test's own, a device's mark (`*mobile`) among them. */
+  tags: string[];
   /** The spec file, absolute. */
   file: string;
   project: { name: string; testDir: string };
@@ -504,7 +506,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       environment: environment.name,
       tier: environment.tier,
       explore: environment.explore,
-      replay: replays(environment, project.project),
+      replay: replays(environment, project.project, testGroup(info.tags)),
       heal: omniqa.heal,
       firstRun: omniqa.firstRun,
       deny: environment.deny,
@@ -650,13 +652,14 @@ function slug(s: string): string {
   return words.length <= 60 ? words : `${words.slice(0, 53)}-${createHash("sha1").update(s).digest("hex").slice(0, 6)}`;
 }
 
-function createInfo(o: RunOptions, file: string, title: string, titlePath: string[], retry: number, repeat: number): TestInfo {
+function createInfo(o: RunOptions, file: string, title: string, titlePath: string[], tags: string[], retry: number, repeat: number): TestInfo {
   const rel = relative(o.testDir, file).replace(SPEC_FILE, "");
   const outputDir = join(o.rootDir, "test-results", `${slug(rel)}-${slug(titlePath.join(" "))}-${o.project}${repeat === 0 ? "" : `-repeat${repeat}`}${retry === 0 ? "" : `-retry${retry}`}`);
   rmSync(outputDir, { recursive: true, force: true });
   const info: TestInfo = {
     title,
     titlePath,
+    tags,
     file,
     project: { name: o.project, testDir: o.testDir },
     config: { rootDir: o.testDir },
@@ -688,11 +691,12 @@ const errorText = (err: unknown): string => (err instanceof TestTimeout ? `Error
 const outcome = (info: TestInfo, err: unknown): AttemptRecord["status"] => (info.expectedStatus === "skipped" ? "skipped" : err instanceof TestTimeout ? "timedOut" : "failed");
 
 /** A declared test, attempt after attempt until one passes or the retries are spent: each told to the runner as it ends. `id` is the test's place in the file. */
-async function attempts(id: number, title: string, titlePath: string[], body: Body, repeat: number): Promise<void> {
+async function attempts(id: number, title: string, titlePath: string[], tags: string[], body: Body, repeat: number): Promise<void> {
   const o = options();
   const file = specFile;
+  const retries = o.retries ?? defaultRetries(process.env, o.omniqa.environment, o.project, testGroup(tags));
   for (let retry = 0; ; retry++) {
-    const info = createInfo(o, file, title, titlePath, retry, repeat);
+    const info = createInfo(o, file, title, titlePath, tags, retry, repeat);
     live.set(info, (message) => tell({ type: "step", name: title, text: message }));
     const { scope, teardown } = createScope(info);
     const deadline = createDeadline();
@@ -756,8 +760,9 @@ async function attempts(id: number, title: string, titlePath: string[], body: Bo
     const status = info.status ?? "failed";
     const record: AttemptRecord = { file, title, titlePath, project: o.project, retry, status, durationMs: Date.now() - started, ...(error === undefined || status === "skipped" ? {} : { error: errorText(error) }), annotations: info.annotations, attachments: info.attachments };
     if (status === "failed" || status === "timedOut") writeFilm(o, info, repeat);
-    tell({ type: "attempt", test: id, record });
-    if (status === "skipped" || status === "passed" || retry >= o.retries) return;
+    const last = status === "skipped" || status === "passed" || retry >= retries;
+    tell({ type: "attempt", test: id, record, last });
+    if (last) return;
   }
 }
 
@@ -786,7 +791,7 @@ function writeFilm(o: RunOptions, info: TestInfo, repeat: number): void {
 /** A test declared skipped (test.skip(title, fn), test.fixme, a skip at file or block level): one skipped record, no fixtures. */
 function skipped(id: number, title: string, titlePath: string[], reason: string): void {
   const record: AttemptRecord = { file: specFile, title, titlePath, project: options().project, retry: 0, status: "skipped", durationMs: 0, annotations: [{ type: "skip", description: reason }], attachments: [] };
-  tell({ type: "attempt", test: id, record });
+  tell({ type: "attempt", test: id, record, last: true });
 }
 
 /**
@@ -841,7 +846,7 @@ function register(title: string, opts: TestOptions, body: Body, mark: { skip?: s
   }
   const skip = uses.skip?.reason ?? mark.skip;
   // The attempts' deadline bounds every phase (test.setTimeout moves it), so a stuck action settles when the context closes.
-  for (let i = 0; i < o.repeatEach; i++) declared.push({ title, only: mark.only === true, run: skip === undefined ? (id) => attempts(id, title, titlePath, body, i) : async (id) => skipped(id, title, titlePath, skip) });
+  for (let i = 0; i < o.repeatEach; i++) declared.push({ title, only: mark.only === true, run: skip === undefined ? (id) => attempts(id, title, titlePath, tags, body, i) : async (id) => skipped(id, title, titlePath, skip) });
 }
 
 function testFn(title: string, a?: TestOptions | Body, b?: Body): void {

@@ -571,6 +571,9 @@ test("as many files run side by side as there are workers, each in a slot of its
   assert.equal(stopped.code, 1);
   assert.match(stopped.stdout, /\n  Tests {8}0 passed · 2 failed\n/);
   assert.doesNotMatch(stopped.stdout, /three fails/, "the file after the limit never starts");
+  const retried = await runCli(["test", "--max-failures=2", "--retries=1", "--workers=1", "tests/stop"], dir);
+  assert.match(retried.stdout, /\n  Tests {8}0 passed · 2 failed\n/);
+  assert.equal(retried.stdout.match(/ fails \(retry #1\)/g)?.length, 2, "a test counts once its retries are spent, not at its first failed attempt");
 });
 
 test("a failed test that had a page open has the page as it was left in the report; --screenshot off leaves the report without pictures; on a public repository's CI no report is written, and the summary says so", async () => {

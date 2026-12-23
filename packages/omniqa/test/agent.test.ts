@@ -152,6 +152,31 @@ test("the wizard goes on once its picture is made", async ({ page, agent }) => {
 });
 `;
 
+/** A chat that words its reply anew every time it is asked. */
+const CHAT = `<!doctype html><title>Chat</title>
+<main>
+  <h1>Chat</h1>
+  <button>Ask about delivery</button>
+  <p id="reply"></p>
+  <script>document.querySelector("button").onclick = () => { document.getElementById("reply").textContent = "Delivery takes " + Math.random() + " days"; };</script>
+</main>`;
+const CHAT_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("the reply answers the question", { tag: ["@chat"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "Ask about delivery"');
+  await agent.assert("the reply says how long delivery takes");
+});
+
+test("a visitor can ask", { tag: ["@smoke", "@chat"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "Ask about delivery"');
+});
+`;
+
 let server: Server;
 let html = SHOP;
 /** Pages served once each to the next requests of "/", before html: a page that differs on one load. */
@@ -448,6 +473,51 @@ test("--no-replay sends a step whose fresh plan differs from the recording to th
   const gone = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/shop.e2e.ts");
   assert.equal(gone.code, 1);
   assert.match(gone.stdout, /behavior changed at step 3 \("click \\"Checkout\\""\) on desktop: the flow is gone/);
+});
+
+test("a test whose group is in the environment's noReplay is walked by the model on every run, and a reply worded anew changes no recording; a test that has the tag second replays, and --replay is every group's for the run", async () => {
+  const yaml = join(dir, ".omniqa", "product.yaml");
+  const saved = await readFile(yaml, "utf8");
+  const recordings = join(dir, "tests", "__recordings__", "chat.json");
+  const args = ["--env", "staging", "--project", "desktop", "tests/chat.e2e.ts"];
+  html = CHAT;
+  await writeFile(join(dir, "tests", "chat.e2e.ts"), CHAT_SPEC);
+  await writeFile(yaml, saved.replace(/\n {4}replay: [^\n]*\n/, (line) => `${line}    noReplay: ["@chat"]\n`));
+  try {
+    const first = await run(...args);
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const recorded = await readFile(recordings, "utf8");
+    assert.match(recorded, /"evidence": "Delivery takes 0\.\d+ days"/, "the first walk is recorded, as every test's");
+    await gitIn(dir, "add", "-A");
+    await gitIn(dir, "commit", "-q", "-m", "test: ask the chat");
+    const n = (await calls()).length;
+    const second = await run(...args, "--persist");
+    assert.equal(second.code, 0, second.stdout + second.stderr);
+    assert.deepEqual((await calls()).slice(n), ["executor", "executor"], "the group's test: its step planned, its reply judged; the other test asked nothing");
+    assert.match((await runNotes(dir)).join("\n"), /^omniqa: planned step 1 \("click \\"Ask about delivery\\""\) on desktop: 1 model call\nomniqa: verified step 2 \("the reply says how long delivery takes"\) on desktop: "Delivery takes 0\.\d+ days" \(1 model call\)$/);
+    assert.equal(await readFile(recordings, "utf8"), recorded, "nothing of another reply is kept");
+    assert.match(second.stdout + second.stderr, /omniqa persist: nothing to commit\n/);
+    const m = (await calls()).length;
+    const cached = await run(...args, "--replay");
+    assert.equal(cached.code, 0, cached.stdout + cached.stderr);
+    assert.deepEqual((await calls()).slice(m), ["executor"], "the step replays; the model is asked about the reply alone, whose recorded words are not on the page");
+    assert.match((await runNotes(dir)).join("\n"), /^omniqa: re-verified step 2 /m);
+    // In CI a failed test of the group is tried once more, as one that replays is not, unless --retries says how often.
+    const ci = (...more: string[]) => runCli(["test", "--reporter=list", "--no-persist", ...args, ...more], dir, { CI: "true" });
+    const down = CHAT.replace("<button>", "<button hidden>");
+    once.push(down, CHAT, down);
+    const tried = await ci();
+    assert.equal(tried.code, 1, tried.stdout + tried.stderr);
+    assert.match(tried.stdout, /\n  Failed {7}chat\.e2e\.ts › a visitor can ask\n[^]*\n  Flaky {8}chat\.e2e\.ts › the reply answers the question \(passed on a retry\)\n\n  Tests {8}0 passed · 1 failed · 1 flaky\n/);
+    once.push(down);
+    const single = await ci("--retries=0");
+    assert.match(single.stdout, /\n  Failed {7}chat\.e2e\.ts › the reply answers the question\n[^]*\n  Tests {8}1 passed · 1 failed\n/, single.stdout + single.stderr);
+  } finally {
+    once.length = 0;
+    await writeFile(yaml, saved);
+    await rm(join(dir, "tests", "chat.e2e.ts"), { force: true });
+    await rm(recordings, { force: true });
+  }
 });
 
 test("omniqa test prints a test's model calls on its line and the run's in the summary; --max-calls stops the run cleanly at the limit, names what did not run to the end and exits 1", async () => {

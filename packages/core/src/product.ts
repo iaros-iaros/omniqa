@@ -257,8 +257,8 @@ function parseNoReplay(path: string, v: unknown, explore: boolean): string[] {
   return tags;
 }
 
-/** Whether a device (a project of omniqa.config.ts, by its name) replays its recordings on an environment: what the environment's `replay` says of it, true for one its line does not name. */
-export const replays = (e: Pick<Environment, "replay">, device: string): boolean => (typeof e.replay === "boolean" ? e.replay : e.replay[device] ?? true);
+/** Whether a test replays its recordings on an environment: never where `noReplay` names its group (`testGroup`), else what `replay` says of the device it runs on (a project of omniqa.config.ts, by its name), true for one the line does not name. */
+export const replays = (e: Pick<Environment, "replay" | "noReplay">, device: string, group: string): boolean => !e.noReplay.includes(group) && (typeof e.replay === "boolean" ? e.replay : e.replay[device] ?? true);
 
 /** `replay` in a line's words: `on`, `off`, or each device's (`desktop off, mobile on`), and after it the groups that never replay (`on, @chat off`). */
 export function replayWords(e: Pick<Environment, "replay" | "noReplay">): string {
