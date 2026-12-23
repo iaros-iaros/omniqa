@@ -86,7 +86,7 @@ says so. Other keys of `omniqa.config.ts`:
 | Key | Default | Effect |
 |---|---|---|
 | `testDir` | `tests` | where the tests, their recordings, the plan and the coverage live |
-| `testIdAttribute` | `data-testid` | the attribute read as an element's test id: where an element has one, a recorded step can find it by that, and [an assert that waits](#what-the-executor-sees) tells its block from others by it |
+| `testIdAttribute` | `data-testid` | the attribute read as an element's test id: [an assert that waits](#what-the-executor-sees) tells its block from others by it, and a recording an earlier version made still finds its element by it. No step recorded now keeps one ([how a recording names an element](#how-a-recording-names-an-element)) |
 | `scope` | `{ e2e: true, api: false, visual: false }` | the kinds of tests that are planned and written; `e2e` is always on (a `false` there is read and changes nothing); on a project that exists, `omniqa add api` and `omniqa add visual` set `api` and `visual` with what each kind needs |
 | `engines` | `["web"]` | the one value this version takes; a native app is a project with a `platform` ([docs/devices.md](devices.md)) |
 
@@ -1461,29 +1461,32 @@ to hear that it was done). Measured before that: on another suite, 11 e2e tests 
 workers per agentic run, against 0 calls and 20 seconds replayed. API tests and the `logIn` and `signUp` fixtures do not ask a model and stay deterministic.
 
 The recordings stay the reference. Where a step that has one must be planned again, after a miss or on an agentic run, the
-executor is shown how it was recorded (its actions in order, each element by every locator that finds it, those this run has
-done marked: an action on the element a recorded locator finds is done, whatever that element reads today) and told to do the
+executor is shown how it was recorded (its actions in order, each element [as a user sees it](#how-a-recording-names-an-element),
+those this run has done marked: an action on the element a recorded action names, or on the one that stands where it stood,
+is done, whatever that element reads today) and told to do the
 same where the page still offers it: of several controls that fit the step's words it is to take the recorded one. The
 step's words come first: where they describe another element than a recorded line does (the step says the first item of a
 list and the recorded one is the second today; the step names an item and its recorded place has another), the executor is
 to act on the one they describe. On the web
-it is told too, before each decision, which row of the table the locators of an action still to do find on the page now, and
-what that row says today: where a list has a new first item, the place of the recorded one has other words, and its old words
-are on the row below. A step whose fresh plan has done each recorded action on the element its recording leads to (a recorded
-locator candidate resolves to the element the executor chose; scrolls and waits aside; a click and a check of the same radio
+it is told too, before each decision, which row of the table the element of an action still to do is on the page now, and
+what that row says today. A step whose fresh plan has done each recorded action on the element its recording leads to (the
+element the executor chose is the one a lookup of the recorded action finds, or it stands where that one stood: the same item
+of the same list, or between the same named neighbours; scrolls and waits aside; a click and a check of the same radio
 or checkbox are one action, since a model takes either to select it, and a value a model answers with a click counts for
 nothing, since a click reads none) ends there: the executor is not asked whether anything is left to do, so it cannot go on
 into the next step or add an action nothing needs. (A recording that ended in a wait is repeated with it: the executor is
 asked once more, and waits where the page is still working.) Where the product now needs one more action in that step, the
-next step meets the page as it was left and is healed there. Where each of those elements has its fingerprint too, the way
-replay checks it, the plan repeats the recording, which is left alone. A step whose plan does not repeat it, one whose
+next step meets the page as it was left and is healed there. Where each of those elements is the one a replay would have
+found, the plan repeats the recording, which is left alone. A step whose plan does not repeat it, one whose
 element reads other words today among them, goes to the reviewer exactly as a replay miss does (but for a new test's
 [first run on another device](#the-devices-of-a-test), which records it as that device's own): test rot rewrites the
 recording (under the test: `healed  step 2 on desktop after 2 model calls (test rot: …)` with `this run planned the step afresh
 and differs from the recording at action 1: …`), a behaviour change fails the test, unsure fails and asks for a human. The
-reviewer is shown each element by every locator that finds it (its role and name, its text, its css path) and, for each
-recorded action the plan did not repeat, whether a recorded locator still finds an element the plan acted on. An element
-none of them finds is the recorded one only where the knowledge says so: where the control a step names is gone and the
+reviewer is shown each element as a user sees it (its role and its words, the words beside it or its number where others
+read the same, its place in a list, the heading it is under and the part of the page it is in) and, for each recorded action
+the plan did not repeat, whether an element the plan acted on is the one the recording names, as the lookup found it, or
+stands where that one stood under other words. An element
+of which neither is said is the recorded one only where the knowledge says so: where the control a step names is gone and the
 plan reached the step's goal through a look-alike elsewhere on the page, the product lost a control, which is a
 behaviour change and never a heal that calls the control renamed. A control renamed and moved in one change fails the same
 way, and `omniqa sync` hands it to the fixer, which reads the commits. An assert whose
@@ -1555,9 +1558,9 @@ Tests  desktop on production (production tier)
     ✓  shop-2: A guest renames the cart                              6.5s    2 calls
          healed  step 1 on desktop after 2 model calls (test rot: same flow, new
                  label)
-                   replay missed action 1: no element matches role button "Rename"
-                   - click role button "Rename"
-                   + click role button "Rename cart"
+                   replay missed action 1: no button reads "Rename"
+                   - click button "Rename"
+                   + click button "Rename cart"
     ✘  shop-3: A guest checks out and sees the order confirmed       9.8s    4 calls
          Error: assertion failed at step 3 ("the page says the order is confirmed")
          on desktop: the page still shows the cart
@@ -1588,7 +1591,8 @@ Summary
 - **A test** is one line: `✓` passed, `✘` failed, `-` skipped; its title, wrapped under itself; its seconds; its model
   calls, where it made any. A test that passed on a retry has a line per attempt (`(retry #1)`).
 - **Under a test** come only what changed its recording and what was noted: `recorded  steps 1 and 2` (a first
-  recording), `recorded  the reactions of step 1`, `healed  step 1 …` with the missed action and the difference,
+  recording), `recorded  the reactions of step 1`, `converted  steps 1 to 4: …` (an earlier version's recording, kept by
+  [what a user sees](#how-a-recording-names-an-element)), `healed  step 1 …` with the missed action and the difference,
   `re-verified  step 5: …` with the verifier's reason, `note  …` for a throwaway
   account's teardown. A step planned or verified again is every agentic run's routine and is no line: at a terminal one
   line under the output says how many files are running and the step a test just finished, and the JSON report
@@ -1683,6 +1687,67 @@ ring and no animation, and the page says so. The first 30 failed tests of a run 
   summary's row says so: an artifact there is anyone's to download, and a frame shows whatever the page showed.
 - The first runs `omniqa write` makes of a new test, the fixer's runs of a test it rewrote, and `omniqa generate`, write no report.
 
+### How a recording names an element
+
+A recorded action keeps what a user sees of its element and nothing of the page's markup: no css selector, no test id, no
+id and no class name. Markup changes with every rework of a page; what a user goes by changes when the product does.
+
+```json
+{ "verb": "click", "reaction": "screen",
+  "seen": { "role": "button", "name": "Remove", "under": "Team", "in": "table",
+    "twin": { "nth": 2, "of": 3, "near": 2, "nearOf": 3, "shows": "words", "alike": 3, "listed": true,
+              "beside": [{ "words": "Grace Hopper", "apart": 1 }] },
+    "item": { "nth": 2, "of": 3, "lists": 1, "row": 2, "after": "", "before": "", "under": "Team", "in": "table" } } }
+```
+
+| Kept | What it says |
+|---|---|
+| `role`, `type` | what it is to a user: a button, a link, a textbox, a checkbox…, or `clickable` for a plain element the page shows the hand cursor on; `type` is its tag where the role does not say it (`input:email`, `div`) |
+| `name` | its words, as the element table names it: what it shows, its label, a field's label or placeholder (never what the field holds); empty for an icon |
+| `under`, `in` | the heading it stands under, and the part of the page it is in (`dialog "Choose media"`, `navigation "Top"`, `table`) |
+| `after`, `before` | the named controls before and after it, of a control that is alone in its words or has none |
+| `twin` | where others read the same: which of them it is and how many they are, whether it shows words or a picture, and the words beside it that none of the others has (`beside`, three at most, each with how many controls stand between) |
+| `bare` | of a control without words: a digest of the picture it shows, how many show the same, and its number among those without words |
+| `item` | the item of the list it is in: which item, which control in it, and where the list stands |
+| `by: "item"` | the element is the control of its kind in its item of its list, while that control still has no words (or reads as it did): kept of one of many controls without a word that show the same picture, where nothing else tells them apart |
+| `frame` (beside `seen`) | each iframe on the way to it: what it is called (its `title` or `aria-label`) and which of its page's frames it is |
+
+A replay looks for the element on the page as it is, by these. Nothing is scored and no nearest match is taken: each rule
+finds exactly one element or refuses.
+
+1. Its role and its words, where one control has them (capitals and spacing aside, and around a `[redacted]` gap).
+2. Where several have them and one had them when recorded: the one under its heading in its part of the page, else the one
+   between the same neighbours.
+3. Where several had them when recorded: the only one that shows a picture (or words); the one with the recorded words
+   beside it, about as near as they stood; the one at its number, while they are as many as they were.
+4. Without words: the one that shows its picture; where several show it, the one after the same named control, then the
+   one between the same two; else its number among those without words, while they are as many as they were.
+5. By its item (`by: "item"`): the item at its number in the only list under its heading, or in the list between the same
+   two named controls; in that item, the control of its kind, while it has no words as the recorded one had none. One that
+   reads something now is another control (`the button at its place reads "Delete", and it had no words`).
+
+A refusal is a miss, in the lookup's own words: `replay missed action 1: no button reads "Pay now"`,
+`3 read "Remove", one when recorded`, `none that reads "Remove" has "Grace Hopper" beside it`. It goes where a miss always
+went: the executor plans the step again, and the reviewer decides between test rot and a behaviour change
+([agentic runs and cached runs](#agentic-runs-and-cached-runs)). So a wrapper around the element, other class names, a new
+banner above it, a new control beside it and rows in another order change nothing for a replay, while a control under
+other words is a miss, which the reviewer is told with where the new one stands (`stands where the element of recorded
+action 1 stood`), and heals as test rot.
+
+A page the lookup cannot read: a control inside a closed shadow root or drawn in a canvas has no row and no description, as
+before. One of several controls that nothing a user sees tells apart, in no list, is found by its number among them, and
+is a miss once there are more or fewer of them.
+
+**Recordings an earlier version made** name an element by locator candidates (a test id, its role and name, its label, its
+text, a css path) and a fingerprint. They load as they are. The first run that replays such a step finds the element once
+more by those, keeps what a user sees of it in their place and writes the step back, with no model asked
+(`converted  steps 1 to 4: elements kept by what a user sees, no css path or test id` under the test). A persisting run
+commits them as it commits a first recording, as `test: convert 3 recordings`; the test run of `omniqa sync` is such a run,
+and says `converted: the earlier recordings of 3 cases` under its tests.
+A step whose element those locators no longer find goes the way of a miss, and its heal is recorded in the new way. A
+second project converts only a layer of its own. A native app's recordings are as before
+([native apps](#native-apps-device-projects)).
+
 ### A step's reaction
 
 A recording keeps, with each action, what the page did in answer when it was recorded: `"reaction": "address"` (the url
@@ -1692,7 +1757,7 @@ url.
 
 Every run holds an action to it, cached or agentic, on the web and on a device. An action recorded with a reaction that
 changes nothing fails its step, and nothing more is done in it:
-`behavior changed at step 1 ("click the Contact us link"): click role link "Contact us" changed nothing on the page; when recorded it changed the page's address`.
+`behavior changed at step 1 ("click the Contact us link"): click link "Contact us" changed nothing on the page; when recorded it changed the page's address`.
 The change is waited for within `missTimeout` (five seconds) and, on the web, past it for as long as a request the page made
 since the action has no answer, three minutes at most: an answer that takes a while is no change of behaviour. An event
 stream and a socket stay open by design and do not count. A long poll does: on a page that keeps one open, an action that
@@ -1759,12 +1824,11 @@ The verifier reads a screenshot taken right before its call, once the picture st
 the screenshot does not show (behind a dialog, covered, cut off) proves no claim, while the url, the title and the table's own
 attributes (a field's value, a checkbox's state, a link's target, a label) still count. The evidence it records is still
 a text quote, so a replayed assert matches text without a model (an assert with a `timeout` records that its result came,
-as below). A confirmed action records the same locator candidates as
-before: replays and heals do not change, and a replay takes no screenshot. Where an element's words hold an account's
-value or a secret (a link that reads `Sign out demo@…`), the recording keeps a gap there, `[redacted]`, in the candidate's
-name or text and in the fingerprint: a replay matches the words around it, whichever account is signed in, and a candidate
-by test id or css path that held the value is not kept. A recording written before this loads as it is, and keeps the
-value until its step is recorded or healed again. The screenshots the model reads go to the model
+as below). A confirmed action records [what a user sees of its element](#how-a-recording-names-an-element), and a replay
+takes no screenshot. Where an element's words hold an account's
+value or a secret (a link that reads `Sign out demo@…`), the recording keeps a gap there, `[redacted]`, in its words and in
+the words kept around it (its heading, its neighbours, the words beside it): a replay matches the words around the gap,
+whichever account is signed in, and words beside it that were the value alone are not kept. The screenshots the model reads go to the model
 provider with the page text, and no transcript, recording or run summary holds them. A failed test still leaves its own images
 under `test-results/` (the failure screenshot on the web, a native test's `screenshot.png`, in `test-results/<file>-<title>-<project>/`), which
 `omniqa init` gitignores.
@@ -1780,9 +1844,8 @@ e45 | clickable | Blue widget
 The outermost element with the hand is the row, once, named by the first 80 characters of its words (its picture's `alt`,
 where it has no words); a link or a button inside it keeps its own row. A page that shows the hand everywhere (a rule on
 the body), a label whose box has a row, an element the page hides and one without a word are no rows. A click
-on such a row is recorded on the one element inside it that shows its words, where there is one, so a replay finds it by
-those words wherever the page has moved it; a control whose words another element shows too is found by its place in the
-page alone, and a `data-testid` on it is what holds then. What a click on it does is not known, so a read-only environment
+on such a row is recorded on its element, by its words, so a replay finds it wherever the page has moved it; of two that
+read the same each is kept with what tells it from the other, as any control is. What a click on it does is not known, so a read-only environment
 (`mutations: false`) refuses it like a button's. A crawled page's file lists these rows with the others.
 
 **A disabled control, and a page that is still working.** A control the page has disabled (`disabled`, its own or its
@@ -2154,7 +2217,7 @@ head is the summary of pass 6:
    Merging this pull request does not fix it. The fix belongs in **web**: the test is unchanged and passes again once the product does.
 
    - `trial-1` **A guest opens the trial form and sends a request that is confirmed**
-     - **Step 1**, *click the Try link in the header*: click role link "Try" changed nothing on the page; when recorded it changed the page's address
+     - **Step 1**, *click the Try link in the header*: click link "Try" changed nothing on the page; when recorded it changed the page's address
      - **Why:** Commit def5678 changes the link's href from "#start" to "", and nothing else leads to the form.
    ```
 
@@ -2162,8 +2225,8 @@ head is the summary of pass 6:
    change and the counts (a count that is zero has no column), and each test under what happened to it, with the step in the
    test's own words, what happened in it and the fixer's reason: a regression, a test that needs a human, one still
    failing, a fixed one, a healed one, a skipped case. What passed and what did not run are folded away. `What the sync
-   changed` (in a request, `What merging does`) lists the healed and rewritten tests, the cases set to skipped or proposed
-   and the knowledge brought up to the commit. The last line counts the model calls and the steps a model planned on a
+   changed` (in a request, `What merging does`) lists the healed and rewritten tests, the tests whose earlier recordings
+   the run converted, the cases set to skipped or proposed and the knowledge brought up to the commit. The last line counts the model calls and the steps a model planned on a
    production environment, and links the CI job, where the log is and, after a run that ended red, the failure page. The
    lines of the passes and the impact tables are in the report alone.
 
