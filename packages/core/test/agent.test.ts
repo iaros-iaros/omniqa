@@ -665,7 +665,7 @@ const TALK = moments([-1, "Hello", "main.chat div.left p"], [0, "Hello\nDo you s
  * is shown, a reply being there once they say `Reply`, and points at an element that is of the kinds `around` it, innermost first;
  * its first `blind` looks do not see one. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
  * waits for it, and then does what the agent wants done `before` it, as the web engine does. The executor clicks Send and is done,
- * where no other `decisions` are given; the engine's own part of a `wait`, until the network is idle, takes `idle` ms.
+ * where no other `decisions` are given; the engine's own part of a `wait`, until the network is idle, takes `idle` ms, performed or replayed.
  */
 function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
   return onClock(async () => {
@@ -686,6 +686,7 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
         return { verb: "click", targets: [{ kind: "text", value: "Send" }], fingerprint: { tag: "button", text: "Send" } };
       },
       async replay(action, before) {
+        if (action.verb === "wait") await new Promise((resolve) => setTimeout(resolve, o.idle ?? 0));
         if (action.verb === "scroll" || action.verb === "wait") return;
         const shut = (o.opens ?? 0) - Date.now();
         if (shut > 0) await new Promise((resolve) => setTimeout(resolve, shut));
@@ -909,7 +910,7 @@ test("a replay counts from the page its first action finds: what comes while tha
   }
 });
 
-test("the page is counted at a step's first action that acts, right before it, and not at its scrolls and waits, nor at a later action, whose page has what the first one started", async () => {
+test("the page is counted at a step's first action that acts, right before it, and while the step waits, and not at its scrolls, nor at a later action, whose page has what the first one started", async () => {
   const log: string[] = [];
   const engine: Engine = {
     ...fakeEngine([cartPage]).engine,
@@ -928,7 +929,7 @@ test("the page is counted at a step's first action that acts, right before it, a
   const a = agentWith({ pages: [], engine, explore: false, data: { t: { [stepKey(0, ONE)]: { intent: ONE, actions: [{ verb: "scroll" }, { verb: "wait" }, { verb: "fill", reaction: "none" }, click] }, [stepKey(1, TWO)]: { intent: TWO, actions: [click] } } } });
   await a.agent.do(ONE);
   await a.agent.do(TWO);
-  assert.deepEqual(log, ["counted", "scroll?", "scroll!", "wait?", "wait!", "fill?", "counted", "fill!", "click?", "click!", "counted", "click?", "counted", "click!"]);
+  assert.deepEqual(log, ["counted", "scroll?", "scroll!", "wait?", "counted", "wait!", "fill?", "counted", "fill!", "click?", "click!", "counted", "click?", "counted", "click!"]);
 });
 
 /** A chat whose reply comes in a bubble that shows typing dots first, and no word of them: the bubble so many ms after the message, its words in the dots' place. */
@@ -955,6 +956,23 @@ test("what comes and goes while a step waits is seen, in the step that sent the 
     assert.deepEqual([answered.ended, answered.at], ["passed", 21], who);
     const never = await chat(bubble(4_000, Infinity), cached);
     assert.match(never.ended, /^recording stale at step \d \("a reply to the message appeared"\): i\.dot did not go within 180 s; /, who);
+  }
+});
+
+test("a replayed wait is watched as the executor's is: where the steps replay and the assert after them is recorded anew, the dots that came and went within the wait are recorded as gone", async () => {
+  // The assert was reworded, or the product gave its reply another block. The reply stood where the dots had been when the replayed wait
+  // was over, and nobody had looked meanwhile: the bubble alone was recorded, and a product that never answers has that.
+  for (const was of [undefined, "appeared: 1 × li.answer"]) {
+    const data = talked(was ?? "");
+    (data.t![SENT] as DoEntry).actions.push({ verb: "wait" });
+    if (was === undefined) delete data.t![REPLIED];
+    const anew = await chat(bubble(1_000, 3_000), { data, idle: 5_000, around: "div.bubble main" });
+    assert.deepEqual([anew.ended, anew.evidence], ["passed", "appeared: 1 × div.bubble; gone: i.dot"], was);
+    const cached = { data: anew.data, idle: 5_000, explore: false };
+    const answered = await chat(bubble(1_000, 20_000), cached);
+    assert.deepEqual([answered.ended, answered.at], ["passed", 21], was);
+    const never = await chat(bubble(1_000, Infinity), cached);
+    assert.match(never.ended, /^recording stale at step 2 \("a reply to the message appeared"\): i\.dot did not go within 180 s; /, was);
   }
 });
 

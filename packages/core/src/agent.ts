@@ -897,7 +897,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     return counts;
   }
 
-  /** `work`, with the page counted until it is over: a loader and typing dots come and go while a model thinks or the executor waits, and leave no trace on the page as it is then. */
+  /** `work`, with the page counted until it is over: a loader and typing dots come and go while a model thinks or a step waits, and leave no trace on the page as it is then. */
   async function watched<T>(work: Promise<T>): Promise<T> {
     if (engine.kinds === undefined || (tally === undefined && !starting)) return work;
     const end = work.then(() => true, () => true);
@@ -1122,7 +1122,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         // The step's first action that acts has the page counted once more when it lands: a chat said hello while the replay waited
         // for its message field, and the greeting passed for the reply.
-        await engine.replay(action, starting && !PASSIVE.has(action.verb) ? count : undefined);
+        const work = engine.replay(action, starting && !PASSIVE.has(action.verb) ? count : undefined);
+        // A wait is watched as the executor's is. The assert after it may be recorded anew (it was reworded, or its proof came no
+        // more), and typing dots that came and went within the wait were missing from what it recorded.
+        await (action.verb === "wait" ? watched(work) : work);
       } catch (err) {
         if (err instanceof ReplayMiss || borrowed) return { seen, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
         throw err;
