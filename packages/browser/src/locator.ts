@@ -510,6 +510,9 @@ export class Locator extends QueryRoot {
         const focused = await handle.evaluateInjected("function (injected) { return injected.focusNode(this, true); }", []);
         if (focused !== "done") return "element is not attached to the DOM";
         if (deadline.passed) return undefined;
+        // Said before the key, as a click says it before its events: the browser may answer the key only once the document it leads to
+        // is there, and a caller whose time ran out meanwhile reads here that the press was made.
+        note("performing press action");
         await page.keyboard.press(key);
         if (!(await this.#settleNavigations(page, barrier, note, deadline))) return undefined;
         return "done";

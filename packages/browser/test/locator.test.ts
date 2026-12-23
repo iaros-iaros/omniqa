@@ -228,6 +228,13 @@ test("a click that navigates returns once the new document committed, so does En
   assert.ok(Date.now() - started < 1_000, "no navigation requested, nothing to wait for");
 });
 
+test("a key whose document takes longer than the press's own time: the timeout's call log says the key was being pressed, as a click's does", async () => {
+  // The browser may hold the key's own answer until that document is there: without the line, nothing told a press that was made from one that was not.
+  await page.setContent(`<form action="${site.url}/slow?ms=1500" method="post"><input id="q" name="q"></form>`);
+  await assert.rejects(page.locator("#q").press("Enter", { timeout: 500 }), (e: Error) => e instanceof TimeoutError && first(e) === "locator.press: Timeout 500ms exceeded." && e.message.includes("- attempting press action\n  - performing press action\n"));
+  await page.goto("/second");
+});
+
 test("a click whose navigation is answered 204 No Content returns at once and is sent once: no document comes of it, and nothing failed", async () => {
   await page.goto("/saves");
   const sent = () => site.requests.filter((path) => path === "/nocontent").length;
