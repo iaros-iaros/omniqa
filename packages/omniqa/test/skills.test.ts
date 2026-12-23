@@ -100,6 +100,18 @@ test("the writer and the reviewer know what the Never replayed line of a task me
   assert.match(await loadSkill("qa-agent"), /its `noReplay` names the test's group \(`noReplay: \["@chat"\]`, a group being a test's first tag\)/);
 });
 
+test("a result that is another one on every run is claimed as having come, never by what it holds: the writer asserts it with a timeout right after the step that starts it, and the reviewer takes what appeared for its proof, asks for the timeout where it is missing, and hands a result that only a quote speaks for to a human (two cases that passed on both devices were refused three rounds over for a quote of a chat's reply)", async () => {
+  const write = await loadSkill("write-tests");
+  const anew = /\n- A result the product makes anew on every run [^\n]*/.exec(write)?.[0] ?? "";
+  assert.match(anew, /\(a chat's reply, a generated text, a picture, a video\)[^\n]*right after the step that starts it, always with a `timeout`[^\n]*`a reply from the assistant appeared under the sent message`[^\n]*never what it holds/);
+  assert.match(anew, /`appeared: 1 × div\.reply; gone: div\.typing`[^\n]*a later run waits for just that, with no model call[^\n]*Where the answer is a quote of the result, the page gave no block to count/);
+  assert.doesNotMatch(write, /waits for the words this assert quoted/, "the way round it that came before");
+  const review = await loadSkill("review-tests");
+  const assertions = /\n- Assertions: [^\n]*/.exec(review)?.[0] ?? "";
+  assert.match(assertions, /evidence of the form `appeared: 1 × div\.reply; gone: div\.typing`[^\n]*is proof that the result came and is finished, and it holds on every run[^\n]*A quote of what a generated result holds is gone on the next visit and is no evidence[^\n]*without a `timeout`, ask for one/);
+  assert.match(review, /a rewrite cannot help: [^\n]*Nor can it help where, in a test that later runs replay, an assert with a `timeout` on a generated result has only a quote of that result for evidence: [^\n]*`needsHuman` is true[^\n]*into `noReplay` in `\.omniqa\/product\.yaml`[^\n]*on every run\. [^\n]*Otherwise `needsHuman` is false\.\n/);
+});
+
 test("a login step is asked only for an account product.yaml has; a sign-in the case states for any other actor is typed, and a step is phrased so the next run can repeat it (a product signing in by phone and one-time code lost five passing tests to the reviewer, a sixth to a booked time slot)", async () => {
   const preconditions = /\n- Preconditions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
   assert.match(preconditions, /an account of product\.yaml \(the facts list them\) is honoured by a `login` step/);

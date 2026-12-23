@@ -86,7 +86,7 @@ says so. Other keys of `omniqa.config.ts`:
 | Key | Default | Effect |
 |---|---|---|
 | `testDir` | `tests` | where the tests, their recordings, the plan and the coverage live |
-| `testIdAttribute` | `data-testid` | the attribute read as an element's test id: where an element has one, a recorded step can find it by that |
+| `testIdAttribute` | `data-testid` | the attribute read as an element's test id: where an element has one, a recorded step can find it by that, and [an assert that waits](#what-the-executor-sees) tells its block from others by it |
 | `scope` | `{ e2e: true, api: false, visual: false }` | the kinds of tests that are planned and written; `e2e` is always on (a `false` there is read and changes nothing); on a project that exists, `omniqa add api` and `omniqa add visual` set `api` and `visual` with what each kind needs |
 | `engines` | `["web"]` | the one value this version takes; a native app is a project with a `platform` ([docs/devices.md](devices.md)) |
 
@@ -535,7 +535,7 @@ from `agent.do` and `agent.assert` steps, `expect` on the url and the title, the
 as the case states it, typed as `do` steps when no password is involved: a seeded user's phone and one-time code)
 (a `wrongPassword` step signs in with a wrong one through `logIn(account, { password, expect: "failure" })`, which returns the
 error the page shows; for an account that signs in with a one-time code it types a wrong code of the code's shape; a `signUp` step creates a throwaway account through the `signUp` fixture from the sign-up spec
-`write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on; an `admin` step runs an action of `.omniqa/admin.ts` on that account, and a `loginAgain` or `loginRefused` step signs it in again: [admin actions](#admin-actions)), no selectors and no sleeps (an assert on a result the product was still making in the session carries the `timeout` the session's assert was given: [an assert that waits](#what-the-executor-sees)); the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
+`write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on; an `admin` step runs an action of `.omniqa/admin.ts` on that account, and a `loginAgain` or `loginRefused` step signs it in again: [admin actions](#admin-actions)), no selectors and no sleeps (an assert on a result the product makes carries the `timeout` the session's assert was given: [an assert that waits](#what-the-executor-sees)); the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
 test repeats verbatim, so the first run replays them for free. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
 a title that already exists in another test file, a second `goto`, a `do` the session walked as a navigation to an address
 and an `expectUrl` that is not a path or a path prefix (`/` renders as `toHaveURL((url) => url.pathname === "/")`), a step
@@ -1744,7 +1744,8 @@ swipe, as `down` and `up` are.
 The verifier reads a screenshot taken right before its call, once the picture stands still as above, and the screenshot decides for quotes of the page's text: one that
 the screenshot does not show (behind a dialog, covered, cut off) proves no claim, while the url, the title and the table's own
 attributes (a field's value, a checkbox's state, a link's target, a label) still count. The evidence it records is still
-a text quote, so a replayed assert matches text without a model. A confirmed action records the same locator candidates as
+a text quote, so a replayed assert matches text without a model (an assert with a `timeout` records that its result came,
+as below). A confirmed action records the same locator candidates as
 before: replays and heals do not change, and a replay takes no screenshot. Where an element's words hold an account's
 value or a secret (a link that reads `Sign out demo@…`), the recording keeps a gap there, `[redacted]`, in the candidate's
 name or text and in the fingerprint: a replay matches the words around it, whichever account is signed in, and a candidate
@@ -1818,13 +1819,34 @@ assertion failed at step 3 ("the generated image is displayed"): nothing on the 
 The claim is then worded for something this page does not show, or the step before it started nothing. A product that makes
 its result without a sign of it on the page is at rest to the verifier too, and an assert on that result ends early.
 
-A replay (`replay: true`) waits for its recorded evidence instead, as long as the `timeout` says, with no model call:
-the words the verifier quoted when the step was recorded. Where the result is worded anew on every run (a generated text, a
-time, a number), those words never come back, so the replay waits the whole time before the verifier looks again: claim what
-the page says the same way each time (`the page says the image is ready`), not what the result holds.
+A chat's reply, a generated text or a picture is another one on every run, so a quote of it would never be on the page
+again. What such an assert records is that the result came, and not a word of what it says. OmniQA counts the page's
+elements by kind (the tag with its test id, else with its role and class names) before the step that started the result; the
+verifier points at the result in its screenshot; and the recording keeps how many more blocks of that kind there are, and
+the kinds that came meanwhile and are gone:
+
+```
+appeared: 1 × div[data-testid="reply"]; gone: div[data-testid="typing"], span.dots
+```
+
+A replay (`replay: true`) waits for just that, as long as the `timeout` says, with no model call: one more such block than
+before the step, no typing dots left, and the page standing still for a second (digits aside, or a page with a clock on it
+never would), so a reply that is still being written is waited for. A result that does not come in time fails the test in words that say what
+was missing (`no new div[data-testid="reply"] came within 180 s`); where a model may look (`explore`, `--heal`), the verifier
+looks once more, and a result that came as another block is recorded anew.
+
+- The count starts at the last step that did something on the page, so the assert goes right after the step that starts the
+  result. On a replay that step begins once the page stands still, for what the page still loads would count as a result.
+- It says that a result came and is finished, not that it is the right one: an error that a chat shows as a reply passes for
+  a reply. What holds on every run (the reply's Copy button) is another assert after it, without a `timeout`.
+- Where nothing can be counted, the evidence is the verifier's quote, as in any other assert: a picture drawn again in the
+  same place, a result inside an iframe, a native app. A replay then waits for those words, so claim what the page says the
+  same way each time (`the page says the picture is ready`). Where it says no such thing, `omniqa write` leaves the case to a
+  human, who can put its group into the environment's `noReplay`: the model then judges the result on every run.
+
 The wait is the assert's own: like the wait for a letter, it does not count against the test's time (`--timeout`). An
-assert without a timeout looks once, as before. `omniqa write` gives an assert a timeout only where its session saw the
-result still on its way (five minutes at most), and `omniqa_assert` takes one too.
+assert without a timeout looks once, as before. `omniqa write` gives a timeout only to an assert on a result the product
+makes (five minutes at most), and `omniqa_assert` takes one too.
 
 ## Mobile web
 
@@ -2286,7 +2308,7 @@ of the same name run from the project directory (`omniqa.config.ts`, `.omniqa/pr
 | `omniqa_test` | `omniqa test` with the JSON reporter: passed / failed / skipped, each failure's first error line, the heal lines (`project`, `env`, `files`, `heal`, `allowExplore`; `files` takes test files and directories under the test directory, never a flag) |
 | `omniqa_generate` | `omniqa generate` from the crawl, a markdown spec file or a scenario (`fromCrawl`, `ticket`, `scenario`, `project`, `env`, `maxTests`, `force`, `allowExplore`): the written files and the dropped titles |
 | `omniqa_crawl` | `omniqa crawl` (`env`, `maxPages`): page counts and the changed-pages summary |
-| `omniqa_open`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence (`assert` with a `timeout` in milliseconds waits that long at most, while the page shows that the result is still being made, and the spec's line keeps it), `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
+| `omniqa_open`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence (`assert` with a `timeout` in milliseconds waits that long at most, while the page shows that the result is still being made, returns what appeared in place of a quote, and the spec's line keeps the `timeout`), `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
 
 The browser tools honour the environment's `explore` flag, `deny` list and `mutations` switch exactly as tests do: on an explore-off
 environment a step without a recording is refused, not planned; on a read-only one a mutating step is refused before it is performed.

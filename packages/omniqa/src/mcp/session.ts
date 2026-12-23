@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { accountOn, createAgent, createMemory, createModels, describeAction, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PointRefused, PRODUCT_FILE, providerStops, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
+import { accountOn, createAgent, createMemory, createModels, describeAction, describeEvidence, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PointRefused, PRODUCT_FILE, providerStops, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
 import { createBrowserSession, hostPatterns, linkedPatterns, type SessionPage } from "@omniqa/web";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient } from "@omniqa/device";
 import { createAdmin } from "../admin.ts";
@@ -287,7 +287,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         steps.push({ kind: "assert", value: claim, ...(timeout === undefined ? {} : { timeout }) });
         keys.push(key);
         const entry = store.get(title, key);
-        return [...lines, `holds: ${entry !== undefined && "evidence" in entry ? JSON.stringify(entry.evidence) : "yes"}`].join("\n");
+        return [...lines, `holds: ${entry !== undefined && "evidence" in entry ? describeEvidence(entry.evidence) : "yes"}`].join("\n");
       },
       async mail(step) {
         if (mail === undefined) throw new Error(mailbox === undefined ? `no mailbox in ${PRODUCT_FILE}` : `mail is not available on device project ${JSON.stringify(project)}: a letter's link opens in a page`);

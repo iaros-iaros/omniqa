@@ -4,7 +4,7 @@ import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { ADMIN_FILE, adminLine, loadAdmin } from "./admin.ts";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, describeEvidence, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -645,7 +645,7 @@ export function unstableValue(text: string): string | undefined {
 }
 const idLike = (w: string): boolean => /^\d+$/.test(w) || /[0-9a-f]{12,}/i.test(w) || (w.length >= 24 && /\d/.test(w) && /[a-z]/i.test(w));
 
-/** `1. do "…": click role button "Add to cart"`, `2. assert "…": evidence "…"`: what the recording holds for a test's do and assert steps. */
+/** `1. do "…": click role button "Add to cart"`, `2. assert "…": evidence "…"` (or, for a result it waited for, `evidence appeared: 1 × …`): what the recording holds for a test's do and assert steps. */
 export async function recordedStepLines(testDir: string, file: string, c: PlanCase, steps: TestStep[], project: RecordingProject): Promise<string[]> {
   const store = await openRecording(recordingPath(testDir, file), project);
   const lines: string[] = [];
@@ -656,7 +656,7 @@ export async function recordedStepLines(testDir: string, file: string, c: PlanCa
     const n = lines.length + 1;
     if (entry === undefined) lines.push(`${n}. ${s.kind} ${JSON.stringify(s.value)}: not recorded`);
     else if ("actions" in entry) lines.push(`${n}. do ${JSON.stringify(s.value)}: ${entry.actions.map(describeAction).join("; ") || "no actions"}`);
-    else lines.push(`${n}. assert ${JSON.stringify(s.value)}: evidence ${JSON.stringify(entry.evidence)}`);
+    else lines.push(`${n}. assert ${JSON.stringify(s.value)}: evidence ${describeEvidence(entry.evidence)}`);
     j++;
   }
   return lines;
@@ -1479,7 +1479,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       },
     },
     { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page; a step that fails says why, what it did before it failed (it stays done, and none of it is recorded) and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: (a) => walked(openOrFail().do(String(a.intent))) },
-    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence quoted; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing): the page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result that is still on its way; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
+    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence, which a later run waits for: a quote of the page or, with timeout, what appeared since the step before (`appeared: 1 × div.reply; gone: div.typing`), whatever the result says; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing) or makes anew on every run (a reply, a generated picture): the page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result the product makes; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
     { name: "snapshot", description: "The open session's page as the executor sees it: url, title, numbered elements, visible text.", schema: object({}), run: () => openOrFail().snapshot() },
     ...(product.mailbox === undefined
       ? []

@@ -8,12 +8,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { ACCOUNTS_FILE, addCases, budgeted, buildPlan, createModels, loadConfig, loadProduct, MAILBOX_SHAPE, ModelUnreachable, openTranscript, parsePlan, parseProduct, readState, recordOnboarding, recordPlan, transcriptName, writePlan, type Action, type Plan, type PlanCase } from "@omniqa/core";
+import { ACCOUNTS_FILE, addCases, budgeted, buildPlan, createModels, loadConfig, loadProduct, MAILBOX_SHAPE, ModelUnreachable, openRecording, openTranscript, parsePlan, parseProduct, readState, recordingPath, recordOnboarding, recordPlan, stepKey, testTitle, transcriptName, writePlan, type Action, type Plan, type PlanCase } from "@omniqa/core";
 import { requestApi } from "@omniqa/browser";
 import { parseSignUp, signUpWith, tearDown, type SignUpSpec } from "../src/auth.ts";
 import { accountsOwed } from "../src/accounts.ts";
 import { loadSkill } from "../src/skills.ts";
-import { accountsLine, captureApi, caseFacts, caseGrep, createWriter, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, type TestStep, writingEnvironment } from "../src/writer.ts";
+import { accountsLine, captureApi, caseFacts, caseGrep, createWriter, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, recordedStepLines, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, type TestStep, writingEnvironment } from "../src/writer.ts";
 import { runEnv } from "../src/commands/test.ts";
 import { grepPattern } from "../src/devices.ts";
 import { unreachableStop, writeCases } from "../src/commands/write.ts";
@@ -105,6 +105,24 @@ test("renderE2eTest renders the password flows (a wrong-password login expecting
   const rule = "a case on the read-only production tier may only follow links and read";
   assert.equal(readOnlyViolation([{ kind: "goto", value: "/" }, { kind: "wrongPassword", value: "free" }], new Map()), `step 2 ("wrong password as free") signs in with a wrong password, which types into a form: ${rule}`);
   assert.equal(readOnlyViolation([{ kind: "goto", value: "/" }, { kind: "signUp", value: "" }], new Map()), `step 2 ("sign up") creates an account: ${rule}`);
+});
+
+test("the reviewer reads the evidence of an assert as it is recorded: the page's words in quotes, and of a result it waited for what appeared", async (t) => {
+  const testDir = await mkdtemp(join(tmpdir(), "omniqa-steps-"));
+  t.after(() => rm(testDir, { recursive: true }));
+  const member = makePlan().suites[0]!.cases[1]!;
+  const file = join(testDir, "home.e2e.ts");
+  const steps: TestStep[] = [{ kind: "goto", value: "/" }, { kind: "do", value: "click Send" }, { kind: "assert", value: "a reply appeared", timeout: 180_000 }, { kind: "assert", value: "the chat is with Ann" }, { kind: "assert", value: "the chat is open" }];
+  const store = await openRecording(recordingPath(testDir, file));
+  await store.set(testTitle(member), stepKey(0, "click Send"), { intent: "click Send", actions: [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Send" }] }] });
+  await store.set(testTitle(member), stepKey(1, "a reply appeared"), { claim: "a reply appeared", evidence: 'appeared: 1 × div[data-testid="reply"]; gone: span.dots' });
+  await store.set(testTitle(member), stepKey(2, "the chat is with Ann"), { claim: "the chat is with Ann", evidence: 'Chat with "Ann"' });
+  assert.deepEqual(await recordedStepLines(testDir, file, member, steps, {}), [
+    '1. do "click Send": click role button "Send"',
+    '2. assert "a reply appeared": evidence appeared: 1 × div[data-testid="reply"]; gone: span.dots',
+    '3. assert "the chat is with Ann": evidence "Chat with \\"Ann\\""',
+    '4. assert "the chat is open": not recorded',
+  ]);
 });
 
 test("an assert step takes a timeout, the time its claim may take to come true: rendered as agent.assert's option, and checked as a whole number of milliseconds, five minutes at most, on an assert alone", () => {
