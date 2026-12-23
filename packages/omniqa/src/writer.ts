@@ -4,7 +4,7 @@ import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { ADMIN_FILE, adminLine, loadAdmin } from "./admin.ts";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -1048,11 +1048,27 @@ export async function citedKnowledge(knowledgeDir: string, refs: string[]): Prom
 /** The accounts a `login` step, open_session's `account` and an API actor can name, for the writer's task and the reviewer's facts: an actor product.yaml lacks signs in as the case states it, typed. */
 export const accountsLine = (product: Pick<Product, "accounts">): string => `Accounts of product.yaml: ${Object.keys(product.accounts).join(", ") || "none"}`;
 
-export function caseFacts(s: Selected): string {
+/** Where a case is written or fixed: the environment its test runs on. */
+type Where = Pick<WriterOptions, "envName" | "environment">;
+
+/**
+ * The line on a case whose group the environment never replays (`noReplay`), for whoever writes its test and whoever judges it:
+ * what its asserts may claim follows another rule there (the skills say it). An API test has no step a model walks.
+ * ponytail: by the tag of the plan's row. A test a hand gave another tag in its file alone runs in the file's group; reading the
+ * file's tag list here (scanTestSource) once somebody meets that.
+ */
+function neverReplayed(c: PlanCase, o: Where): string[] {
+  const group = testGroup(c.tags ?? []);
+  if (c.type === "api" || !o.environment.noReplay.includes(group)) return [];
+  return [`Never replayed: ${group} is in noReplay on ${o.envName}, so the model walks this test on every run: an assert may claim what a generated result holds, and its evidence need not hold on the next visit.`];
+}
+
+export function caseFacts(s: Selected, o: Where): string {
   const c = s.case;
   return [
     `Case ${c.id} of suite ${s.suite.slug} (${s.suite.title}; suite tiers ${s.suite.tiers.join(", ")}): ${c.title}`,
     `type ${c.type}; priority ${c.priority}; tiers ${c.tiers.join(", ")}; ${c.mutating ? "mutating" : "read-only"}; preconditions: ${c.preconditions || "none"}; knowledge: ${c.knowledge.join("; ") || "none"}; routes: ${c.routes.join(", ") || "none"}`,
+    ...neverReplayed(c, o),
   ].join("\n");
 }
 
@@ -1399,7 +1415,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   }
 
   const readTools: AgentTool[] = [
-    { name: "read_case", description: "The plan row of the case being written and its suite.", schema: object({}), run: async () => caseFacts(current) },
+    { name: "read_case", description: "The plan row of the case being written and its suite.", schema: object({}), run: async () => caseFacts(current, o) },
     {
       name: "read_scheme",
       description: "The product scheme knowledge/scheme.md: parts, connections (which pages call which endpoints), entry points per actor, entities, limitations.",
@@ -1547,6 +1563,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       c.type === "api"
         ? `The request is made now and on the first run against ${o.envName} (${o.environment.url}), the ${o.environment.tier} tier${o.environment.mutations ? "" : ", which is read-only: no POST, PUT, PATCH or DELETE"}.${c.tiers.includes("prod") && !productionWritable ? " The case also runs on the read-only production tier: GET only." : ""}`
         : `The session and the first run happen on ${o.envName} (${o.environment.url}), the ${o.environment.tier} tier.${c.tiers.includes("prod") && !productionWritable ? " Production is read-only: this case may only follow links and read (a do that clicks a link is fine; no login, no typing, no button)." : ""}`,
+      ...neverReplayed(c, o),
       c.type === "api"
         ? `Work: list_tests to reuse what exists; read_endpoints for the endpoint's row (method, path, statuses per actor) and read_knowledge on what the case cites; when the case needs an account and ${authRel} does not exist yet (list_tests shows it), read api/auth.md and crawl/forms.md and call write_auth; then write_api_test once with the method, a concrete path, the actor and, for a mutating request, the body; finish with one line.`
         : `Work: list_tests to reuse what exists; read the knowledge above; open_session (with the path the test's one goto opens and the account the preconditions name), then do and assert step by step exactly as the test will run them, reaching every other page by clicking its link or button the way a user does; close; write_test once with the steps; finish with one line. A wrong-password case: open_session with the account and wrongPassword, then a wrongPassword step and a loginError step with a substring of the error the banner reported; a new-account case: write_signup once (list_tests shows ${authRel} when it exists), open_session with signUp, then a signUp step; where that account signs in again: login_again (with refused where the product must turn it away), then a loginAgain step, or a loginRefused step and a loginError step with a substring of the error it answered.${adminFile === undefined ? "" : " A case that needs what the product's admin does: open_session with signUp, the admin tool with the action, then an admin step where the session ran it."}`,
@@ -1613,7 +1630,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     if (!run.passed) return { verdict: "revise", feedback: `the first run failed${run.where}: ${run.error}`, evidence: run.error ?? "" };
     const cited = await citedKnowledge(knowledgeDir, s.case.knowledge);
     const facts = [
-      caseFacts(s),
+      caseFacts(s, o),
       productSummary(product).split("\n")[1] as string,
       accountsLine(product),
       ...(adminFile !== undefined && d.steps.some((x) => x.kind === "admin") ? [adminLine(adminFile.actions)] : []),

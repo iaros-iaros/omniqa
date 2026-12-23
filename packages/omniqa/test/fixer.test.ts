@@ -117,6 +117,24 @@ test("an intended change: the fixer rewrites the affected step, re-runs the test
   assert.equal((await planOnDisk()).suites[0]!.cases[0]!.status, "written");
 });
 
+test("the fixer and the reviewer of its rewrite are told of a test the environment never replays (noReplay), whose asserts may claim what a generated result holds", async () => {
+  const files = [join(project, ".omniqa", "product.yaml"), join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json")];
+  const kept = await Promise.all(files.map((file) => readFile(file, "utf8")));
+  await writeFile(files[0]!, kept[0]!.replace("explore: true }", 'explore: true, noReplay: ["@chat"] }'));
+  models.script("fix-test", [{ decision: "intended", reasoning: "the commit renames Checkout to Add to cart", steps: FIXED }]);
+  models.script("review-tests", [approve]);
+  try {
+    const { f } = await fixer();
+    const s = await selected("shop-2");
+    const r = await f.fix({ suite: s.suite, case: { ...s.case, tags: ["@chat"] } }, "behavior changed at step 1");
+    f.close();
+    assert.equal(r.status, "fixed", r.feedback);
+    for (const role of ["fix-test", "review-tests"]) assert.match(models.lastPrompt(role), /^Case shop-2 [^\n]*\n[^\n]*\nNever replayed: @chat is in noReplay on staging, so the model walks this test on every run: /, role);
+  } finally {
+    await Promise.all(files.map((file, i) => writeFile(file, kept[i]!)));
+  }
+});
+
 test("a regression leaves the test red and untouched; unsure hands it to a human as a fixme", async () => {
   models.script("fix-test", [{ decision: "regression", reasoning: "no commit touches the cart button", steps: [] }, { decision: "unsure", reasoning: "the hunk could mean either", steps: [] }]);
   const { f } = await fixer();

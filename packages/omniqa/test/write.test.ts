@@ -13,7 +13,7 @@ import { requestApi } from "@omniqa/browser";
 import { parseSignUp, signUpWith, tearDown, type SignUpSpec } from "../src/auth.ts";
 import { accountsOwed } from "../src/accounts.ts";
 import { loadSkill } from "../src/skills.ts";
-import { accountsLine, captureApi, caseGrep, createWriter, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, type TestStep, writingEnvironment } from "../src/writer.ts";
+import { accountsLine, captureApi, caseFacts, caseGrep, createWriter, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, type TestStep, writingEnvironment } from "../src/writer.ts";
 import { runEnv } from "../src/commands/test.ts";
 import { grepPattern } from "../src/devices.ts";
 import { unreachableStop, writeCases } from "../src/commands/write.ts";
@@ -1965,6 +1965,39 @@ test("a user-added case (knowledge user-added, no routes) is written like any ot
   assert.match(models.lastPrompt("write-tests"), /preconditions: scroll to the bottom first\.\nKnowledge: user-added \(added by the user without anchors; the suite's other cases cite: crawl\/home\.md › Page; routes \/\)\. Routes: none\.\n/);
   const row = (await planOnDisk()).suites[0]!.cases.find((x) => x.id === id)!;
   assert.deepEqual([row.status, row.file, row.knowledge], ["written", "tests/dev/e2e/shop.e2e.ts", ["user-added"]]);
+});
+
+test("a case whose group the environment never replays (noReplay): the writer's task and the reviewer's facts say so and what its asserts may claim, and its first run is the model's; a case of another group, one that has the tag second and an API case are told nothing", async (t) => {
+  const productFile = join(project, ".omniqa", "product.yaml");
+  const productYaml = await readFile(productFile, "utf8");
+  await writeFile(productFile, productYaml.replace("explore: true, replay: true }", 'explore: true, replay: true, noReplay: ["@chat"] }'));
+  t.after(() => writeFile(productFile, productYaml));
+  const { plan: next, added } = addCases(await planOnDisk(), [
+    { suite: "shop", title: "A guest asks for a widget and is answered", tiers: ["dev"], priority: "P2", tags: ["@chat"] },
+    { suite: "shop", title: "A guest finds the shop by its title", tiers: ["dev"], priority: "P2", tags: ["@home"] },
+  ]);
+  await writePlan(join(project, "tests", "plan.md"), next);
+  const line = "Never replayed: @chat is in noReplay on staging, so the model walks this test on every run: an assert may claim what a generated result holds, and its evidence need not hold on the next visit.";
+  /** What the writer and the reviewer were told of it last. */
+  const told = () => ["write-tests", "review-tests"].map((role) => models.lastPrompt(role).split("\n").filter((l) => l.startsWith("Never replayed")));
+
+  models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("written")]);
+  models.script("review-tests", [approve]);
+  const walked = await runCli(["write", "--case", added[0]!.id], project);
+  assert.equal(walked.code, 0, walked.stdout + walked.stderr);
+  assert.match(walked.stdout, /\(4 steps, 2 recorded\); first run passed \(2 model calls\); reviewer approve/, "the recording is there, and the model plans the click and judges the claim all the same");
+  assert.deepEqual(told(), [[line], [line]]);
+
+  models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("written")]);
+  models.script("review-tests", [approve]);
+  const replayed = await runCli(["write", "--case", added[1]!.id], project);
+  assert.equal(replayed.code, 0, replayed.stdout + replayed.stderr);
+  assert.match(replayed.stdout, /\(4 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve/);
+  assert.deepEqual(told(), [[], []]);
+
+  const { environments } = parseProduct('name: Shop\nenvironments:\n  staging: { url: https://shop.test, noReplay: ["@chat"] }\n', {});
+  const facts = (over: Partial<PlanCase>) => caseFacts({ suite: next.suites[0]!, case: { ...added[0]!, ...over } }, { envName: "staging", environment: environments.staging! }).split("\n").slice(2);
+  assert.deepEqual([facts({}), facts({ tags: ["@home", "@chat"] }), facts({ tags: undefined }), facts({ type: "api" })], [[line], [], [], []]);
 });
 
 test("write_test refuses a do the session walked as a navigation to an address, so the writer clicks the link a user follows", async () => {

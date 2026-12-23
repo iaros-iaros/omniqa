@@ -83,6 +83,15 @@ test("the writer and the reviewer know that an assert with a timeout stops waiti
   assert.match(await loadSkill("review-tests"), /`assert` \(a claim about visible text; with `\{ timeout: … \}` [^\n]*it passes as soon as the claim holds and fails once nothing on the page is still being made\)/);
 });
 
+test("the writer and the reviewer know what the Never replayed line of a task means: an assert may claim what a generated result holds, which the rule about evidence that holds on the next visit would refuse, while what a step types stays the same on every run", async () => {
+  const write = /\n- Never replayed: [^\n]*/.exec(await loadSkill("write-tests"))?.[0] ?? "";
+  assert.match(write, /where the task carries a `Never replayed` line, the model walks this test on every run[^\n]*There, and only there, an assert may claim what a generated result holds[^\n]*`the reply answers the question about delivery times`[^\n]*its evidence need not hold on the next visit/);
+  assert.match(write, /other words typed[^\n]*goes to the reviewer and rewrites the recording[^\n]*a `do` that types gives its words in full/, "a value typed anew is another action, as sameAction reads it");
+  const review = await loadSkill("review-tests");
+  assert.match(review, /\n- Never replayed: where the facts carry a `Never replayed` line, [^\n]*An assert may claim there what a generated result holds[^\n]*the rule that the recorded evidence holds on the next visit does not apply to it[^\n]*model calls on the first run are no fault[^\n]*what a picture shows is no promise that no step can prove[^\n]*Without that line every rule here stands as it is\.\n/);
+  assert.match(await loadSkill("qa-agent"), /its `noReplay` names the test's group \(`noReplay: \["@chat"\]`, a group being a test's first tag\)/);
+});
+
 test("a login step is asked only for an account product.yaml has; a sign-in the case states for any other actor is typed, and a step is phrased so the next run can repeat it (a product signing in by phone and one-time code lost five passing tests to the reviewer, a sixth to a booked time slot)", async () => {
   const preconditions = /\n- Preconditions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
   assert.match(preconditions, /an account of product\.yaml \(the facts list them\) is honoured by a `login` step/);
