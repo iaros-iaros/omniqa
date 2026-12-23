@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import type { Engine } from "@omniqa/core";
+import { createAgent, stepKey, type Engine, type Entry, type ModelRequest, type RecordingStore } from "@omniqa/core";
 import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { createWebEngine } from "../src/engine.ts";
 import { launchBrowser } from "./helpers.ts";
@@ -105,4 +105,57 @@ test("a page that goes elsewhere while its elements are counted is counted there
     page.goto(`data:text/html,${encodeURIComponent('<!doctype html><title>Shop</title><h2 class="second">Second</h2>')}`),
   ]);
   assert.deepEqual(counted, { html: 1, body: 1, "h2.second": 1 });
+});
+
+const SEND = "send the message";
+const REPLY = "a reply to the message appeared";
+/** The chat with a button that sends the message: the greeting is there half a second after the page, the dots for a second, and then `reply` is written word by word. */
+const answering = (reply?: string) => `<!doctype html><title>Chat</title>${CHAT.replace('<div class="message left"><p>Hi, I am the shop\'s assistant.</p></div>', "")}<button>Send</button>
+<script>
+setTimeout(() => list.insertAdjacentHTML("afterbegin", '<div class="message left"><p>Hi, I am the shop assistant.</p></div>'), 500);
+document.querySelector("button").onclick = () => {
+  send();
+  const words = ${JSON.stringify(reply?.split(" "))};
+  if (words === undefined) return;
+  const write = () => { list.lastElementChild.lastElementChild.textContent += words.shift() + " "; if (words.length > 0) setTimeout(write, 100); };
+  setTimeout(() => { reply("<p></p>"); write(); }, 1000);
+};
+</script>`;
+
+test("a reply is recorded as having come and by no word of it, and a run in which it says something else passes by that with no model call; a run without a reply fails and says what did not come", async () => {
+  const data: Record<string, Record<string, Entry>> = { t: { [stepKey(0, SEND)]: { intent: SEND, actions: [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Send" }], fingerprint: { tag: "button", text: "Send" }, reaction: "screen" }] } } };
+  const store: RecordingStore = { get: (t, k) => data[t]?.[k], at: (t, i) => Object.entries(data[t] ?? {}).flatMap(([k, entry]) => (k.startsWith(`${i}:`) ? [entry] : [])), async set(t, k, e) { (data[t] ??= {})[k] = e; } };
+  /** One run of the two steps on a chat that answers `reply`; without a verifier a model that is asked fails the run. */
+  const run = async (reply: string | undefined, timeout: number, verifier?: (page: PageLike, request: ModelRequest) => Promise<unknown>) => {
+    const page = await browser.newPage();
+    await page.setContent(answering(reply));
+    const reports: string[] = [];
+    const agent = createAgent({
+      engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir: "/" }),
+      models: { complete: async <T>(_role: string, request: ModelRequest) => (verifier === undefined ? Promise.reject(new Error("a cached run asks no model")) : ((await verifier(page, request)) as T)) },
+      store,
+      title: "t",
+      environment: "staging",
+      explore: verifier !== undefined,
+      // Longer than the reply pauses between two words, and than a slow machine makes of that.
+      stillTime: 600,
+      report: (m) => reports.push(m),
+    });
+    await agent.do(SEND);
+    await agent.assert(REPLY, { timeout });
+    return reports;
+  };
+  const reports = await run("We do, every Sunday but one", 60_000, async (page, { prompt }) => {
+    if (!prompt.includes("We do")) return { holds: false, pending: true, evidence: "", reasoning: "dots", x: -1, y: -1 };
+    // The point is in the pixels of the screenshot, which is smaller than the window.
+    const scale = Number(/^Screenshot: (\d+) × \d+ pixels$/m.exec(prompt)?.[1]) / (await page.evaluate(() => window.innerWidth));
+    const { x, y } = await middleOf(page, ".left");
+    return { holds: true, pending: false, evidence: "We do, every Sunday but one", reasoning: "a reply is there", x: Math.round(x * scale), y: Math.round(y * scale) };
+  });
+  const evidence = 'appeared: 1 × div.left.message; gone: div[data-testid="typing"], i.dots';
+  assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
+  assert.match(reports.at(-1)!, /^omniqa: verified step 2 \("a reply to the message appeared"\): appeared: 1 × div\.left\.message; gone: /);
+  assert.deepEqual(await run("Sorry, we are closed today and tomorrow", 60_000), []);
+  await assert.rejects(run(undefined, 5_000), /^Error: recording stale at step 2 \("a reply to the message appeared"\): no new div\.left\.message came within 5 s; run with --heal or --allow-explore staging$/);
+  assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
 });

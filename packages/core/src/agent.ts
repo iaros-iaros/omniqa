@@ -1,10 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Memory, MemoryKind } from "./memory.ts";
 import type { ModelRequest, Models } from "./model.ts";
 import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config.ts";
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
 import { productForModels } from "./product.ts";
-import { describeAction, describeTarget, fingerprintHolds, gapped, normalizeText, sameTarget, stepKey, targetName, VERBS, type Action, type Reaction, type RecordingStore, type Target, type Verb } from "./recording.ts";
+import { appearedText, describeAction, describeEvidence, describeTarget, fingerprintHolds, gapped, normalizeText, readAppeared, sameTarget, stepKey, targetName, VERBS, type Action, type Appeared, type Reaction, type RecordingStore, type Target, type Verb } from "./recording.ts";
 
 /** One row of the numbered element table the executor sees. */
 export interface SnapshotElement {
@@ -72,6 +73,9 @@ export interface Verification {
   pending: boolean;
   evidence: string;
   reasoning: string;
+  /** Where the verifier sees the result, in the screenshot's pixels; -1 where that is no one place. An assert that counts what came asks for it (`POINTED_SCHEMA`), any other does not. */
+  x?: number;
+  y?: number;
 }
 
 export const VERIFICATION_SCHEMA: JsonSchema = {
@@ -84,6 +88,17 @@ export const VERIFICATION_SCHEMA: JsonSchema = {
   },
   required: ["holds", "pending", "evidence", "reasoning"],
   additionalProperties: false,
+};
+
+/** What the verifier answers to an assert that counts what came: where it sees the result, too. */
+const POINTED_SCHEMA: JsonSchema = {
+  ...VERIFICATION_SCHEMA,
+  properties: {
+    ...VERIFICATION_SCHEMA.properties,
+    x: { type: "integer", description: "The centre of the result in the screenshot: pixels from its left edge; -1 when it is in no one place" },
+    y: { type: "integer", description: "The centre of the result in the screenshot: pixels from its top edge; -1 when it is in no one place" },
+  },
+  required: ["holds", "pending", "evidence", "reasoning", "x", "y"],
 };
 
 /** What the `chat` model role answers to `ask()`. */
@@ -238,6 +253,8 @@ export interface AgentOptions {
   waitTimeout?: number;
   /** How long a page that is still working is waited for, in ms: by the `wait`s of a step together, by a replay for the element that comes after one, and by an action whose request has no answer yet. Default WORK_WAIT. */
   workTimeout?: number;
+  /** How long a page must have stood still for a result on it to be finished, in ms; it is looked at every quarter of that. Default a second. */
+  stillTime?: number;
   /** Runs a wait for a page that is still working, `ms` at most: a test lifts its deadline around it. */
   waiting?: <T>(ms: number, work: () => Promise<T>) => Promise<T>;
   report?: (message: string) => void;
@@ -271,8 +288,9 @@ export interface AgentOptions {
 export interface AssertOptions {
   /**
    * How long the claim may take to come true, in ms: a result the product is still making (a generated image, an export). The
-   * page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and a replay waits
-   * that long for its recorded evidence. Without it the page is looked at once.
+   * page is looked at again until the claim holds, the time is up or nothing on the page is still being made. In a browser what is
+   * recorded is that the result came, not what it says, and a replay waits that long for one to come again. Without it the page is
+   * looked at once, for words that stay the same.
    */
   timeout?: number;
 }
@@ -313,6 +331,9 @@ export const VERIFIER_SYSTEM = `You verify a claim about the current web page fo
 Answer as JSON: holds (true only when the page proves the claim), pending, evidence (an exact quote of the visible text, a table row, the url or the title that proves it; empty when it does not hold) and reasoning.
 pending is true while the page shows that it is still working on what the claim is about: a loader, a spinner, typing dots, a progress bar, a text that says so ("generating", "uploading", "a minute left"), a control disabled while it works. It is false when the page is at rest: go by what the page shows, never by what the claim expects to come.
 A claim about something being absent cannot be proven from text alone: answer holds=false unless the page explicitly confirms it.`;
+
+/** Added to the verifier's text for an assert that counts what came: the point leads to the block, whose kind is recorded in place of its words. */
+const VERIFIER_POINT = "Answer x and y too: the centre of the result itself as you see it in the screenshot (the reply, not the message it answers; the picture, not its heading), in the screenshot's pixels from its top-left corner. Answer x = -1 and y = -1 when the claim does not hold or the result is in no one place.";
 
 export const ASK_SYSTEM = `You answer a question about a product for a QA engineer, from the knowledge hits provided (repository maps, crawled page inventories, memories of earlier test runs) and the product description.
 Answer concretely: name routes, pages, elements, files and accounts the hits mention. Say plainly what the hits do not cover instead of guessing.
@@ -488,6 +509,35 @@ export function reactionOf(before: Snapshot, after: Snapshot): Reaction {
   return screenOf(after) === screenOf(before) ? "none" : "screen";
 }
 
+/** A page as a look with no model in it found it: how many elements of each kind, and what is on screen. */
+interface Look {
+  counts: Kinds["counts"];
+  snapshot: Snapshot;
+}
+
+/** Whether two looks found the same page: as many elements of every kind and the same screen, its digits aside, since a clock or the countdown of an offer never stands still. */
+function samePage(a: Look, b: Look): boolean {
+  const screen = ({ snapshot }: Look) => `${snapshot.url}\n${screenOf(snapshot).replace(/\d+/g, "0")}`;
+  return isDeepStrictEqual(a.counts, b.counts) && screen(a) === screen(b);
+}
+
+/** How many more of a kind a page has than it had. */
+const risen = (kind: string, counts: Kinds["counts"], base: Kinds["counts"]): number => (counts[kind] ?? 0) - (base[kind] ?? 0);
+
+/** What a page lacks of what appeared when the assert was recorded, in words; undefined where the blocks have come and what came with them is gone. */
+function lacking({ count, kind, gone }: Appeared, counts: Kinds["counts"], base: Kinds["counts"]): string | undefined {
+  const came = Math.max(risen(kind, counts, base), 0);
+  if (came < count) return count === 1 ? `no new ${kind} came` : `${came} of ${count} new ${kind} came`;
+  const left = gone.find((name) => risen(name, counts, base) > 0);
+  return left === undefined ? undefined : `${left} did not go`;
+}
+
+/** Of some kinds those that say what they are: by a test id, a role, a class name, a component's own tag, or a tag that is a result by itself. Any other (`p`, `em`, `div`) is as often a part of what a reply says, and is taken where there are no others. */
+function telling(kinds: string[]): string[] {
+  const own = kinds.filter((kind) => /[[.-]|^(?:img|video|audio|canvas)$/.test(kind));
+  return own.length > 0 ? own : kinds;
+}
+
 /** What the executor is told its last action did, from the page before it and the page now. */
 function lastAction(previous: Snapshot, now: Snapshot): string {
   const reaction = reactionOf(previous, now);
@@ -580,8 +630,9 @@ export function askPrompt(question: string, hits: Hit[]): string {
   return [`Question: ${question}`, "Hits:", ...renderHits(hits, 6000, question)].join("\n");
 }
 
-export function verifierPrompt(claim: string, snapshot: Snapshot): string {
-  return [`Claim: ${claim}`, ...pageSection(snapshot)].join("\n");
+/** `screenshot` is the size of the screenshot sent along, stated where the verifier answers a point in its pixels. */
+export function verifierPrompt(claim: string, snapshot: Snapshot, screenshot?: { width: number; height: number }): string {
+  return [`Claim: ${claim}`, ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]), ...pageSection(snapshot)].join("\n");
 }
 
 const NEEDS_REF = new Set<Decision["verb"]>(["click", "fill", "select", "check", "upload"]);
@@ -669,7 +720,7 @@ export function createAgent(o: AgentOptions): Agent {
   const models: Models = {
     async complete<T>(role: Role, request: ModelRequest): Promise<T> {
       calls++;
-      return o.models.complete<T>(role, request);
+      return watched(o.models.complete<T>(role, request));
     },
   };
   const cost = () => `${calls} model call${calls === 1 ? "" : "s"}`;
@@ -681,6 +732,7 @@ export function createAgent(o: AgentOptions): Agent {
   const settleTimeout = o.platform === undefined ? (o.settleTimeout ?? 1_500) : 0;
   const waitTimeout = o.waitTimeout ?? 60_000;
   const workTimeout = o.workTimeout ?? WORK_WAIT;
+  const stillTime = o.stillTime ?? 1_000;
   const waiting = o.waiting ?? (<T>(_ms: number, work: () => Promise<T>): Promise<T> => work());
   const redact = o.redact ?? ((text: string) => text);
   // Every line the agent reports (annotations, stdout, the heal log a --persist commit quotes) is redacted too: a reasoning may quote what the page showed.
@@ -814,12 +866,84 @@ export function createAgent(o: AgentOptions): Agent {
   }
 
   /**
+   * What an assert with a timeout counts from: the page's elements by kind before the last step that acted on it, and the kinds of
+   * which there have been more since. While that step has not acted yet (`starting`) each count is the one to count from: what comes
+   * until then (a page that is still filling) is none of the step's doing.
+   */
+  let tally: { base: Kinds["counts"]; rose: Set<string> } | undefined;
+  let starting = false;
+
+  /** The page's elements by kind, kept for the assert to come. Undefined where the engine does not count them or the page cannot be read now. */
+  async function count(): Promise<Kinds["counts"] | undefined> {
+    const counts = await engine.kinds?.().then((kinds) => kinds.counts, () => undefined);
+    if (counts === undefined) return undefined;
+    if (starting) tally = { base: counts, rose: new Set() };
+    else if (tally !== undefined) for (const kind of Object.keys(counts)) if (risen(kind, counts, tally.base) > 0) tally.rose.add(kind);
+    return counts;
+  }
+
+  /** `work`, with the page counted until it is over: a loader and typing dots come and go while a model thinks, and leave no trace on the page it then sees. */
+  async function watched<T>(work: Promise<T>): Promise<T> {
+    if (engine.kinds === undefined || (tally === undefined && !starting)) return work;
+    const end = work.then(() => true, () => true);
+    for (let over = false; !over; ) {
+      await count();
+      over = await Promise.race([end, new Promise<boolean>((resolve) => setTimeout(resolve, stillTime / 4, false))]);
+    }
+    return work;
+  }
+
+  /**
+   * Looks at the page, with no model call, until `there` has held of it for `stillTime` on end with nothing changed: the page as it
+   * then stands, or undefined where `until` came first. A page that was so before `until` may stand still for the rest of it after.
+   */
+  async function rest(until: number, there: (counts: Kinds["counts"]) => boolean | Promise<boolean>): Promise<Look | undefined> {
+    for (let first: (Look & { at: number }) | undefined; ; ) {
+      const counts = await count();
+      const look = counts !== undefined && (await there(counts)) ? { counts, snapshot: await engine.snapshot(), at: Date.now() } : undefined;
+      if (look === undefined || first === undefined || !samePage(first, look)) first = look;
+      else if (look.at - first.at >= stillTime) return look;
+      if (Date.now() >= until && (first === undefined || first.at >= until)) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, stillTime / 4));
+    }
+  }
+
+  /** Whether an assert will count from the page a recorded step begins on: the recording has one by what appeared before the next step that acts, or has nothing for the step right after it, and the model may record one there. */
+  function countedFrom(index: number): boolean {
+    for (let i = index + 1; store.at !== undefined; i++) {
+      const next = store.at(title, i);
+      // Further on, no recording is as a rule the end of the test, whose last step has nothing to wait for.
+      if (next.length === 0) return o.explore && i === index + 1;
+      if (next.some((entry) => "evidence" in entry && readAppeared(entry.evidence) !== undefined)) return true;
+      if (next.every((entry) => "actions" in entry && entry.actions.some((action) => !PASSIVE.has(action.verb)))) return false;
+    }
+    return false;
+  }
+
+  /**
+   * What proves a result in place of its words, from what is `here` where the verifier sees it: of the kinds of which there are
+   * more than before the step, the one of which the fewest came (a reply of three paragraphs is one block), the innermost of those
+   * that tie; and with it the kinds that came meanwhile and are gone (the loader, the dots, a `streaming` state). A proof that had
+   * held at one of the looks which found the claim `unproven` is none: a wrapper that came with the sent message, say.
+   * ponytail: it says that a block came and not what it holds, so an error shown in a reply's own block passes for the reply, and
+   * a list that drops an old block for each new one never has one more. An assert on the words that stay the same covers the first.
+   */
+  function proofOf(here: Kinds, { base, rose }: NonNullable<typeof tally>, unproven: Look[]): Appeared | undefined {
+    const gone = telling([...rose].filter((kind) => risen(kind, here.counts, base) <= 0 && redact(kind) === kind));
+    return telling((here.at ?? []).filter((kind) => risen(kind, here.counts, base) > 0 && redact(kind) === kind))
+      .map((kind): Appeared => ({ count: risen(kind, here.counts, base), kind, gone }))
+      .toSorted((a, b) => a.count - b.count)
+      .find((proof) => unproven.every((then) => lacking(proof, then.counts, base) !== undefined));
+  }
+
+  /**
    * The page was waited for and no element has been acted on since. A replayed wait is over in seconds, whatever the page does, so
    * the replay of the next action that has an element gives that element its time (`Engine.ready`), and an assert its evidence. Kept
    * from step to step: the executor waits at the end of the step that started the work as often as at the start of the next.
    */
   let patient = false;
   const acted = (action: Action): void => {
+    if (!PASSIVE.has(action.verb)) starting = false;
     if (action.verb === "wait") patient = true;
     else if (action.targets !== undefined) patient = false;
   };
@@ -1077,13 +1201,25 @@ export function createAgent(o: AgentOptions): Agent {
     async do(intent) {
       const index = step++;
       const n = index + 1;
+      const older = tally;
+      tally = undefined;
+      starting = true;
+      // A replay is on a page before the page has its data: the step before was over once the address changed, and the greeting a
+      // chat shows a moment later would count as the reply. So a recorded step that an assert will count from begins once the page
+      // has its answers and stands still. One that is planned has a model to think first, and is counted until it acts.
+      const counted = engine.kinds !== undefined && replayOn && store.get(title, stepKey(index, intent)) !== undefined && countedFrom(index);
       try {
+        await (counted ? rest(Date.now() + missTimeout, async () => (await engine.pending?.()) !== true) : count());
         await act(index, n, intent);
       } catch (err) {
         if (!(err instanceof NoReaction)) throw err;
         // The failure the reviewer's "behaviour changed" makes, decided by code: nothing was planned again, and no plan makes a control react.
         await remember("heals", `behavior-changed at step ${n} of ${title}`, [intent, err.message].join("\n"));
         throw new Error(redact(`behavior changed at ${where(n, intent)}: ${err.message}`));
+      } finally {
+        // A step that only scrolled or waited, or found its goal reached, started nothing: what an assert counts from stays.
+        if (starting) tally = older;
+        starting = false;
       }
     },
 
@@ -1099,6 +1235,13 @@ export function createAgent(o: AgentOptions): Agent {
       const entry = store.get(title, key);
       let snapshot = await engine.snapshot();
       const recorded = entry !== undefined && "evidence" in entry ? entry : undefined;
+      // An assert that waits is about a result the product makes, and one that is made anew on every run has no words to come back
+      // to: a chat's reply was recorded by what it said, so each replay waited the whole time for it and then asked the verifier.
+      // Where the engine counts the page's elements, what is recorded and waited for is that one more block has come.
+      const counted = wait > 0 ? tally : undefined;
+      const appeared = recorded === undefined ? undefined : readAppeared(recorded.evidence);
+      /** What of a recorded appearance did not come in its time. */
+      let late: string | undefined;
       // Replay off: the verifier judges every run; waiting for the recorded evidence first lets a late page settle.
       let shown = false;
       if (recorded !== undefined) {
@@ -1118,19 +1261,41 @@ export function createAgent(o: AgentOptions): Agent {
           const haystack = normalizeText(pageSection(snapshot).join("\n"));
           return needles.length > 0 && needles.every((needle) => haystack.includes(needle));
         };
-        const come = async (): Promise<void> => {
+        const come = async (): Promise<boolean> => {
+          // One that cannot be counted here (a native app on the browser's recording, a timeout taken out) is not waited for.
+          if (appeared !== undefined) return counted !== undefined && (await rest(deadline, (counts) => lacking(appeared, counts, counted.base) === undefined)) !== undefined;
           while (!visible() && Date.now() < deadline) {
             await new Promise((resolve) => setTimeout(resolve, 100));
             snapshot = await engine.snapshot();
           }
+          return visible();
         };
-        await (working ? waiting(deadline - Date.now(), come) : come());
-        shown = visible();
+        shown = await (working ? waiting(deadline - Date.now(), come) : come());
         if (shown && replayOn) return;
-        if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} is no longer visible; ${howToExplore}`));
+        if (!shown && appeared !== undefined && counted !== undefined) {
+          snapshot = await engine.snapshot();
+          late = `${lacking(appeared, (await count()) ?? {}, counted.base) ?? "the page did not come to rest"} within ${Math.round((deadline - until + wait) / 1000)} s`;
+        }
+        if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is no longer visible`}; ${howToExplore}`));
       } else if (!o.explore) {
         throw new Error(`no recording for ${where(n, claim)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
       }
+      /** One look of the verifier's: what it says, when, of which page, and where on that page it sees the result. */
+      const look = async () => {
+        // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
+        const shot = await screenshot();
+        if (shot.moved) snapshot = await engine.snapshot();
+        const page: Look = { counts: (counted === undefined ? undefined : await count()) ?? {}, snapshot };
+        const at = Date.now();
+        const said = await models.complete<Verification>("executor", {
+          system: withProduct(`${VERIFIER_SYSTEM}${counted === undefined ? "" : `\n${VERIFIER_POINT}`}${platformLine}`),
+          prompt: verifierPrompt(claim, snapshot, counted === undefined ? undefined : pngSize(shot.png)),
+          schema: counted === undefined ? VERIFICATION_SCHEMA : POINTED_SCHEMA,
+          images: [shot.png],
+        });
+        const { x = -1, y = -1 } = said;
+        return { said, at, page, point: said.holds && x >= 0 && y >= 0 ? { x: x / shot.scale, y: y / shot.scale } : undefined };
+      };
       // A claim with a timeout is looked at again until it holds or its time is up: about ten looks whatever the time, close
       // together at first (a result that is nearly there) and a sixth of the time apart at most. A model call each: a replay,
       // which waited for the recorded evidence above, pays none of them.
@@ -1140,35 +1305,63 @@ export function createAgent(o: AgentOptions): Agent {
       // ponytail: a product that makes its result without a sign of it on the page is at rest to the verifier, and its assert ends
       // early; an option that waits the whole time whatever the page shows if one needs it.
       let v: Verification;
+      let seen: Awaited<ReturnType<typeof look>>;
       let restSince: number | undefined;
       let early = "";
+      /** The pages that did not prove the claim and then stood as they were until the next look. */
+      const unproven: Look[] = [];
       for (let gap = wait / 90; ; gap = Math.min(gap * 2, wait / 6)) {
-        // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
-        const shot = await screenshot();
-        if (shot.moved) snapshot = await engine.snapshot();
-        const seen = Date.now();
-        v = await models.complete<Verification>("executor", { system: withProduct(`${VERIFIER_SYSTEM}${platformLine}`), prompt: verifierPrompt(claim, snapshot), schema: VERIFICATION_SCHEMA, images: [shot.png] });
+        seen = await look();
+        v = seen.said;
         const left = until - Date.now();
         if (v.holds || left <= 0) break;
         if (v.pending) restSince = undefined;
-        else if (restSince === undefined) restSince = seen;
-        else if (seen - restSince >= missTimeout) {
+        else if (restSince === undefined) restSince = seen.at;
+        else if (seen.at - restSince >= missTimeout) {
           early = `nothing on the page was still being made, so the wait ended after ${Math.floor((wait - left) / 1000)} s of its ${wait / 1000} s: `;
           break;
         }
-        await new Promise((resolve) => setTimeout(resolve, Math.min(gap, left)));
+        await watched(new Promise((resolve) => setTimeout(resolve, Math.min(gap, left))));
         snapshot = await engine.snapshot();
+        if (counted !== undefined && samePage(seen.page, { counts: (await count()) ?? {}, snapshot })) unproven.push(seen.page);
+      }
+      if (v.holds && counted !== undefined) {
+        // With replay off a recorded proof stays what it is: the verifier judges every run.
+        let proof: Appeared | undefined;
+        if (replayOn || recorded === undefined) {
+          const finished = async (): Promise<Look | undefined> => (seen.point === undefined ? undefined : rest(Math.max(until, Date.now() + missTimeout), () => true));
+          let now = await finished();
+          // The result was still coming when the verifier saw it (a reply is written word by word, and its buttons come after it),
+          // and the point is of that page: it is seen again, finished. One that is gone by then (a toast) has been there, and its
+          // words stay the evidence.
+          for (let more = 0; now !== undefined && !samePage(now, seen.page) && more < 2; more++) {
+            snapshot = now.snapshot;
+            seen = await look();
+            now = await finished();
+          }
+          const last = now;
+          // As many of every kind is enough by then: a page with a carousel is never the same at two looks.
+          if (last !== undefined && isDeepStrictEqual(last.counts, seen.page.counts)) {
+            const here = await engine.kinds?.(seen.point).catch(() => undefined);
+            proof = here === undefined ? undefined : proofOf(here, counted, unproven.filter((then) => !samePage(then, last)));
+          }
+        }
+        if (proof !== undefined) v = { ...v, evidence: appearedText(proof) };
+        // The proof came after its time, or the verifier says that the claim holds and shows no block for it: no reason to write the
+        // recording again, and never to put the words of a result in a proof's place.
+        if (appeared !== undefined && (proof === undefined || v.evidence === recorded?.evidence)) shown = true;
       }
       // A recorded claim whose evidence is gone and that no longer holds is the assert's "behavior changed": the changelog sync hands it to the fixer.
       // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
-      if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} is gone and the claim no longer holds: ${early}${v.reasoning}`));
+      if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is gone`} and the claim no longer holds: ${early}${v.reasoning}`));
       if (!v.holds) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}`));
       // ponytail: evidence the model misquoted is stored as is; the next run re-verifies instead of replaying. Validate against snapshot.text if that costs too much.
       const evidence = redact(v.evidence);
       // Replay off: the recording keeps what its first walk quoted. A result that is another one on every run was written back on every run, and omniqa test --persist committed it or opened a pull request each time.
-      if (recorded === undefined || replayOn) await store.set(title, key, { claim, evidence });
-      if (recorded !== undefined && replayOn) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
-      else report(`omniqa: verified ${where(n, claim)}: ${JSON.stringify(evidence)} (${cost()})`);
+      // A proof that stands (`shown`) is not written again either, with replay on or off.
+      if (recorded === undefined || (replayOn && !shown)) await store.set(title, key, { claim, evidence });
+      if (recorded !== undefined && replayOn && !shown) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
+      else report(`omniqa: verified ${where(n, claim)}: ${describeEvidence(evidence)} (${cost()})`);
       onProduction(n, claim);
     },
 

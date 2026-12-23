@@ -23,7 +23,7 @@ const SHOP = `<!doctype html><title>Shop</title>
   </script>
 </main>`;
 
-/** A model stand-in: picks the table row sharing the most words with the quoted label and reads its point off the screenshot's marker when the schema asks for one, waits while that row is disabled, quotes page text as evidence, judges re-plans by their outcome. Logs every call. */
+/** A model stand-in: picks the table row sharing the most words with the quoted label and reads its point off the screenshot's marker when the schema asks for one, waits while that row is disabled, quotes page text as evidence (its point is the last row that shares a word with the claim), judges re-plans by their outcome. Logs every call. */
 const FAKE_MODELS = `import { appendFileSync } from "node:fs";
 import { markerPoint } from ${JSON.stringify(join(pkgDir, "..", "core", "test", "png.ts"))};
 const LOG = new URL("../model-calls.log", import.meta.url);
@@ -47,7 +47,8 @@ export const models = {
       const want = words(lines[0].slice("Claim: ".length)).filter((w) => w.length > 2);
       const scored = lines.slice(lines.indexOf("Visible text:") + 1).map((l) => ({ l, score: words(l).filter((w) => want.includes(w)).length }));
       const evidence = scored.filter((x) => x.score > 0).sort((a, b) => b.score - a.score)[0]?.l ?? "";
-      return { holds: evidence !== "", pending: p.includes("Working on it"), evidence, reasoning: evidence ? "quoted" : "nothing on the page mentions it" };
+      const ref = [...p.matchAll(/^(e\\d+) \\| \\w+ \\| ([^|\\n]+)/gm)].findLast((m) => words(m[2]).some((w) => want.includes(w)))?.[1] ?? "";
+      return pointed(request, { ref, holds: evidence !== "", pending: p.includes("Working on it"), evidence, reasoning: evidence ? "quoted" : "nothing on the page mentions it" });
     }
     const [, verb, label, value] = /^Step: (\\w+) "([^"]+)"(?: with "([^"]*)")?/.exec(p) ?? [];
     const want = words(label ?? "");
@@ -127,6 +128,34 @@ test("the studio shows its result", async ({ page, agent }) => {
 });
 `;
 
+/** A chat that answers a message with `reply` a second and a half later, with a button to copy it, or not at all; its greeting is there with the page, or half a second `late`. */
+const chat = (reply?: string, late = false) => `<!doctype html><title>Chat</title>
+<main>
+  <h1>Chat</h1>
+  <section id="log"></section>
+  <button id="send">Send message</button>
+  <script>
+    const log = document.getElementById("log");
+    const greet = () => log.insertAdjacentHTML("afterbegin", '<div role="article" class="bubble left">Hello from the shop</div>');
+    ${late ? "setTimeout(greet, 500);" : "greet();"}
+    document.getElementById("send").onclick = () => {
+      log.insertAdjacentHTML("beforeend", '<div role="article" class="bubble right">Do you ship on Sundays?</div><i class="typing">Working on it</i>');
+      ${reply === undefined ? "" : `setTimeout(() => { log.querySelector(".typing").remove(); log.insertAdjacentHTML("beforeend", '<div role="article" class="bubble left">${reply} <button>Copy reply</button></div>'); }, 1500);`}
+    };
+  </script>
+</main>`;
+const REPLY_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("a visitor gets a reply", async ({ page, agent }) => {
+  await page.goto("/chat");
+  await agent.do('click "Send message"');
+  await agent.assert("a reply appeared", { timeout: 6_000 });
+});
+`;
+
 /** A wizard whose last button is on screen and disabled while the page works: eight seconds, more than its test has. */
 const WIZARD = `<!doctype html><title>Studio</title>
 <main>
@@ -182,12 +211,13 @@ let html = SHOP;
 /** Pages served once each to the next requests of "/", before html: a page that differs on one load. */
 const once: string[] = [];
 let navHtml = RESPONSIVE;
+let chatHtml = "";
 let dir: string;
 
 before(async () => {
   server = createServer(withMarkers((req, res) => {
     res.setHeader("content-type", "text/html");
-    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? SLOW : req.url === "/wizard" ? WIZARD : (req.url === "/" ? once.shift() : undefined) ?? html);
+    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? SLOW : req.url === "/wizard" ? WIZARD : req.url === "/chat" ? chatHtml : (req.url === "/" ? once.shift() : undefined) ?? html);
   }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -632,6 +662,34 @@ test("an assert with a timeout waits for a result the product is still making, a
   } finally {
     await rm(join(dir, "tests", "slow.e2e.ts"), { force: true });
     await rm(join(dir, "tests", "__recordings__", "slow.json"), { force: true });
+  }
+});
+
+test("a result that is another one on every run (a chat's reply) is recorded by the fact that it came: a run with another reply passes with no model call, though the chat's greeting comes late, and a run without a reply fails", async () => {
+  const file = join(dir, "tests", "__recordings__", "reply.json");
+  await writeFile(join(dir, "tests", "reply.e2e.ts"), REPLY_SPEC);
+  try {
+    chatHtml = chat("We do, every Sunday");
+    const first = await run("--env", "staging", "--project", "desktop", "tests/reply.e2e.ts");
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const evidence = 'appeared: 1 × div[role="article"].bubble.left; gone: i.typing';
+    const recorded = await readFile(file, "utf8");
+    assert.deepEqual(Object.values((JSON.parse(recorded) as Record<string, Record<string, { evidence?: string }>>)["a visitor gets a reply"]!).map((step) => step.evidence), [undefined, evidence]);
+    assert.doesNotMatch(recorded, /every Sunday/);
+    assert.ok((await runNotes(dir)).some((note) => note.startsWith(`omniqa: verified step 2 ("a reply appeared") on desktop: ${evidence} (`)), (await runNotes(dir)).join("\n"));
+    const n = (await calls()).length;
+    chatHtml = chat("Sorry, we are closed", true);
+    const replay = await run("--env", "staging", "--project", "desktop", "tests/reply.e2e.ts");
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    chatHtml = chat(undefined, true);
+    const silent = await run("--env", "production", "--project", "desktop", "tests/reply.e2e.ts");
+    assert.equal(silent.code, 1, silent.stdout + silent.stderr);
+    assert.match(flat(silent.stdout), /recording stale at step 2 \("a reply appeared"\) on desktop: no new div\[role="article"\]\.bubble\.left came within 6 s; run with --heal or --allow-explore production/);
+    assert.equal((await calls()).length, n, "neither run made a model call");
+    assert.equal(await readFile(file, "utf8"), recorded);
+  } finally {
+    await rm(join(dir, "tests", "reply.e2e.ts"), { force: true });
+    await rm(file, { force: true });
   }
 });
 

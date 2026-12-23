@@ -163,8 +163,8 @@ function decide(role: string, prompt: string, answers: { writerAnswer: unknown; 
 }
 
 /**
- * An executor decision as a model that reads the screenshot answers it, when the request's schema asks for a point: x and y it already
- * has stay; an element's are the centre of its marker in the screenshot (see MARKERS); without an element or a marker, -1.
+ * A decision or a verification as a model that reads the screenshot answers it, when the request's schema asks for a point: x and y it
+ * already has stay; an element's are the centre of its marker in the screenshot (see MARKERS); without an element or a marker, -1.
  */
 /** A strict-mode model fills every field of its answer: a verdict that leaves needsHuman out, or a verification that leaves pending out, means false. */
 function withFlags(answer: unknown, schema: { properties?: Record<string, unknown> } | undefined): unknown {
@@ -222,7 +222,7 @@ export async function fakeModelServer(): Promise<FakeModelServer> {
         return;
       }
       const answer = withFlags(decide(role, prompt, state), response_format?.json_schema?.schema);
-      res.end(JSON.stringify({ model: asked, choices: [{ message: { content: JSON.stringify(role === "executor" ? withPoint(answer, response_format?.json_schema?.schema, images[0]) : answer) } }], usage: FAKE_USAGE }));
+      res.end(JSON.stringify({ model: asked, choices: [{ message: { content: JSON.stringify(withPoint(answer, response_format?.json_schema?.schema, images[0])) } }], usage: FAKE_USAGE }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
