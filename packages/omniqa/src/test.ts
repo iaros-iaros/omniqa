@@ -202,6 +202,10 @@ function secretsRedactor(omniqa: OmniqaUse): (text: string) => string {
  * The models as one test uses them: `calls()` says how many it made, every role and every step, failed ones included. With
  * omniqa test --max-calls (OMNIQA_MAX_CALLS) every call first appends a byte to OMNIQA_CALLS_FILE, the count the test processes
  * share; past the limit the test is skipped at that call, so the run stops cleanly and the summary names what did not run.
+ * The test's clock stands still while a model is asked and goes on with what was left, not with its whole time again as after a
+ * wait of `offTheClock`: a test's time is what the product and the browser take in all, and a step's budget of calls limits the
+ * models. A first run that planned one step anew, seven calls of fourteen seconds, had run out of its two minutes though the product
+ * answered every time.
  */
 function countedModels(models: Models, info: TestInfo): Models & { calls(): number } {
   const max = process.env.OMNIQA_MAX_CALLS === undefined ? undefined : Number(process.env.OMNIQA_MAX_CALLS);
@@ -217,7 +221,13 @@ function countedModels(models: Models, info: TestInfo): Models & { calls(): numb
         if (statSync(file).size > max) info.skip(true, `omniqa: the model call limit of ${max} was reached (--max-calls)`);
       }
       calls++;
-      return models.complete<T>(role, req);
+      // ponytail: one call stops the clock for as long as the test's own timeout at the most, so that a model that never answers still ends the test; a limit of a call's own, which a model has where the config gives it a `deadline`, if that is too long to wait.
+      const answered = current.getStore()?.deadline.pause(uses.timeout ?? options().timeout);
+      try {
+        return await models.complete<T>(role, req);
+      } finally {
+        answered?.();
+      }
     },
   };
 }
@@ -617,21 +627,50 @@ export function fixtureNames(body: (...args: never[]) => unknown): string[] {
 
 // ---- the attempts loop: fresh fixtures per attempt, a deadline, the record for the parent ----
 
-/** The attempt's clock: `arm(ms)` (re)starts it, `race(p)` rejects what is racing when it runs out, `fail(err)` rejects it with an error of the test's that nothing awaited, `clear()` stops it. An `arm` after an expiry gives the next phase fresh time. `step` says which step of the agent runs when it does, undefined where none. */
+/**
+ * The attempt's clock: `arm(ms)` (re)starts it, `race(p)` rejects what is racing when it runs out, `fail(err)` rejects it with an error of the test's that nothing awaited, `clear()` stops it. An `arm` after an expiry gives the next phase fresh time. `step` says which step of the agent runs when it does, undefined where none.
+ * `pause(most)`, as a model is asked, has it stand still for `most` at the longest: its end moves by that, and what `pause` returns, called with the answer, takes back what the call did not need. Two calls at once each move the end by their own time: the test then has more than was left of it, never less.
+ */
 function createDeadline(step: () => string | undefined) {
+  /**
+   * The clock that runs, none once it ran out: what it was armed with, its end, and since when each model it stands still for has been
+   * asked. Every `arm` makes another. A body goes on after its time is up, and its model may answer while the hook after it or the
+   * teardown has the clock: the answer moves the body's own, which is over.
+   */
+  let clock: { ms: number; end: number; asked: number[] } | undefined;
   let timer: NodeJS.Timeout | undefined;
   let waiting: ((err: unknown) => void)[] = [];
   const expire = (err: unknown): void => {
     for (const reject of waiting.splice(0)) reject(err);
   };
+  const wind = (): void => {
+    clearTimeout(timer);
+    if (clock === undefined) return;
+    const { ms, end, asked } = clock;
+    timer = setTimeout(() => {
+      clock = undefined;
+      const [at, since] = [step(), asked[0]];
+      const said = `${at === undefined ? "" : ` at ${at}`}${since === undefined ? "" : `; a model had not answered for ${Math.round((Date.now() - since) / 1000)} s`}`;
+      expire(new TestTimeout(`Test timeout of ${ms}ms exceeded${said || "."}`));
+    }, Math.max(end - Date.now(), 0));
+  };
   return {
     arm(ms: number): void {
-      clearTimeout(timer);
-      if (ms <= 0) return;
-      timer = setTimeout(() => {
-        const at = step();
-        expire(new TestTimeout(`Test timeout of ${ms}ms exceeded${at === undefined ? "." : ` at ${at}`}`));
-      }, ms);
+      clock = ms <= 0 ? undefined : { ms, end: Date.now() + ms, asked: [] };
+      wind();
+    },
+    pause(most: number): () => void {
+      const mine = clock;
+      if (mine === undefined) return () => undefined;
+      const since = Date.now();
+      mine.asked.push(since);
+      mine.end += most;
+      wind();
+      return () => {
+        mine.asked.splice(mine.asked.indexOf(since), 1);
+        mine.end -= Math.max(most - (Date.now() - since), 0);
+        wind();
+      };
     },
     race<T>(work: Promise<T>): Promise<T> {
       return new Promise<T>((resolve, reject) => {
@@ -647,7 +686,8 @@ function createDeadline(step: () => string | undefined) {
       else expire(err);
     },
     clear(): void {
-      clearTimeout(timer);
+      clock = undefined;
+      wind();
     },
   };
 }

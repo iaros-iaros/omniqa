@@ -23,6 +23,7 @@ test("reasonOf says why a step failed without the step it names: the step's row 
   assert.equal(reasonOf('Error: step budget of 2 exhausted at step 1 ("add the product"); last error: click e1 failed'), "step budget of 2 exhausted: last error: click e1 failed");
   assert.equal(reasonOf('Error: behavior changed at step 3 ("click \\"Checkout\\""): the flow is gone\n    at x'), "behavior changed: the flow is gone");
   assert.equal(reasonOf('Error: Test timeout of 6000ms exceeded at step 1 ("click \\"Menu\\"") on mobile, 12 model calls into it; last error: point (22, 111) is not on e9 "Menu"'), 'Test timeout of 6000ms exceeded: last error: point (22, 111) is not on e9 "Menu"');
+  assert.equal(reasonOf('Error: Test timeout of 6000ms exceeded at step 1 ("click \\"Menu\\"") on mobile, 4 model calls into it; a model had not answered for 9 s'), "Test timeout of 6000ms exceeded: a model had not answered for 9 s");
   assert.equal(reasonOf("Error: expect(received).toBe(expected)\n\nExpected: 2"), "expect(received).toBe(expected)", "any other error: its first line");
 });
 
