@@ -1190,6 +1190,12 @@ test("executorPrompt names the row a recorded action's locators find on the page
   assert.deepEqual(howOf(prompt([undefined, "e24"])), [WITH_ROWS, first, `${second} | now e24 "Videos"`], "a line without a row is what it was, beside one with a row");
   assert.deepEqual(howOf(prompt(["e26", "e24"], [videos])), [WITH_ROWS, '1. click css "body > section:nth-child(3) > div:nth-child(3) > div:nth-child(1)" (named "Clip 00:15" when recorded) | now e26 "Clip 00:21"', `${second} | done already`], "what is done is not to be done on any row");
   assert.deepEqual(howOf(prompt(["e26", "e24"], [clip, videos])), [AS_RECORDED, `${first} | done already`, `${second} | done already`], "the heading speaks of rows only where a line names one");
+  // The click on that row is the recorded one done, though the element reads other words than it did: a line left open is done once more, on a neighbour that has its words.
+  const today: Action = { ...clip, fingerprint: { tag: "div", text: "Clip 00:21" } };
+  assert.deepEqual(howOf(prompt(["e26", "e24"], [today])), [WITH_ROWS, `${first} | done already`, `${second} | now e24 "Videos"`], "done on the recorded place");
+  assert.deepEqual(howOf(prompt([undefined, undefined], [videos, today])), [AS_RECORDED, `${first} | done already`, `${second} | done already`], "also where the click took its row away");
+  const other: Action = { ...today, targets: [{ kind: "css", value: "body > section:nth-child(3) > div:nth-child(3) > div:nth-child(2)" }] };
+  assert.deepEqual(howOf(prompt(["e26", "e24"], [other]))[1], '1. click css "body > section:nth-child(3) > div:nth-child(3) > div:nth-child(1)" (named "Clip 00:15" when recorded) | now e26 "Clip 00:21"', "a click elsewhere is not");
   assert.equal(howOf(prompt(["e26"], [], page([el("e26", "clickable", 'The "new" clip')])))[1], '1. click css "body > section:nth-child(3) > div:nth-child(3) > div:nth-child(1)" (named "Clip 00:15" when recorded) | now e26 "The \\"new\\" clip"');
   const before = prompt();
   assert.deepEqual(howOf(before), [AS_RECORDED, first, second]);
@@ -1251,6 +1257,31 @@ test("an engine that finds no row for a recorded action, or fails to look, costs
   assert.deepEqual(await prompts(async (actions) => (asked++, actions.map(() => undefined))), without);
   assert.deepEqual(await prompts(() => (asked++, Promise.reject(new Error("Execution context was destroyed, most likely because of a navigation.")))), without);
   assert.equal(asked, 2, "both were asked");
+});
+
+test("a plan that has done each recorded action on the element its recording leads to ends there, as one that repeats the recording does, also where that element reads other words today: the executor is not asked for more, and the reviewer is asked about the words", async () => {
+  // The list has a new first clip: its place is the recorded one's, its words are not. A click there opens it, and the list is gone.
+  const FIRST = "body > ul > li:nth-child(1)";
+  const first = (words: string): Action => ({ verb: "click", targets: [{ kind: "css", value: FIRST }], fingerprint: { tag: "li", text: words } });
+  const pages = [page([el("e1", "clickable", "Clip 00:21"), el("e2", "clickable", "Clip 00:15")]), page([el("e1", "clickable", "Clip 00:15")], "Clip 00:21 is open")];
+  /** An engine whose click on the first row is one on the list's first place, as the web engine records a card that only its place finds. */
+  const placed = (shown: Snapshot[]) => {
+    const fake = fakeEngine(shown);
+    const perform: Engine["perform"] = async (decision, snapshot) => ({ ...(await fake.engine.perform(decision, snapshot)), ...(decision.ref === "e1" ? first(snapshot.elements[0]!.name) : {}) });
+    return { ...fake, engine: { ...fake.engine, perform } };
+  };
+  const rot = { verdict: "test-rot", reasoning: "the list has a new first clip" };
+  const run = async (was: Action[], executor: Decision[], shown = pages) => {
+    const { engine, performed } = placed(shown);
+    const a = agentWith({ pages: [], engine, data: { t: { [KEY]: { intent: INTENT, actions: was } } }, replay: false, script: { executor, reviewer: [rot] } });
+    await a.agent.do(INTENT);
+    return { roles: a.calls.map((c) => c.role), clicked: performed.map((p) => p.ref), kept: (a.data.t![KEY] as { actions: Action[] }).actions.map((action) => action.fingerprint?.text) };
+  };
+  // Asked once more, an executor took a look-alike of the old words for what was left of the step: the second answer here is never asked for.
+  assert.deepEqual(await run([{ ...first("Clip 00:15"), reaction: "screen" }], [d("click", "e1"), d("click", "e1")]), { roles: ["executor", "reviewer"], clicked: ["e1"], kept: ["Clip 00:21"] });
+  // A click elsewhere is no repeat, and neither is one the page does not answer as it did: the executor is asked on.
+  assert.deepEqual(await run([{ ...first("Clip 00:15"), reaction: "screen" }], [d("click", "e2"), d("done")]), { roles: ["executor", "executor", "reviewer"], clicked: ["e2"], kept: ["Clip 00:15"] });
+  assert.deepEqual((await run([{ ...first("Clip 00:15"), reaction: "screen" }], [d("click", "e1"), d("done")], [pages[0]!])).roles, ["executor", "executor", "reviewer"]);
 });
 
 test("the executor is told to do a step that has a recording as it was recorded, to its last action, and otherwise only where the page does not offer that; a recorded scroll or wait is no reason to scroll or wait now", () => {

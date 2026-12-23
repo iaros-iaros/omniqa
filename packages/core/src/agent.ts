@@ -594,7 +594,9 @@ function ties(recorded: Action[], replanned: Action[]): string[] {
  * A step's recorded actions as the executor is shown them, under their heading: each element by every locator, as the reviewer reads
  * it, and by its words where no locator holds any. One of several controls alike is recorded by its test id or its place in the page
  * alone, and the table shows neither. An action the step has done is marked, and one taken marks one recorded. By their number alone
- * the menu a phone opens first would pass for the link behind it, and the step could end before the link was clicked.
+ * the menu a phone opens first would pass for the link behind it, and the step could end before the link was clicked. Done is an
+ * action on an element a recorded locator finds, whatever that element reads today (`placeOf`): a line left open after the click on
+ * a list's new first item reads as still to do, on the neighbour that has the old words.
  * An action still to do names the row its locators find now (`rows`, by their refs), and its words are then said to be the recorded
  * ones. On a list that has a new first item the old words are a neighbour's: shown those and a css path alone, an executor took the
  * neighbour in five tries of twelve, and in three it reasoned about which row was meant until its answer was cut off.
@@ -603,7 +605,7 @@ function recordedLines(recorded: Action[], taken: Action[], snapshot: Snapshot, 
   const left = taken.filter((a) => !PASSIVE.has(a.verb));
   let told = "";
   const lines = numbered(recorded, (was, i) => {
-    const at = left.findIndex((a) => sameAction(was, a));
+    const at = left.findIndex((a) => sameAction(placeOf(was), a));
     if (at !== -1) left.splice(at, 1);
     const row = at === -1 ? snapshot.elements.find((e) => e.ref === rows[i]) : undefined;
     if (row !== undefined) told = `; a line's "now" is the row its recorded locators find on this page`;
@@ -687,6 +689,16 @@ export function sameAction(recorded: Action, planned: Action): boolean {
 
 /** Scrolling and waiting are how the executor got to an element, not what the step did. */
 const PASSIVE = new Set<Verb>(["scroll", "wait"]);
+
+/**
+ * A recorded action by its place alone: `sameAction` then asks only whether a recorded locator finds the element that was acted on,
+ * whatever it reads today. What the step has done of its recording is said by that. What the element reads is the reviewer's
+ * question, which a plan held to the whole action (`divergence` of the recording itself) is sent to.
+ * ponytail: by the locators the two actions share. A card recorded by its place and acted on today by words that one element inside
+ * it shows (or the other way round) shares none, and is not seen as done, as before: the row `Engine.finds` answered, kept beside
+ * the plan, if a step is asked on for that.
+ */
+const placeOf = (recorded: Action): Action => ({ ...recorded, fingerprint: undefined });
 
 const REACTED: Record<Exclude<Reaction, "none">, string> = { address: "changed the page's address", screen: "changed what is on screen" };
 
@@ -1113,8 +1125,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // which the comparison then took for a change; and every step cost a call to hear "done". Where the product now needs one
       // more action here, the next step meets the page as that leaves it, and is healed there. A recording that ended in a wait is
       // repeated with that wait: the executor is asked whether the page still works, or an assert that comes next would look at once
-      // for a result the recorded run had stayed for.
-      if (held.length > 0 && (action.verb === "wait" || recorded.at(-1)?.verb !== "wait") && divergence(held, actions) === undefined) return { status: "done", actions };
+      // for a result the recorded run had stayed for. Repeated is said of the places (`placeOf`): an element that reads other words
+      // today (a list's new first item) is the reviewer's to judge, after the step, and the executor has no more to do on it either.
+      // Asked there, it clicked a look-alike behind the dialog its click had closed in two tries of twelve.
+      if (held.length > 0 && (action.verb === "wait" || recorded.at(-1)?.verb !== "wait") && divergence(held.map(placeOf), actions) === undefined) return { status: "done", actions };
       lastError = undefined;
       previous = snapshot;
     }

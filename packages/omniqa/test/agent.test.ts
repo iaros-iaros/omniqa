@@ -350,9 +350,10 @@ test("a renamed button triggers a reviewer-approved heal that updates the record
   html = SHOP.replace("Add to cart", "Add to basket");
   const r = await run();
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.deepEqual((await calls()).slice(5), ["executor", "executor", "reviewer"]);
+  // The button is where it was recorded, under another name: clicked there, the step is done, and the executor is not asked what is left.
+  assert.deepEqual((await calls()).slice(5), ["executor", "reviewer"]);
   assert.match(await recording(), /Add to basket/);
-  assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 3 model calls \(test rot: same flow, new label\)\n/);
+  assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 2 model calls \(test rot: same flow, new label\)\n/);
   assert.match(r.stdout, /- click role button "Add to cart"/);
   assert.match(r.stdout, /\+ click role button "Add to basket"/);
 });
@@ -361,7 +362,7 @@ test("a removed flow goes red with the reviewer's verdict", async () => {
   html = SHOP.replace("Add to cart", "Add to basket").replace('<a href="#checkout" id="go">Checkout</a>', "");
   const r = await run();
   assert.equal(r.code, 1);
-  assert.deepEqual((await calls()).slice(8), ["executor", "reviewer"]);
+  assert.deepEqual((await calls()).slice(7), ["executor", "reviewer"]);
   assert.match(r.stdout, /behavior changed at step 3 \("click \\"Checkout\\""\) on desktop: the flow is gone/);
   // The run wrote its report: a page over the kinds, the e2e page with the test's steps and the one that failed, a frame for each action and assert, and their animation.
   assert.match(r.stdout, /\n  Report {7}report\/index\.html\n$/, "the summary's last row names the entry");
@@ -381,7 +382,7 @@ test("a miss on an explore-off environment fails as stale without a model call",
   html = SHOP;
   const r = await run("--env", "production");
   assert.equal(r.code, 1);
-  assert.equal((await calls()).length, 10);
+  assert.equal((await calls()).length, 9);
   assert.match(r.stdout, /recording stale at step 1/);
   assert.match(r.stdout, /--allow-explore production/);
 });
@@ -400,7 +401,7 @@ test("omniqa test --persist commits a heal on the branch under test; without the
   assert.match(persisted.stdout + persisted.stderr, /omniqa persist: committed [0-9a-f]{7} on feature/);
   assert.equal(await refs(), "feature\nmain");
   const message = await gitIn(remote, "log", "-1", "--format=%B", "feature");
-  assert.match(message, /^test: heal 1 step\n\nomniqa test: 1 passed, 0 failed, 0 flaky, 0 skipped in [\d.]+ s\n\nomniqa: healed step 1 \("click \\"Add to cart\\""\) on desktop after 3 model calls \(test rot: same flow, new label\)\n/);
+  assert.match(message, /^test: heal 1 step\n\nomniqa test: 1 passed, 0 failed, 0 flaky, 0 skipped in [\d.]+ s\n\nomniqa: healed step 1 \("click \\"Add to cart\\""\) on desktop after 2 model calls \(test rot: same flow, new label\)\n/);
   assert.match(message, /\n  - click role button "Add to bag"\n  \+ click role button "Add to crate"$/);
   assert.equal(await gitIn(remote, "ls-tree", "--name-only", "-r", "feature", "--", "tests/__recordings__"), "tests/__recordings__/shop.json");
   assert.ok((await gitIn(remote, "diff", "--name-only", "main", "feature")).split("\n").includes("tests/coverage.md"), "the refreshed coverage (the last results) goes with the heal");
@@ -580,8 +581,8 @@ test("--no-replay sends a step whose fresh plan differs from the recording to th
   const n = (await calls()).length;
   const r = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/shop.e2e.ts");
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.deepEqual((await calls()).slice(n), ["executor", "executor", "reviewer", "executor", "executor"], "the step that departs from its recording is asked until it says done, then reviewed; the matching one costs its one action");
-  assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 3 model calls \(test rot: same flow, new label\)\n\s+this run planned the step afresh and differs from the recording at action 1: click role button "Add to sack" instead of click role button "Add to crate"\n/);
+  assert.deepEqual((await calls()).slice(n), ["executor", "reviewer", "executor", "executor"], "the step whose button reads other words is done on the recorded button and reviewed, with no question in between; the matching one costs its one action");
+  assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 2 model calls \(test rot: same flow, new label\)\n\s+this run planned the step afresh and differs from the recording at action 1: click role button "Add to sack" instead of click role button "Add to crate"\n/);
   assert.match(await recording(), /Add to sack/);
   const m = (await calls()).length;
   const cached = await run("--env", "staging", "--replay", "--project", "desktop", "tests/shop.e2e.ts");

@@ -125,19 +125,21 @@ test("finds answers for a frame of another site, and is not held by one whose sc
   await page.setContent("<p>done</p>");
 });
 
-test("a step planned after a miss names to the executor the row its recording leads to on the page, and a click on that row is one on the recorded place", async () => {
+test("a step planned after a miss names to the executor the row its recording leads to on the page, and a click on that row is the recorded action done: the step ends there and the reviewer has the words", async () => {
   const OPEN = "open the first clip";
   const key = stepKey(0, OPEN);
-  const page = await shown(`${clips("Clip 00:21", "Clip 00:15")}<p>None is open</p>
+  // A clip's words are two elements' here, its kind and its length, as a real card's are. It was recorded by its place alone: the clip beside it read the same then.
+  const page = await shown(`<section><button>Videos</button><div>${["00:21", "00:15"].map((length) => `<div class="card"><small>Clip</small> <span>${length}</span></div>`).join("")}</div></section><p>None is open</p>
 <script>for (const card of document.querySelectorAll(".card")) card.onclick = () => { document.querySelector("p").textContent = card.innerText + " is open"; };</script>`);
   const data: Record<string, Entry> = { [key]: { intent: OPEN, actions: [{ ...click([css(FIRST)]), reaction: "screen" }] } };
   const store: RecordingStore = { get: (_, k) => data[k], async set(_, k, entry) { data[k] = entry; } };
   const prompts: string[] = [];
+  let reviewed = 0;
   const agent = createAgent({
     engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir: "/", missTimeout: 200 }),
     models: {
       async complete<T>(role: string, { prompt }: ModelRequest): Promise<T> {
-        if (role === "reviewer") return { verdict: "test-rot", reasoning: "the list has a new first clip" } as T;
+        if (role === "reviewer") return (reviewed++, { verdict: "test-rot", reasoning: "the list has a new first clip" }) as T;
         // The executor clicks the row it is told, once.
         const ref = / \| now (e\d+) /.exec(prompt)?.[1];
         const box = (await page.locator(FIRST).boundingBox())!;
@@ -154,5 +156,7 @@ test("a step planned after a miss names to the executor the row its recording le
   });
   await agent.do(OPEN);
   assert.equal(await page.locator("p").evaluate((p: HTMLElement) => p.innerText), "Clip 00:21 is open");
+  const healed = (data[key] as { actions: Action[] }).actions.map(({ targets, fingerprint, reaction }) => [targets, fingerprint?.text, reaction]);
+  assert.deepEqual([prompts.length, reviewed, healed], [1, 1, [[[text("Clip 00:21"), css(FIRST)], "Clip 00:21", "screen"]]], "asked once, judged once, healed to today's words");
   assert.match(prompts[0] ?? "", /; a line's "now" is the row its recorded locators find on this page\):\n1\. click css "body > section:nth-child\(1\) > div:nth-child\(2\) > div:nth-child\(1\)" \(named "Clip 00:15" when recorded\) \| now e2 "Clip 00:21"\nActions taken so far in this step:\nnone\n/);
 });
