@@ -1,5 +1,5 @@
 import type { FrameLike, FrameLocatorLike, LocatorLike, PageLike } from "./driver.ts";
-import { describeTarget, fingerprintHolds, gapPattern, ReplayMiss, type Fingerprint, type Target } from "@omniqa/core";
+import { describeTarget, fingerprintHolds, gapPattern, ReplayMiss, type Fingerprint, type Kinds, type Target } from "@omniqa/core";
 
 /** Anything the driver can build locators on. */
 export type LocatorRoot = PageLike | FrameLike | FrameLocatorLike;
@@ -122,6 +122,50 @@ export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: nu
   if (tag === "html" || tag === "body") return tag;
   const text = ((hit as HTMLElement).innerText || hit.getAttribute("aria-label") || hit.getAttribute("placeholder") || hit.getAttribute("title") || "").replace(/\s+/g, " ").trim();
   return text === "" ? tag : `${tag} ${JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}…` : text)}`;
+}
+
+/**
+ * Every element the page renders, by kind, with how many of each there are; and for a point of the viewport the kinds of the
+ * element there and of the ones around it (through slots and shadow hosts), the innermost first. A kind is what tells a block from
+ * another and never what it holds: its tag, and the project's test id where it has one, else its role and its class names. A state
+ * is part of it on purpose: a message that is `message streaming` until it is whole is one kind that goes and another that comes.
+ * A test id or a class name that holds a digit is numbered or generated (`message-42`, `css-1x2y3`): the next block has another, so
+ * it is left out. An element that is only faded out counts: an online dot that pulses would come and go with every beat.
+ * ponytail: the top document and its open shadow roots, where an iframe is one element and what it shows is not counted, and names
+ * told apart by a digit alone. Each frame's own elements, under its iframe's kind, if a product shows its results in one.
+ */
+export function kindsOf({ testIdAttribute, at }: { testIdAttribute: string; at?: { x: number; y: number } }): Kinds {
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- serialized into the page, so it must be self-contained
+  const told = (name: string): boolean => name !== "" && !/\d/.test(name);
+  const kindOf = (el: Element): string => {
+    const id = el.getAttribute(testIdAttribute) ?? "";
+    if (told(id)) return `${el.localName}[${testIdAttribute}=${JSON.stringify(id)}]`;
+    const role = el.getAttribute("role") ?? "";
+    return [el.localName, ...(told(role) ? [`[role=${JSON.stringify(role)}]`] : []), ...[...el.classList].filter(told).toSorted().map((name) => `.${CSS.escape(name)}`)].join("");
+  };
+  const counts: Record<string, number> = {};
+  const count = (root: Document | ShadowRoot): void => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot !== null) count(el.shadowRoot);
+      if (!el.checkVisibility({ visibilityProperty: true })) continue;
+      const kind = kindOf(el);
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+  };
+  count(document);
+  if (at === undefined) return { counts };
+  let hit = document.elementFromPoint(at.x, at.y);
+  for (let root = hit?.shadowRoot ?? null; root !== null; root = hit?.shadowRoot ?? null) {
+    // Text slotted into a shadow tree hit-tests as a host outside of it: only an element of the root goes deeper.
+    const inner = root.elementFromPoint(at.x, at.y);
+    if (inner === null || inner.getRootNode() !== root) break;
+    hit = inner;
+  }
+  const around: string[] = [];
+  for (let n: Node | null = hit; n !== null; n = (n as Element).assignedSlot ?? (n.nodeType === 11 ? (n as ShadowRoot).host : n.parentNode)) {
+    if (n.nodeType === 1) around.push(kindOf(n as Element));
+  }
+  return { counts, at: around };
 }
 
 /** Attribute and label hints for candidate locators. Runs in the page. */

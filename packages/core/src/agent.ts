@@ -166,6 +166,14 @@ export interface Film {
   frame(act: Act): void | Promise<void>;
 }
 
+/** A page's elements by kind: what tells a block from another (its tag, its test id, its role and class names), never what it holds. */
+export interface Kinds {
+  /** How many of each kind the page renders. */
+  counts: Record<string, number>;
+  /** For a point: the kinds of the element there and of the ones around it, the innermost first. */
+  at?: string[];
+}
+
 /** What a browser or a native engine must provide. */
 export interface Engine {
   snapshot(): Promise<Snapshot>;
@@ -189,6 +197,12 @@ export interface Engine {
    * Enter as it reads a click on its button. An engine without it (a native app has no form) is not asked.
    */
   submits?(ref: string, snapshot: Snapshot): Promise<string[]>;
+  /**
+   * The page's elements by kind, with how many of each it renders, and what is at a point in page units: how an assert with a
+   * timeout tells that a result has come, whatever the result holds. An engine without it (a native app) is not asked, and such an
+   * assert goes by the words on the screen.
+   */
+  kinds?(at?: { x: number; y: number }): Promise<Kinds>;
 }
 
 export interface AgentOptions {

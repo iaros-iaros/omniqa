@@ -1,8 +1,8 @@
 import { resolve, sep } from "node:path";
 import type { FrameLike, LocatorLike, PageLike, RequestLike } from "./driver.ts";
-import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
+import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Kinds, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
-import { cssPathOf, describeElement, frameRoot, hitTest, isDisabled, readNow, resolveTarget } from "./locators.ts";
+import { cssPathOf, describeElement, frameRoot, hitTest, isDisabled, kindsOf, readNow, resolveTarget } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
 import { takeSnapshot, type WebSnapshot } from "./snapshot.ts";
 
@@ -351,6 +351,17 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     async pending(): Promise<boolean> {
       const now = page.mainFrame().documentId;
       return [...asked].some(([request, document]) => request.isNavigationRequest() || document === now);
+    },
+
+    async kinds(at?: { x: number; y: number }): Promise<Kinds> {
+      for (const until = Date.now() + missTimeout; ; await settle()) {
+        try {
+          return await page.evaluate(kindsOf, { testIdAttribute: opts.testIdAttribute, at });
+        } catch (err) {
+          // The page went elsewhere under the question: it is asked again there, as its snapshot is.
+          if (!/Execution context was destroyed/.test((err as Error).message) || Date.now() >= until) throw err;
+        }
+      }
     },
   };
 }

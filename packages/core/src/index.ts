@@ -15,7 +15,7 @@ export type { ModelRequest, ModelClient, Models, Usage } from "./model.ts";
 export { VERBS, RECORDINGS_DIR, GAP, stepKey, normalizeText, fingerprintHolds, gapped, gapPattern, matchesAround, sameTarget, describeTarget, describeAction, targetName, recordingPath, openRecording, mergeRecordings } from "./recording.ts";
 export type { Verb, Target, Fingerprint, Action, Reaction, DoEntry, AssertEntry, Entry, StoredDoEntry, StoredAssertEntry, StoredEntry, Recording, RecordingProject, RecordingStore } from "./recording.ts";
 export { createAgent, pngSize, PointRefused, refusePoint, deviceNote, deniedBy, actionTexts, mutates, actionMutates, sameAction, divergence, reactionOf, READ_ONLY_VERBS, READ_ONLY_SYSTEM, OVERLAY_HINT, executorPrompt, reviewerPrompt, verifierPrompt, askPrompt, renderHits, elementLine, ReplayMiss, DECISION_SCHEMA, VERDICT_SCHEMA, VERIFICATION_SCHEMA, ANSWER_SCHEMA, EXECUTOR_SYSTEM, SEARCH_VERB, REVIEWER_SYSTEM, VERIFIER_SYSTEM, ASK_SYSTEM, DEFAULT_STEP_BUDGET, WORK_WAIT } from "./agent.ts";
-export type { SnapshotElement, Snapshot, Screenshot, Picture, Act, Film, Decision, Verdict, Verification, Answer, Engine, AgentOptions, Agent, AssertOptions } from "./agent.ts";
+export type { SnapshotElement, Snapshot, Screenshot, Picture, Act, Film, Decision, Verdict, Verification, Answer, Kinds, Engine, AgentOptions, Agent, AssertOptions } from "./agent.ts";
 export { KNOWLEDGE_DIR, INDEX_FILE, chunkMarkdown, ftsQuery, buildIndex, openIndex } from "./search.ts";
 export type { Chunk, Hit, Search } from "./search.ts";
 export { createMemory } from "./memory.ts";
