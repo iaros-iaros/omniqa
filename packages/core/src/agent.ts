@@ -196,8 +196,13 @@ export interface Engine {
   screenshot(maxEdge: number): Promise<Screenshot>;
   /** Execute a decision against the element it names and return the action to record, with locator candidates. Its x and y arrive in page units (the agent has divided the model's point by the screenshot's scale); a point that does not land on the element throws PointRefused before anything runs, the point given back at the last screenshot's scale, so perform must follow the screenshot the decision was planned on. */
   perform(decision: Decision, snapshot: Snapshot): Promise<Action>;
-  /** Re-execute a recorded action. Throws ReplayMiss when it cannot find the element. */
-  replay(action: Action): Promise<void>;
+  /**
+   * Re-execute a recorded action. Throws ReplayMiss when it cannot find the element. `before` is called when the action lands: once
+   * its element is there and takes it, right before anything is done to it, and again where the action is tried again. An assert
+   * counts from the page as it is then: what came while the engine waited for the element is none of the action's doing. With an
+   * engine that does not call it, an assert counts from the page the step began on.
+   */
+  replay(action: Action, before?: () => Promise<unknown>): Promise<void>;
   /**
    * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action whose
    * recording waited for the page. Throws ReplayMiss when the element has not come by then; one that is still disabled is left
@@ -915,7 +920,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     }
   }
 
-  /** Whether an assert will count from the page a recorded step begins on: the recording has one by what appeared before the next step that acts, or has nothing for the step right after it, and the model may record one there. */
+  /** Whether an assert will count from a recorded step: the recording has one by what appeared before the next step that acts, or has nothing for the step right after it, and the model may record one there. */
   function countedFrom(index: number): boolean {
     for (let i = index + 1; store.at !== undefined; i++) {
       const next = store.at(title, i);
@@ -1106,7 +1111,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // Its time comes before the page is read: work that ends meanwhile would pass for the answer to a click that did nothing.
         if (patient && action.targets !== undefined && engine.ready !== undefined) await waiting(workTimeout, async () => engine.ready?.(action, workTimeout));
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
-        await engine.replay(action);
+        // The step's first action that acts has the page counted once more when it lands: a chat said hello while the replay waited
+        // for its message field, and the greeting passed for the reply.
+        await engine.replay(action, starting && !PASSIVE.has(action.verb) ? count : undefined);
       } catch (err) {
         if (err instanceof ReplayMiss || borrowed) return { seen, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
         throw err;
@@ -1215,7 +1222,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       starting = true;
       // A replay is on a page before the page has its data: the step before was over once the address changed, and the greeting a
       // chat shows a moment later would count as the reply. So a recorded step that an assert will count from begins once the page
-      // has its answers and stands still. One that is planned has a model to think first, and is counted until it acts.
+      // has its answers and stands still, and counts again when its first action lands. One that is planned has a model to think
+      // first, and is counted until it acts.
       const counted = engine.kinds !== undefined && replayOn && store.get(title, stepKey(index, intent)) !== undefined && countedFrom(index);
       calls = 0;
       running = { at: where(n, intent) };

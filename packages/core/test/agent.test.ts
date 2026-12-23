@@ -663,9 +663,10 @@ const TALK = moments([-1, "Hello", "main.chat div.left p"], [0, "Hello\nDo you s
  * A chat on the test's own clock: the message is sent, then the reply asserted. `page` says what is shown so many ms after the
  * message was sent (-1 before) and so many after the chat was opened. A model takes two seconds; the verifier goes by the words it
  * is shown, a reply being there once they say `Reply`, and points at an element that is of the kinds `around` it, innermost first;
- * its first `blind` looks do not see one.
+ * its first `blind` looks do not see one. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
+ * waits for it, and then does what the agent wants done `before` it, as the web engine does.
  */
-function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; pending?: () => boolean; timeout?: number; counts?: boolean; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
+function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
   return onClock(async () => {
     let sent: number | undefined;
     const now = () => shown(sent === undefined ? -1 : Date.now() - sent, Date.now());
@@ -679,7 +680,13 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
         send();
         return { verb: "click", targets: [{ kind: "text", value: "Send" }], fingerprint: { tag: "button", text: "Send" } };
       },
-      async replay(action) { if (action.verb !== "scroll") send(); },
+      async replay(action, before) {
+        if (action.verb === "scroll" || action.verb === "wait") return;
+        const shut = (o.opens ?? 0) - Date.now();
+        if (shut > 0) await new Promise((resolve) => setTimeout(resolve, shut));
+        await before?.();
+        send();
+      },
       ...(o.pending === undefined ? {} : { pending: async () => (o.pending as () => boolean)() }),
       ...(o.counts === false ? {} : {
         async kinds(at) {
@@ -876,6 +883,47 @@ test("a replay counts from a page at rest: what the page before the message stil
   const barred = await chat(opening(3_000), { ...cached, data: { t: { [SENT]: data.t![SENT]! } } });
   assert.match(barred.ended, /no recording for step 2/);
   assert.equal(barred.sent, 0);
+});
+
+/** A chat whose assistant types for four seconds before it says hello, and types again once the message is sent; the reply comes so many ms after the message. */
+const greeting = (reply: number) => (since: number, now: number): Shown => {
+  if (since < 0) return now < 4_000 ? ["Chat", "main div.typing"] : ["Hi, I am Ann", "main div.left"];
+  return since < reply ? ["Hi, I am Ann\nDo you ship?", "main div.left div.right div.typing"] : ["Hi, I am Ann\nDo you ship?\nWe do", "main div.left div.right div.left"];
+};
+
+test("a replay counts from the page its first action finds: what comes while that action waits for its element is no result of it, with a recorded wait before it and without one", async () => {
+  // The message can be sent once the assistant has said hello. The page stands still long before, and the greeting passed for the reply of a product that gives none.
+  for (const first of [[], [{ verb: "wait" }]] as Action[][]) {
+    const data = talked("appeared: 1 × div.left; gone: div.typing");
+    (data.t![SENT] as DoEntry).actions.unshift(...first);
+    const cached = { explore: false, opens: 4_000, data };
+    const answered = await chat(greeting(20_000), cached);
+    assert.deepEqual([answered.ended, answered.sent, answered.at], ["passed", 4, 21]);
+    const never = await chat(greeting(Infinity), cached);
+    assert.match(never.ended, /: no new div\.left came within 180 s; /);
+  }
+});
+
+test("the page is counted at a step's first action that acts, right before it, and not at its scrolls and waits, nor at a later action, whose page has what the first one started", async () => {
+  const log: string[] = [];
+  const engine: Engine = {
+    ...fakeEngine([cartPage]).engine,
+    async replay(action, before) {
+      log.push(`${action.verb}?`);
+      await before?.();
+      log.push(`${action.verb}!`);
+    },
+    async kinds() {
+      log.push("counted");
+      return { counts: {} };
+    },
+  };
+  const [ONE, TWO] = ["write the message and send it", "close the chat"];
+  const click: Action = { verb: "click", reaction: "none" };
+  const a = agentWith({ pages: [], engine, explore: false, data: { t: { [stepKey(0, ONE)]: { intent: ONE, actions: [{ verb: "scroll" }, { verb: "wait" }, { verb: "fill", reaction: "none" }, click] }, [stepKey(1, TWO)]: { intent: TWO, actions: [click] } } } });
+  await a.agent.do(ONE);
+  await a.agent.do(TWO);
+  assert.deepEqual(log, ["counted", "scroll?", "scroll!", "wait?", "wait!", "fill?", "counted", "fill!", "click?", "click!", "counted", "click?", "counted", "click!"]);
 });
 
 test("a step that only scrolls or finds its goal reached starts nothing: an assert after it counts from the step before", async () => {

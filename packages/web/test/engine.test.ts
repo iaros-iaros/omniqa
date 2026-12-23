@@ -165,6 +165,36 @@ test("replay re-executes recorded actions and misses once the element changed", 
   await assert.rejects(engine.replay(actions[1]!), (e) => e instanceof ReplayMiss && /Store/.test(e.message));
 });
 
+/** A recorded action's element, by the name of its field in APP. */
+const formField = (name: string): Pick<Action, "targets"> => ({ targets: [{ kind: "css", value: `[name=${name}]` }] });
+
+test("a replayed action calls `before` once, on the page as the action finds it, whichever its verb and with an element or without one", async () => {
+  await page.goto("about:blank");
+  await page.setContent(APP);
+  /** What any of the actions below changes: the form's values, what was submitted, the focus and the address. */
+  const state = () => page.evaluate(() => {
+    const form = document.forms[0];
+    const values = form === undefined ? [] : [...new FormData(form)].map(([name, value]) => `${name}=${typeof value === "string" ? value : value.name}`);
+    return [...values, document.getElementById("out")?.textContent, (document.activeElement as HTMLInputElement | null)?.name, location.href];
+  });
+  for (const action of [
+    { verb: "fill", ...formField("name"), value: "Alice" },
+    { verb: "select", ...formField("country"), value: "Germany" },
+    { verb: "check", ...formField("agree") },
+    { verb: "upload", ...formField("avatar"), value: "fixtures/avatar.png" },
+    { verb: "click", targets: [{ kind: "text", value: "Save" }] },
+    { verb: "check", ...formField("agree"), value: "off" },
+    { verb: "press", ...formField("name"), value: "Enter" },
+    { verb: "press", value: "Tab" },
+    { verb: "navigate", value: "data:text/html,<h1>Elsewhere</h1>" },
+  ] as Action[]) {
+    const [found, seen] = [await state(), [] as unknown[]];
+    await engine.replay(action, async () => seen.push(await state()));
+    assert.deepEqual(seen, [found], JSON.stringify(action));
+    assert.notDeepEqual(await state(), found, JSON.stringify(action));
+  }
+});
+
 /** How long `ready` takes, given `ms`, for a recorded click on the button Continue. */
 async function untilReady(ms: number): Promise<number> {
   const click: Action = { verb: "click", targets: [{ kind: "role", role: "button", name: "Continue" }], fingerprint: { tag: "button", text: "Continue" } };

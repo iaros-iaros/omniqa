@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createAgent, stepKey, type Engine, type Entry, type ModelRequest, type RecordingStore } from "@omniqa/core";
+import { createAgent, DECISION_SCHEMA, stepKey, type DoEntry, type Engine, type Entry, type ModelRequest, type RecordingStore } from "@omniqa/core";
 import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { createWebEngine } from "../src/engine.ts";
 import { launchBrowser } from "./helpers.ts";
@@ -158,4 +158,87 @@ test("a reply is recorded as having come and by no word of it, and a run in whic
   assert.deepEqual(await run("Sorry, we are closed today and tomorrow", 60_000), []);
   await assert.rejects(run(undefined, 5_000), /^Error: recording stale at step 2 \("a reply to the message appeared"\): no new div\.left\.message came within 5 s; run with --heal or --allow-explore staging$/);
   assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
+});
+
+/**
+ * A chat whose assistant types for a second and a half before it says hello, and only then can a message be written and sent. The
+ * answer to it comes `answers` ms after the message, or when the test has the page `answer()`.
+ */
+const greeted = (answers?: number) => `<!doctype html><title>Chat</title><main><button id="new">New chat</button><section></section>
+<form hidden><input placeholder="Message" disabled> <button id="send" disabled>Send</button></form></main>
+<script>
+const [chat, form, field, button] = ["section", "form", "input", "#send"].map((css) => document.querySelector(css));
+const types = () => chat.insertAdjacentHTML("beforeend", '<div class="typing"><i class="dot"></i></div>');
+const says = (words) => { chat.querySelector(".typing").remove(); chat.insertAdjacentHTML("beforeend", '<div class="message">' + words + "</div>"); };
+window.answer = () => says("Reply: we do");
+document.querySelector("#new").onclick = () => { form.hidden = false; types(); setTimeout(() => { says("Hi, I am Ann"); field.disabled = button.disabled = false; }, 1500); };
+form.onsubmit = (event) => {
+  event.preventDefault();
+  chat.insertAdjacentHTML("beforeend", '<div class="mine">' + field.value + "</div>");
+  types();
+  ${answers === undefined ? "" : `setTimeout(answer, ${answers});`}
+};
+</script>`;
+
+test("a greeting that comes while a replayed step waits for the message field is not taken for the reply, where the recording waited there and where it did not: a chat that answers passes once it has, and one that never does fails", async () => {
+  const OPEN = "open a new chat";
+  const WRITE = "send the message hello";
+  const CONTROLS: Record<string, string> = { "New chat": "#new", Message: "input:enabled", Send: "#send" };
+  /** The three steps on a page of their own, and what the chat shows once they are over. Without a model it is a replay. */
+  const run = async (data: Record<string, Entry>, html: string, timeout: number, model?: (page: PageLike, request: ModelRequest) => Promise<unknown>): Promise<string> => {
+    const page = await browser.newPage();
+    await page.setContent(html);
+    const agent = createAgent({
+      engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir: "/" }),
+      models: { complete: async <T>(_role: string, request: ModelRequest) => (model === undefined ? Promise.reject(new Error("a cached run asks no model")) : ((await model(page, request)) as T)) },
+      store: { get: (_, k) => data[k], at: (_, i) => Object.entries(data).flatMap(([k, entry]) => (k.startsWith(`${i}:`) ? [entry] : [])), async set(_, k, entry) { data[k] = entry; } },
+      title: "t",
+      environment: "staging",
+      explore: model !== undefined,
+      // A page of nothing but dots has stood still for this long well before the assistant says hello.
+      stillTime: 300,
+      // What an assert has for its evidence at least, whatever its own timeout.
+      missTimeout: 2_000,
+      // The walk's wait looks at the page every sixtieth of this.
+      waitTimeout: 6_000,
+      report: () => undefined,
+    });
+    await agent.do(OPEN);
+    await agent.do(WRITE);
+    await agent.assert(REPLY, { timeout });
+    return page.locator("section").evaluate((chat: HTMLElement) => chat.innerText.replace(/\s+/g, " ").trim());
+  };
+  /** An executor that takes these decisions, and a verifier that has the chat answer once it has looked at it at work: the walk goes by what the page shows, not by a clock. */
+  const walk = (...script: [verb: string, control?: string, value?: string][]) => async (page: PageLike, { prompt, schema }: ModelRequest): Promise<unknown> => {
+    // The point is in the pixels of the screenshot.
+    const at = async (css: string) => {
+      const scale = Number(/^Screenshot: (\d+) × \d+ pixels$/m.exec(prompt)?.[1]) / (await page.evaluate(() => window.innerWidth));
+      const { x, y } = await middleOf(page, css);
+      return { x: Math.round(x * scale), y: Math.round(y * scale) };
+    };
+    const nowhere = { x: -1, y: -1 };
+    if (schema === DECISION_SCHEMA) {
+      const [verb, control, value = ""] = script.shift() ?? ["blocked"];
+      if (control !== undefined && verb !== "done") return { verb, ref: new RegExp(`^(e\\d+) \\| \\w+ \\| ${control}`, "m").exec(prompt)?.[1] ?? "", value, reason: "because", ...(await at(CONTROLS[control]!)) };
+      // The next step finds the control there and enabled.
+      if (control !== undefined) await page.locator(CONTROLS[control]!).waitFor();
+      return { verb, ref: "", value, reason: "because", ...nowhere };
+    }
+    if (prompt.includes("Reply")) return { holds: true, pending: false, evidence: "Reply: we do", reasoning: "a reply is there", ...(await at(".message")) };
+    await page.evaluate(() => (window as unknown as { answer(): void }).answer());
+    return { holds: false, pending: true, evidence: "", reasoning: "dots", ...nowhere };
+  };
+  const write: Parameters<typeof walk> = [["fill", "Message", "hello"], ["click", "Send"], ["done"]];
+  for (const [verbs, model] of [
+    ["wait, fill, click", walk(["click", "New chat"], ["done"], ["wait"], ...write)],
+    ["fill, click", walk(["click", "New chat"], ["done", "Message"], ...write)],
+  ] as const) {
+    const data: Record<string, Entry> = {};
+    await run(data, greeted(), 60_000, model);
+    assert.equal((data[stepKey(1, WRITE)] as DoEntry).actions.map((action) => action.verb).join(", "), verbs);
+    assert.deepEqual(data[stepKey(2, REPLY)], { claim: REPLY, evidence: "appeared: 1 × div.message; gone: div.typing, i.dot" });
+    const [answered, never] = await Promise.all([run(data, greeted(600), 60_000), run(data, greeted(), 2_000).catch((err: Error) => err.message)]);
+    assert.equal(answered, "Hi, I am Ann hello Reply: we do", `recorded as ${verbs}: over once the reply was there`);
+    assert.equal(never, 'recording stale at step 3 ("a reply to the message appeared"): no new div.message came within 2 s; run with --heal or --allow-explore staging', `recorded as ${verbs}`);
+  }
 });

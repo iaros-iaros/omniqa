@@ -142,31 +142,32 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     return box === null ? null : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
 
-  async function act(locator: LocatorLike, verb: Verb, value: string): Promise<void> {
+  /** `before` is a replay's: what the agent does once the element takes the action, right before it lands. */
+  async function act(locator: LocatorLike, verb: Verb, value: string, before?: () => Promise<unknown>): Promise<void> {
     asked.clear();
     try {
       switch (verb) {
         case "click":
-          return await locator.click({ timeout });
+          return await locator.click({ timeout, before });
         case "fill":
-          return await locator.fill(value, { timeout });
+          return await locator.fill(value, { timeout, before });
         case "select":
-          await locator.selectOption({ label: value }, { timeout });
+          await locator.selectOption({ label: value }, { timeout, before });
           return;
         case "check":
-          if (value === "off") return await locator.uncheck({ timeout });
+          if (value === "off") return await locator.uncheck({ timeout, before });
           // Playwright's check clicks and then reads the state again. A page that swaps a chosen option for its summary has taken
           // the element away by then: that read waited out the timeout and failed an action that was done, and the step was
           // planned again on a page already past it. So the click is made here, and the state is read again only where the
           // element is still on the page.
           if (await locator.isChecked({ timeout })) return;
-          await locator.click({ timeout });
+          await locator.click({ timeout, before });
           if ((await locator.count()) === 1 && (await locator.isChecked({ timeout: 1_000 }).catch(() => true)) === false) throw new Error("locator.check: Clicking the checkbox did not change its state");
           return;
         case "press":
-          return await locator.press(value, { timeout });
+          return await locator.press(value, { timeout, before });
         case "upload":
-          return await locator.setInputFiles(uploadFile(value), { timeout });
+          return await locator.setInputFiles(uploadFile(value), { timeout, before });
         default:
           throw new Error(`${verb} does not act on an element`);
       }
@@ -179,8 +180,9 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     }
   }
 
-  async function pageAction(verb: Verb, value: string): Promise<Action> {
+  async function pageAction(verb: Verb, value: string, before?: () => Promise<unknown>): Promise<Action> {
     await shoot({ verb, ...valued(value) });
+    await before?.();
     asked.clear();
     switch (verb) {
       case "navigate":
@@ -327,14 +329,14 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       return action;
     },
 
-    async replay(action: Action): Promise<void> {
+    async replay(action: Action, before?: () => Promise<unknown>): Promise<void> {
       if (action.targets === undefined) {
-        await pageAction(action.verb, action.value ?? "");
+        await pageAction(action.verb, action.value ?? "", before);
       } else {
         const locator = await resolveTarget(frameRoot(page, action.frame), action.targets, action.fingerprint, opts.testIdAttribute, missTimeout);
         const name = targetName(action.targets);
         await shoot({ verb: action.verb, ...valued(action.value ?? ""), ...(name === undefined ? {} : { name }) }, await middle(locator));
-        await act(locator, action.verb, action.value ?? "");
+        await act(locator, action.verb, action.value ?? "", before);
       }
       await settle();
     },
