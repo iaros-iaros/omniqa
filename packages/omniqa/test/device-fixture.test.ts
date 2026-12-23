@@ -64,7 +64,7 @@ test("a device project runs the agent over the device engine: first run records 
 
   const healed = await run({ RENAMED: "1" });
   assert.equal(healed.code, 0, healed.stdout + healed.stderr);
-  assert.match(healed.stdout, /\n {9}healed {2}step 1 on ios after 3 model calls \(test rot: same flow, new label\)\n/);
+  assert.match(healed.stdout, /\n {9}healed {2}step 1 on ios after 2 model calls \(test rot: same flow, new label\)\n/);
 });
 
 test("a failing test on a device project leaves a screenshot in test-results", async () => {

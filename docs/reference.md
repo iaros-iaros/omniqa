@@ -1454,7 +1454,7 @@ each: a project it set up keeps its agentic runs until that line is changed.
 With a device's `replay` at `false` (`replay: { desktop: false }`; `replay: false` for every device, or
 `omniqa test --no-replay` for one run) its runs are agentic: every `agent.do` plans through the executor and every `agent.assert`
 is checked by the verifier on every run: one executor call for each action of an `agent.do` step that repeats its recording
-(two or more for a step that has none yet or departs from it: its actions, then done) and one verifier call per
+(two or more for a step that has none yet or does something else: its actions, then done) and one verifier call per
 `agent.assert`, about 2 to 4 model calls per e2e test (roughly 1 to 2 cents each at OpenRouter's prices for Sonnet 5.5)
 instead of 0. On a real product's production suite, 8 e2e tests took 18 calls in a run (27 while every step still cost a call
 to hear that it was done). Measured before that: on another suite, 11 e2e tests took 31 calls and about 40 seconds with 6
@@ -1462,17 +1462,24 @@ workers per agentic run, against 0 calls and 20 seconds replayed. API tests and 
 
 The recordings stay the reference. Where a step that has one must be planned again, after a miss or on an agentic run, the
 executor is shown how it was recorded (its actions in order, each element by every locator that finds it, those this run has
-done marked) and told to do the same where the page still offers it: of several controls that fit the step's words it is to
-take the recorded one. A step whose fresh plan repeats its recording (a recorded locator candidate resolves to the
-element the executor chose, its fingerprint holding the way replay checks it; scrolls and waits aside; a click and a check of
-the same radio or checkbox are one action, since a model takes either to select it, and a value a model answers with a
-click counts for nothing, since a click reads none) ends there: the executor is not asked
-whether anything is left to do, so it cannot go on into the next step or add an action nothing needs, and the recording
-is left alone. (A recording that ended in a wait is repeated with it: the executor is asked once more, and waits where the
-page is still working.) Where the product now needs one more action in that step, the next step meets the page as it was left and
-is healed there. A step that does not goes to the reviewer exactly as a replay miss does (but for a new test's
+done marked: an action on the element a recorded locator finds is done, whatever that element reads today) and told to do the
+same where the page still offers it: of several controls that fit the step's words it is to take the recorded one. The
+step's words come first: where they describe another element than a recorded line does (the step says the first item of a
+list and the recorded one is the second today; the step names an item and its recorded place has another), the executor is
+to act on the one they describe. On the web
+it is told too, before each decision, which row of the table the locators of an action still to do find on the page now, and
+what that row says today: where a list has a new first item, the place of the recorded one has other words, and its old words
+are on the row below. A step whose fresh plan has done each recorded action on the element its recording leads to (a recorded
+locator candidate resolves to the element the executor chose; scrolls and waits aside; a click and a check of the same radio
+or checkbox are one action, since a model takes either to select it, and a value a model answers with a click counts for
+nothing, since a click reads none) ends there: the executor is not asked whether anything is left to do, so it cannot go on
+into the next step or add an action nothing needs. (A recording that ended in a wait is repeated with it: the executor is
+asked once more, and waits where the page is still working.) Where the product now needs one more action in that step, the
+next step meets the page as it was left and is healed there. Where each of those elements has its fingerprint too, the way
+replay checks it, the plan repeats the recording, which is left alone. A step whose plan does not repeat it, one whose
+element reads other words today among them, goes to the reviewer exactly as a replay miss does (but for a new test's
 [first run on another device](#the-devices-of-a-test), which records it as that device's own): test rot rewrites the
-recording (under the test: `healed  step 2 on desktop after 3 model calls (test rot: …)` with `this run planned the step afresh
+recording (under the test: `healed  step 2 on desktop after 2 model calls (test rot: …)` with `this run planned the step afresh
 and differs from the recording at action 1: …`), a behaviour change fails the test, unsure fails and asks for a human. The
 reviewer is shown each element by every locator that finds it (its role and name, its text, its css path) and, for each
 recorded action the plan did not repeat, whether a recorded locator still finds an element the plan acted on. An element
@@ -1545,8 +1552,8 @@ Tests  desktop on production (production tier)
     ✓  shop-1: A guest adds a widget to the cart and sees it         4.2s    5 calls
        there
          recorded  steps 1 and 2
-    ✓  shop-2: A guest renames the cart                              6.5s    3 calls
-         healed  step 1 on desktop after 3 model calls (test rot: same flow, new
+    ✓  shop-2: A guest renames the cart                              6.5s    2 calls
+         healed  step 1 on desktop after 2 model calls (test rot: same flow, new
                  label)
                    replay missed action 1: no element matches role button "Rename"
                    - click role button "Rename"
@@ -1571,7 +1578,7 @@ Summary
 
   Tests        3 passed · 1 failed · 1 skipped
   Time         14.3 s
-  Model calls  12
+  Model calls  11
   Explored     7 steps on production, a production-tier environment
   Report       report/index.html
 ```

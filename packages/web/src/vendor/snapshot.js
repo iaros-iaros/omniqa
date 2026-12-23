@@ -29,7 +29,8 @@
 // the CDP freshness guards and markers are gone because Playwright checks actionability itself; a visible
 // iframe of another origin is reported as a hole, for the driver to fill with that frame's own snapshot; an element that
 // is no control by its markup and shows the hand cursor (a div with a click handler) is listed with role "clickable"; a
-// disabled control is listed too, with `enabled: false`, where the original left it out.
+// disabled control is listed too, with `enabled: false`, where the original left it out; the selector of a control is
+// kept beside the node cache (`controls`).
 
 /**
  * Numbered table of visible interactive elements plus the visible text of the page. Runs inside the page.
@@ -46,7 +47,8 @@ export function snapshot() {
   if (!document.body) return null;
   // The table itself holds 250 rows: which of more it keeps is snapshot.ts's to say.
   const MAX_ELEMENTS = 1000, MAX_TEXT = 6000;
-  const cacheOf = (win) => (win.__omniqa ||= { ids: new WeakMap(), nodes: new Map(), next: 1 });
+  // `controls` is what makes an element a control below (`selector`), for a question asked of the page after this script has run.
+  const cacheOf = (win) => (win.__omniqa ||= { ids: new WeakMap(), nodes: new Map(), next: 1, controls: selector });
   const identity = (e) => {
     const cache = cacheOf(e.ownerDocument.defaultView);
     if (!cache.ids.has(e)) cache.ids.set(e, cache.next++);

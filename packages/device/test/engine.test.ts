@@ -316,8 +316,9 @@ test("a first run on the fake device records every step with device candidates, 
   assert.deepEqual(replay.reports, []);
 
   const healed = await run(data, { renamed: true });
-  assert.deepEqual(healed.calls.map((c) => c.role), ["executor", "executor", "reviewer"]);
-  assert.match(healed.reports[0]!, /^omniqa: healed step 1 \("click \\"Add\\""\) on ios after 3 model calls \(test rot: same flow, new label\)\n  replay missed action 1: no candidate matched: role button "Add" matched 0; text "Add" matched 0; css "other\[1\]\/navigation-bar\[1\]\/button\[2\]" matched a button "Add contact"\n/);
+  // The button is where it was recorded, under another name: one click there is the step done, and the reviewer has the name.
+  assert.deepEqual(healed.calls.map((c) => c.role), ["executor", "reviewer"]);
+  assert.match(healed.reports[0]!, /^omniqa: healed step 1 \("click \\"Add\\""\) on ios after 2 model calls \(test rot: same flow, new label\)\n  replay missed action 1: no candidate matched: role button "Add" matched 0; text "Add" matched 0; css "other\[1\]\/navigation-bar\[1\]\/button\[2\]" matched a button "Add contact"\n/);
   assert.equal((data.t![stepKey(0, STEPS[0])] as { actions: Action[] }).actions[0]?.fingerprint?.text, "Add contact");
   assert.equal(healed.client.contacts.at(-1), "Ada Lovelace");
 

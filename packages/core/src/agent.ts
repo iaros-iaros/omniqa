@@ -209,6 +209,14 @@ export interface Engine {
    * to `replay`, which says so. An engine without it is not asked, and finds the element in the time it gives any other.
    */
   ready?(action: Action, ms: number): Promise<void>;
+  /**
+   * For each recorded action, in order, the `ref` of the row of `snapshot` its recorded locators find on the page as it is, whatever
+   * that row's words are today: undefined for an action without targets, where no candidate finds one element, and where that element
+   * is no row of this snapshot. Asked before each decision of a step that has a recording: the table has no css path, so an executor
+   * shown one could only guess which row it is. A hint: an engine that cannot say fails no step. One without it (a native app) is
+   * not asked, and the executor is shown the recording alone.
+   */
+  finds?(actions: Action[], snapshot: Snapshot): Promise<(string | undefined)[]>;
   /** Whether a request the page made since the last action has no answer yet: the page is still working on it. An engine without it (a native app's requests are not seen) is not asked. */
   pending?(): Promise<boolean>;
   /**
@@ -319,7 +327,7 @@ export const EXECUTOR_SYSTEM = `You operate a web page through a test runner to 
 You see a screenshot of the page as it is on screen, a numbered table of its interactive elements and its visible text. Reply with exactly one JSON action.
 Verbs: click (ref) | fill (ref, value = text to type, replacing the field) | select (ref, value = option label) | check (ref; value "off" to uncheck) | press (value = key such as Enter; ref optional) | upload (ref, value = file path) | navigate (value = url) | scroll (value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page) | wait (the page is still working: you are asked again once it has changed and come to rest, a minute at most) | done (the step is fully completed) | blocked (reason = why it cannot be completed on this page).
 Points: the table has no positions; the screenshot shows where things are. An action on an element (click, fill, select, check, upload, and press with a ref) also answers x and y, the centre of that element as you see it in the screenshot, in the screenshot's pixels from its top-left corner: it runs only when a click there lands on that element. Every other action answers x = -1 and y = -1. An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point.
-Rules: use refs from the table only. One action per reply. Take the most direct route. Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there. Say done as soon as the step's intent is satisfied, not before. A step that names one control is done once that control was used and the page has answered: never go on to what the answer brings (a button of the dialog that opened, a control of the next page), however close its name is to this step's words. That is the next step's. Say blocked instead of guessing when nothing on the page serves the intent. Do not repeat an action from the taken list unless the page changed. Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them. Act otherwise only where it does not, and what you did in place of a recorded action stands for it. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working. When the control a step names changed nothing on the page, do not reach the step's goal another way (another control, a scroll to where it would have led, a navigate to its address): answer blocked. A row marked disabled cannot be acted on. While the page is still working (it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did), answer wait, again if it still is, never blocked and never another control. Where the control is disabled because the page needs something first (a field to fill, a box to tick), do that.`;
+Rules: use refs from the table only. One action per reply. Take the most direct route. Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there. Say done as soon as the step's intent is satisfied, not before. A step that names one control is done once that control was used and the page has answered: never go on to what the answer brings (a button of the dialog that opened, a control of the next page), however close its name is to this step's words. That is the next step's. Say blocked instead of guessing when nothing on the page serves the intent. Do not repeat an action from the taken list unless the page changed. Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them. Act otherwise only where it does not, and what you did in place of a recorded action stands for it. The step's words say which element is meant, the recording only how it was reached: where the words describe another element of this page than a recorded line does (the step says the first item of a list and the recorded one is not the first today; the step names an item and the recorded place holds another), act on the one the words describe. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working. When the control a step names changed nothing on the page, do not reach the step's goal another way (another control, a scroll to where it would have led, a navigate to its address): answer blocked. A row marked disabled cannot be acted on. While the page is still working (it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did), answer wait, again if it still is, never blocked and never another control. Where the control is disabled because the page needs something first (a field to fill, a box to tick), do that.`;
 
 /** Added to the executor's verb list when a knowledge index is available. */
 export const SEARCH_VERB = `search (value = keywords): look up the product knowledge base (repo maps, crawled pages, memories of earlier runs); the hits appear in your next prompt. Use it when the page does not show how to reach the intent. Do not search twice for the same words.`;
@@ -551,8 +559,8 @@ function lastAction(previous: Snapshot, now: Snapshot): string {
   return reaction === "screen" ? "Last action: the address stayed and what is on screen changed" : "Last action: nothing on the page changed";
 }
 
-function numbered(actions: Action[], describe: (action: Action) => string = describeAction): string[] {
-  return actions.length === 0 ? ["none"] : actions.map((a, i) => `${i + 1}. ${describe(a)}`);
+function numbered(actions: Action[], describe: (action: Action, index: number) => string = describeAction): string[] {
+  return actions.length === 0 ? ["none"] : actions.map((a, i) => `${i + 1}. ${describe(a, i)}`);
 }
 
 /** An action with every candidate that finds its element, where `describeAction` names the first alone. */
@@ -583,30 +591,42 @@ function ties(recorded: Action[], replanned: Action[]): string[] {
 }
 
 /**
- * A step's recorded actions as the executor is shown them: each element by every locator, as the reviewer reads it, and by its words
- * where no locator holds any. One of several controls alike is recorded by its test id or its place in the page alone, and the table
- * shows neither. An action the step has done is marked, and one taken marks one recorded. By their number alone the menu a phone
- * opens first would pass for the link behind it, and the step could end before the link was clicked.
+ * A step's recorded actions as the executor is shown them, under their heading: each element by every locator, as the reviewer reads
+ * it, and by its words where no locator holds any. One of several controls alike is recorded by its test id or its place in the page
+ * alone, and the table shows neither. An action the step has done is marked, and one taken marks one recorded. By their number alone
+ * the menu a phone opens first would pass for the link behind it, and the step could end before the link was clicked. Done is an
+ * action on an element a recorded locator finds, whatever that element reads today (`placeOf`): a line left open after the click on
+ * a list's new first item reads as still to do, on the neighbour that has the old words.
+ * An action still to do names the row its locators find now (`rows`, by their refs), and its words are then said to be the recorded
+ * ones. On a list that has a new first item the old words are a neighbour's: shown those and a css path alone, an executor took the
+ * neighbour in five tries of twelve, and in three it reasoned about which row was meant until its answer was cut off.
+ * The heading puts the step's words before a recorded line, as the executor's rules do: told only to do as recorded, an executor
+ * opened the project a recording names, the second today, in twelve tries of twelve of a step that says the first.
  */
-function recordedLines(recorded: Action[], taken: Action[]): string[] {
+function recordedLines(recorded: Action[], taken: Action[], snapshot: Snapshot, rows: (string | undefined)[]): string[] {
   const left = taken.filter((a) => !PASSIVE.has(a.verb));
-  return numbered(recorded, (was) => {
-    const at = left.findIndex((a) => sameAction(was, a));
+  let told = "";
+  const lines = numbered(recorded, (was, i) => {
+    const at = left.findIndex((a) => sameAction(placeOf(was), a));
     if (at !== -1) left.splice(at, 1);
+    const row = at === -1 ? snapshot.elements.find((e) => e.ref === rows[i]) : undefined;
+    if (row !== undefined) told = `; a line's "now" is the row its recorded locators find on this page`;
     const words = targetName(was.targets ?? []) === undefined ? (was.fingerprint?.text ?? "") : "";
-    return `${withLocators(was)}${words === "" ? "" : ` (named ${JSON.stringify(words)})`}${at === -1 ? "" : " | done already"}`;
+    const named = words === "" ? "" : ` (named ${JSON.stringify(words)}${row === undefined ? "" : " when recorded"})`;
+    return `${withLocators(was)}${named}${at === -1 ? "" : " | done already"}${row === undefined ? "" : ` | now ${row.ref} ${JSON.stringify(row.name)}`}`;
   });
+  return [`How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not or where the step's words describe another element; wait only while the page is still working${told}):`, ...lines];
 }
 
 /**
  * `previous` is the page the last action was performed on: without it the model cannot tell whether that action already did its job. `screenshot` is the size of the screenshot sent along, stated up front: the model answers its points in those pixels.
- * `recorded` is how the step was recorded: by the step's words alone, a later run took another control that fits them than the recording has, and the reviewer failed a step that worked.
+ * `recorded` is how the step was recorded: by the step's words alone, a later run took another control that fits them than the recording has, and the reviewer failed a step that worked. `rows` is the row of `snapshot` each of those actions is on now, by its ref (`Engine.finds`).
  */
-export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number }, recorded: Action[] = []): string {
+export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number }, recorded: Action[] = [], rows: (string | undefined)[] = []): string {
   return [
     `Step: ${intent}`,
     ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]),
-    ...(recorded.length === 0 ? [] : ["How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not; wait only while the page is still working):", ...recordedLines(recorded, taken)]),
+    ...(recorded.length === 0 ? [] : recordedLines(recorded, taken, snapshot, rows)),
     "Actions taken so far in this step:",
     ...numbered(taken),
     ...(previous === undefined ? [] : [lastAction(previous, snapshot)]),
@@ -671,6 +691,16 @@ export function sameAction(recorded: Action, planned: Action): boolean {
 
 /** Scrolling and waiting are how the executor got to an element, not what the step did. */
 const PASSIVE = new Set<Verb>(["scroll", "wait"]);
+
+/**
+ * A recorded action by its place alone: `sameAction` then asks only whether a recorded locator finds the element that was acted on,
+ * whatever it reads today. What the step has done of its recording is said by that. What the element reads is the reviewer's
+ * question, which a plan held to the whole action (`divergence` of the recording itself) is sent to.
+ * ponytail: by the locators the two actions share. A card recorded by its place and acted on today by words that one element inside
+ * it shows (or the other way round) shares none, and is not seen as done, as before: the row `Engine.finds` answered, kept beside
+ * the plan, if a step is asked on for that.
+ */
+const placeOf = (recorded: Action): Action => ({ ...recorded, fingerprint: undefined });
 
 const REACTED: Record<Exclude<Reaction, "none">, string> = { address: "changed the page's address", screen: "changed what is on screen" };
 
@@ -972,9 +1002,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   const borrows = (key: string): boolean => o.firstRun === true && store.owns?.(title, key) === false;
 
   /**
-   * Plans the step on the page as it is, `taken` done already. The executor is shown how the step was recorded, and an action that
-   * repeats the recording is held to its reaction; with a `borrowed` one (`borrows`) it keeps the reaction it gets. `previous` is the
-   * page the last of `taken` was done on, where the executor needs to know what that did.
+   * Plans the step on the page as it is, `taken` done already. The executor is shown how the step was recorded, with the row each of
+   * its actions is on now, and an action that repeats the recording is held to its reaction; with a `borrowed` one (`borrows`) it keeps
+   * the reaction it gets. `previous` is the page the last of `taken` was done on, where the executor needs to know what that did.
    */
   async function plan(intent: string, taken: Action[], recorded: Action[] = [], borrowed = false, previous?: Snapshot): Promise<Outcome> {
     const actions = [...taken];
@@ -1004,7 +1034,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         return { status: "blocked", actions, reason, denied: reason };
       }
       const { width, height } = pngSize(shot.png);
-      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }, recorded), schema: DECISION_SCHEMA, images: [shot.png] });
+      // Asked for each decision, of the table it reads: a ref is another row's once the page has changed.
+      const rows = recorded.length === 0 ? undefined : await engine.finds?.(recorded, snapshot).catch(() => undefined);
+      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }, recorded, rows), schema: DECISION_SCHEMA, images: [shot.png] });
       if (decision.verb === "done") return { status: "done", actions };
       if (decision.verb === "blocked") return { status: "blocked", actions, reason: decision.reason };
       if (decision.verb === "search") {
@@ -1095,8 +1127,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // which the comparison then took for a change; and every step cost a call to hear "done". Where the product now needs one
       // more action here, the next step meets the page as that leaves it, and is healed there. A recording that ended in a wait is
       // repeated with that wait: the executor is asked whether the page still works, or an assert that comes next would look at once
-      // for a result the recorded run had stayed for.
-      if (held.length > 0 && (action.verb === "wait" || recorded.at(-1)?.verb !== "wait") && divergence(held, actions) === undefined) return { status: "done", actions };
+      // for a result the recorded run had stayed for. Repeated is said of the places (`placeOf`): an element that reads other words
+      // today (a list's new first item) is the reviewer's to judge, after the step, and the executor has no more to do on it either.
+      // Asked there, it clicked a look-alike behind the dialog its click had closed in two tries of twelve.
+      if (held.length > 0 && (action.verb === "wait" || recorded.at(-1)?.verb !== "wait") && divergence(held.map(placeOf), actions) === undefined) return { status: "done", actions };
       lastError = undefined;
       previous = snapshot;
     }
