@@ -29,12 +29,12 @@ test("omniqa_open on a device project opens the app through agent-device, do and
   assert.match(s.banner, /^opened staging \(ios com\.apple\.MobileAddressBook\) on ios; title "adds a contact"; explore on\nPage: ios:\/\/com\.apple\.MobileAddressBook\/Contacts — Contacts$/);
   assert.equal(client.calls[0], "open com.apple.MobileAddressBook relaunch");
   const did = await s.do('click "Add"');
-  assert.match(did, /^omniqa: recorded step 1 \("click \\"Add\\""\) on ios: 2 model calls\n1\. click role button "Add"\nPage: ios:\/\/com\.apple\.MobileAddressBook\/New Contact — New Contact$/);
+  assert.match(did, /^omniqa: recorded step 1 \("click \\"Add\\""\) on ios: 2 model calls\n1\. click button "Add"\nPage: ios:\/\/com\.apple\.MobileAddressBook\/New Contact — New Contact$/);
   assert.match(await s.snapshot(), /\ne\d+ \| button \| Done \| disabled\n/);
   assert.match(await s.assert("the New Contact form is shown"), /^omniqa: verified step 2 .*\nholds: "New Contact"$/);
   const out = await s.close();
   assert.match(out, /test\("adds a contact"/);
-  assert.match(out, /"kind": "role"/);
+  assert.match(out, /"seen": \{\s*"role": "button",\s*"name": "Add"/);
   assert.deepEqual(client.calls.slice(-1), ["close session"]);
   await assert.rejects(openSession({ cwd: dir, project: "ios", account: "free", log: () => undefined, deviceClient: fakeContacts() }), /logIn is not available on device project "ios"/);
 });

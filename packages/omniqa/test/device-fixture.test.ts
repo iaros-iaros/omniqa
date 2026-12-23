@@ -43,17 +43,17 @@ after(async () => {
 // A device test launches no browser: with the pinned Chrome out of reach, a launch would fail the run.
 const run = (env: NodeJS.ProcessEnv = {}) => runCli(["test", "--project", "ios", "--reporter=list", "--allow-explore", "staging"], dir, { OMNIQA_BROWSERS_PATH: "/nonexistent", ...env });
 
-test("a device project runs the agent over the device engine: first run records with device candidates, the replay is keyless, a rename heals", async () => {
+test("a device project runs the agent over the device engine: first run records by what a user sees of each element, the replay is keyless, a rename heals", async () => {
   const first = await run();
   assert.equal(first.code, 0, first.stdout + first.stderr);
   const noted = (await runNotes(dir)).join("\n");
   assert.match(noted, /^omniqa: recorded step 1 \("click \\"Add\\""\) on ios: 2 model calls$/m);
   assert.match(noted, /^omniqa: verified step 5 .* on ios/m);
   assert.match(first.stdout, /\n {9}recorded {2}steps 1 [\d, andto]+\n/, "the steps that were recorded, in one line under the test");
-  const recording = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "contacts.json"), "utf8")) as Record<string, Record<string, { actions?: unknown; projects?: Record<string, { targets?: { kind: string }[] }[]> }>>;
+  const recording = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "contacts.json"), "utf8")) as Record<string, Record<string, { actions?: unknown; projects?: Record<string, { targets?: unknown; seen?: unknown }[]> }>>;
   const steps = Object.values(recording["adds a contact"]!);
   assert.equal(steps[0]?.actions, undefined, "a first run on a non-default project writes only its layer");
-  assert.deepEqual(steps[0]?.projects?.ios?.[0]?.targets?.map((t) => t.kind), ["role", "text", "css"]);
+  assert.deepEqual([steps[0]?.projects?.ios?.[0]?.seen, steps[0]?.projects?.ios?.[0]?.targets], [{ role: "button", name: "Add", after: "button Lists", before: "text Contacts" }, undefined]);
   const calls = models.calls.length;
   assert.ok(calls >= 9, `${calls} model calls`);
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgent, elementLine, pngSize, PointRefused, ReplayMiss, stepKey, type Act, type Action, type Decision, type Entry, type Models, type ModelRequest, type RecordingStore, type Role } from "@omniqa/core";
 import { markerPoint } from "../../core/test/png.ts";
-import { createDeviceEngine, describeNode, mapSnapshot, nodeKey, pointProblem, resolveDeviceTarget, screenBox, treePath } from "../src/engine.ts";
+import { createDeviceEngine, describeNode, findNode, mapSnapshot, nodeKey, pointProblem, resolveDeviceTarget, screenBox, treePath } from "../src/engine.ts";
 import { fakeContacts } from "./fake-client.ts";
 
 const APP = "com.apple.MobileAddressBook";
@@ -172,7 +172,8 @@ test("perform re-reads the element in a fresh snapshot before acting, so an expi
   const action = await engine.perform(d("click", first.elements[2]!.ref, "", add), first);
   assert.equal(client.screen, "form");
   assert.match(client.calls.at(-1)!, /^press @e4\d\d$/, "the press used a ref of the latest snapshot");
-  assert.deepEqual(action, { verb: "click", targets: [{ kind: "role", role: "button", name: "Add" }, { kind: "text", value: "Add" }, { kind: "css", value: "other[1]/navigation-bar[1]/button[2]" }], fingerprint: { tag: "button", text: "Add" } });
+  // What a user sees of the button, and nothing of the app's markup: no accessibility identifier, no path of the tree.
+  assert.deepEqual(action, { verb: "click", seen: { role: "button", name: "Add", after: "button Lists", before: "text Contacts" } });
 });
 
 test("verbs map to agent-device commands: fill; select and check press; press Enter, Escape and Back; scroll; wait; navigate; upload and other keys are refused", async () => {
@@ -181,7 +182,7 @@ test("verbs map to agent-device commands: fill; select and check press; press En
   await engine.perform(d("click", s.elements[2]!.ref, "", client.pointOf(s.elements[2]!.ref)), s);
   s = await engine.snapshot();
   const fill = await engine.perform(d("fill", s.elements[4]!.ref, "Ada", client.pointOf(s.elements[4]!.ref)), s);
-  assert.deepEqual(fill, { verb: "fill", targets: [{ kind: "testid", value: "first-name" }, { kind: "role", role: "text-field", name: "First name" }, { kind: "label", value: "First name" }, { kind: "placeholder", value: "First name" }, { kind: "css", value: "other[1]/text-field[1]" }], fingerprint: { tag: "text-field", text: "First name", attrs: { id: "first-name", placeholder: "First name" } }, value: "Ada" });
+  assert.deepEqual(fill, { verb: "fill", seen: { role: "text-field", name: "First name", after: "button Done", before: "text-field Last name" }, value: "Ada" });
   assert.match(client.calls.at(-1)!, /^fill @e\d+ "Ada"$/);
   s = await engine.snapshot();
   const field = client.pointOf(s.elements[4]!.ref);
@@ -224,12 +225,33 @@ test("a disabled control's error names it, and an element gone from the screen i
   await assert.rejects(engine.perform(d("click", s.elements[4]!.ref), s), /"First name" \(text-field\) is no longer on the screen/);
 });
 
-test("replay resolves the first unique candidate whose fingerprint holds, in a fresh snapshot, and misses with the tried list", async () => {
+test("replay finds an element by what a user sees of it, in a fresh snapshot, and misses in the lookup's words", async () => {
   const { client, engine } = await engineOn();
-  await engine.replay({ verb: "click", targets: [{ kind: "testid", value: "nope" }, { kind: "role", role: "button", name: "Add" }], fingerprint: { tag: "button", text: "Add" } });
+  assert.equal(await engine.replay({ verb: "click", seen: { role: "button", name: "Add", after: "button Lists", before: "text Contacts" } }), undefined, "an action kept this way is left as it is");
   assert.equal(client.screen, "form");
-  await engine.replay({ verb: "fill", targets: [{ kind: "testid", value: "first-name" }], fingerprint: { tag: "text-field", text: "First name", attrs: { id: "first-name" } }, value: "Ada" });
+  // The field holds text by now on a later run: it is found by its placeholder, never by what was typed into it.
+  await engine.replay({ verb: "fill", seen: { role: "text-field", name: "First name" }, value: "Ada" });
+  await engine.replay({ verb: "fill", seen: { role: "text-field", name: "First name" }, value: "Ada" });
   assert.match(client.calls.at(-1)!, /^fill @e\d+ "Ada"$/);
+  await engine.replay({ verb: "click", seen: { role: "button", name: "done" } });
+  assert.equal(client.screen, "detail", "capitals aside");
+  await engine.replay({ verb: "press", value: "Back" });
+  for (const [seen, why] of [[{ role: "button", name: "Plus" }, 'no button reads "Plus"'], [{ role: "link", name: "Ada" }, 'no link reads "Ada"'], [{ role: "switch", name: "" }, "no switch without words"]] as const) {
+    await assert.rejects(engine.replay({ verb: "click", seen }), (err: Error) => err instanceof ReplayMiss && err.message === why, why);
+  }
+  // A name a recording kept with a gap (an account's value stood there) names the row around it, and no other.
+  assert.equal(await resolveDeviceTarget(client, { verb: "click", seen: { role: "cell", name: "Kate [redacted]" } }, 0), `e${client.generation * 100 + 9}`);
+  await assert.rejects(resolveDeviceTarget(client, { verb: "click", seen: { role: "cell", name: "Ada [redacted]" } }, 0), ReplayMiss);
+});
+
+test("a recording an earlier version made by candidates replays by them and is answered as it is kept from then on; where none finds its element the miss lists what was tried", async () => {
+  const { client, engine } = await engineOn();
+  const add = await engine.replay({ verb: "click", targets: [{ kind: "testid", value: "nope" }, { kind: "role", role: "button", name: "Add" }], fingerprint: { tag: "button", text: "Add" }, reaction: "address" });
+  assert.equal(client.screen, "form");
+  assert.deepEqual(add, { verb: "click", seen: { role: "button", name: "Add", after: "button Lists", before: "text Contacts" }, reaction: "address" }, "found once more by its candidates, kept by what a user sees: no identifier, no tree path, no fingerprint");
+  const fill = await engine.replay({ verb: "fill", targets: [{ kind: "testid", value: "first-name" }], fingerprint: { tag: "text-field", text: "First name", attrs: { id: "first-name" } }, value: "Ada" });
+  assert.match(client.calls.at(-1)!, /^fill @e\d+ "Ada"$/);
+  assert.deepEqual(fill, { verb: "fill", seen: { role: "text-field", name: "First name", after: "button Done", before: "text-field Last name" }, value: "Ada" });
   await engine.replay({ verb: "click", targets: [{ kind: "css", value: "other[1]/navigation-bar[1]/button[2]" }], fingerprint: { tag: "button", text: "Done" } });
   assert.equal(client.screen, "detail");
   assert.deepEqual(client.contacts, ["John Appleseed", "Kate Bell", "Ada"]);
@@ -238,19 +260,21 @@ test("replay resolves the first unique candidate whose fingerprint holds, in a f
   await assert.rejects(engine.replay({ verb: "click", targets: [{ kind: "role", role: "cell", name: "John Appleseed" }], fingerprint: { tag: "button", text: "John Appleseed" } }), (err: Error) => err instanceof ReplayMiss && err.message === 'no candidate matched: role cell "John Appleseed" matched a cell "John Appleseed"');
 });
 
-test("describeNode keeps the candidates that are unique right now and treePath counts siblings of the same kind", async () => {
+test("describeNode keeps what a user sees of a row: its kind, its words and the named rows beside it; a node that is no row has nothing to keep", async () => {
   const { client } = await engineOn();
   const { nodes } = await client.capture.snapshot({ interactiveOnly: true });
   const lists = nodes.find((n) => n.label === "Lists")!;
-  assert.deepEqual(describeNode(lists, nodes).targets, [{ kind: "role", role: "button", name: "Lists" }, { kind: "text", value: "Lists" }, { kind: "css", value: "other[1]/navigation-bar[1]/button[1]" }]);
+  assert.deepEqual(describeNode(lists, nodes), { role: "button", name: "Lists", after: "other Contacts", before: "button Add" });
   const kate = nodes.find((n) => n.label === "Kate Bell" && n.kind === "cell")!;
+  assert.deepEqual(describeNode(kate, nodes), { role: "cell", name: "Kate Bell", after: "cell John Appleseed", before: "" });
+  assert.deepEqual(findNode(nodes, describeNode(kate, nodes)!), { node: kate });
+  // The text inside the cell only repeats it, and the bar has no words: neither is a row of the table.
+  assert.equal(describeNode(nodes.find((n) => n.label === "Kate Bell" && n.kind === "text")!, nodes), undefined);
+  assert.equal(describeNode(nodes.find((n) => n.kind === "navigation-bar")!, nodes), undefined);
+  // An earlier version's tree path still finds its node: such a recording is read, and no new one is written.
   assert.equal(treePath(kate, nodes), "other[1]/cell[2]");
-  assert.deepEqual(describeNode(kate, nodes).targets, [{ kind: "role", role: "cell", name: "Kate Bell" }, { kind: "css", value: "other[1]/cell[2]" }], "the text candidate matches the cell and its text child, so it is dropped");
-  const ref = await resolveDeviceTarget(client, [{ kind: "css", value: "other[1]/cell[2]" }], { tag: "cell", text: "Kate Bell" }, 0);
-  assert.equal(ref, `e${client.generation * 100 + 9}`);
-  // A name a recording kept with a gap (an account's value stood there) names the node around it, and no other.
-  assert.equal(await resolveDeviceTarget(client, [{ kind: "role", role: "cell", name: "Kate [redacted]" }], { tag: "cell", text: "Kate [redacted]" }, 0), `e${client.generation * 100 + 9}`);
-  await assert.rejects(resolveDeviceTarget(client, [{ kind: "role", role: "cell", name: "Ada [redacted]" }], { tag: "cell", text: "Ada [redacted]" }, 0), ReplayMiss);
+  assert.equal(await resolveDeviceTarget(client, { verb: "click", targets: [{ kind: "css", value: "other[1]/cell[2]" }], fingerprint: { tag: "cell", text: "Kate Bell" } }, 0), `e${client.generation * 100 + 9}`);
+  assert.equal(await resolveDeviceTarget(client, { verb: "click", targets: [{ kind: "role", role: "cell", name: "Kate [redacted]" }], fingerprint: { tag: "cell", text: "Kate [redacted]" } }, 0), `e${client.generation * 100 + 9}`);
 });
 
 /** The executor answers `click "Add"` / `fill "First name" with "Ada"` steps with the row sharing most words with the label, at its marker in the screenshot; the verifier quotes the text line sharing most words with the claim; the reviewer approves a re-plan that ended done. */
@@ -298,15 +322,16 @@ async function run(data: Record<string, Record<string, Entry>>, o: { renamed?: b
   return { client, calls, reports };
 }
 
-test("a first run on the fake device records every step with device candidates, the replay makes zero model calls, and a renamed button heals behind the reviewer", async () => {
+test("a first run on the fake device records every step by what a user sees of its element, the replay makes zero model calls, and a renamed button heals behind the reviewer", async () => {
   const data: Record<string, Record<string, Entry>> = {};
   const first = await run(data);
   assert.equal(first.client.contacts.at(-1), "Ada Lovelace");
   assert.equal(first.calls.length, 9, "two executor calls per step, one verifier call");
   assert.match(first.calls[0]!.request.system, /native ios app/);
   const add = data.t![stepKey(0, STEPS[0])] as { actions: Action[] };
-  assert.deepEqual(add.actions[0]?.targets, [{ kind: "role", role: "button", name: "Add" }, { kind: "text", value: "Add" }, { kind: "css", value: "other[1]/navigation-bar[1]/button[2]" }]);
-  assert.deepEqual((data.t![stepKey(1, STEPS[1])] as { actions: Action[] }).actions[0]?.targets?.[0], { kind: "testid", value: "first-name" });
+  assert.deepEqual(add.actions[0], { verb: "click", seen: { role: "button", name: "Add", after: "button Lists", before: "text Contacts" }, reaction: "address" });
+  assert.deepEqual((data.t![stepKey(1, STEPS[1])] as { actions: Action[] }).actions[0]?.seen, { role: "text-field", name: "First name", after: "button Done", before: "text-field Last name" });
+  assert.doesNotMatch(JSON.stringify(data), /first-name|navigation-bar\[|targets|fingerprint/, "no accessibility identifier and no tree path is kept");
   assert.equal((data.t![stepKey(4, CLAIM)] as { evidence: string }).evidence, "Ada Lovelace");
   assert.equal(first.reports.length, 5);
 
@@ -318,12 +343,32 @@ test("a first run on the fake device records every step with device candidates, 
   const healed = await run(data, { renamed: true });
   // The button is where it was recorded, under another name: one click there is the step done, and the reviewer has the name.
   assert.deepEqual(healed.calls.map((c) => c.role), ["executor", "reviewer"]);
-  assert.match(healed.reports[0]!, /^omniqa: healed step 1 \("click \\"Add\\""\) on ios after 2 model calls \(test rot: same flow, new label\)\n  replay missed action 1: no candidate matched: role button "Add" matched 0; text "Add" matched 0; css "other\[1\]\/navigation-bar\[1\]\/button\[2\]" matched a button "Add contact"\n/);
-  assert.equal((data.t![stepKey(0, STEPS[0])] as { actions: Action[] }).actions[0]?.fingerprint?.text, "Add contact");
+  assert.match(healed.reports[0]!, /^omniqa: healed step 1 \("click \\"Add\\""\) on ios after 2 model calls \(test rot: same flow, new label\)\n  replay missed action 1: no button reads "Add"\n  - click button "Add"\n  \+ click button "Add contact"$/);
+  assert.equal((data.t![stepKey(0, STEPS[0])] as { actions: Action[] }).actions[0]?.seen?.name, "Add contact");
   assert.equal(healed.client.contacts.at(-1), "Ada Lovelace");
 
   const again = await run(data, { renamed: true, explore: false });
   assert.equal(again.calls.length, 0);
+});
+
+test("a recording an earlier version made of a native app is converted by the run that replays it: no model call, each step said, and the file reads as a first run writes it", async () => {
+  const fresh: Record<string, Record<string, Entry>> = {};
+  await run(fresh);
+  // The steps as the earlier version kept them: a role candidate and a fingerprint, with what else an action holds.
+  const earlier = structuredClone(fresh);
+  for (const entry of Object.values(earlier.t!)) {
+    if (!("actions" in entry)) continue;
+    entry.actions = entry.actions.map(({ seen, ...rest }) => (seen === undefined ? rest : { ...rest, targets: [{ kind: "role", role: seen.role, name: seen.name }], fingerprint: { tag: seen.role, text: seen.name } }));
+  }
+  assert.match(JSON.stringify(earlier), /"targets"/);
+  assert.doesNotMatch(JSON.stringify(earlier), /"seen"/);
+  const replay = await run(earlier, { explore: false });
+  assert.equal(replay.calls.length, 0);
+  assert.equal(replay.client.contacts.at(-1), "Ada Lovelace");
+  assert.deepEqual(replay.reports, STEPS.map((step, i) => `omniqa: converted step ${i + 1} (${JSON.stringify(step)}) on ios: its elements are kept by what a user sees of them`));
+  assert.deepEqual(earlier, fresh, "found once more by its candidates, each element is kept as a first run keeps it");
+  const again = await run(earlier, { explore: false });
+  assert.deepEqual([again.calls.length, again.reports], [0, []], "converted once");
 });
 
 test("pointProblem confirms a point inside the node's rect; outside it names the smallest labelled node there; a covered node or one without a rect is refused", () => {
