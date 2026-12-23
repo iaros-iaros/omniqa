@@ -256,7 +256,7 @@ export interface AgentOptions {
   settleTimeout?: number;
   /** How long one `wait` of the executor's stays for the page to change and come to rest, in ms. Default a minute. */
   waitTimeout?: number;
-  /** How long a page that is still working is waited for, in ms: by the `wait`s of a step together, by a replay for the element that comes after one, and by an action whose request has no answer yet. Default WORK_WAIT. */
+  /** How long a page that is still working is waited for, in ms: by the `wait`s of a step together, by a replay for the element that comes after one (`missTimeout` where the recording is another device's), and by an action whose request has no answer yet. Default WORK_WAIT. */
   workTimeout?: number;
   /** How long a page must have stood still for a result on it to be finished, in ms; it is looked at every quarter of that. Default a second. */
   stillTime?: number;
@@ -1115,7 +1115,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       let before: Snapshot | undefined;
       try {
         // Its time comes before the page is read: work that ends meanwhile would pass for the answer to a click that did nothing.
-        if (patient && action.targets !== undefined && engine.ready !== undefined) await waiting(workTimeout, async () => engine.ready?.(action, workTimeout));
+        // A borrowed action's is the miss timeout: a phone's first run stood for three minutes before a link that phone keeps
+        // behind its menu. The step is then planned, and the executor waits for a page that is still working as in any step it plans.
+        const ms = borrowed ? missTimeout : workTimeout;
+        if (patient && action.targets !== undefined && engine.ready !== undefined) await waiting(ms, async () => engine.ready?.(action, ms));
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         // The step's first action that acts has the page counted once more when it lands: a chat said hello while the replay waited
         // for its message field, and the greeting passed for the reply.

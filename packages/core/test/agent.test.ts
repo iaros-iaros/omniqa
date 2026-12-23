@@ -83,13 +83,13 @@ const recorded = (name: string, reaction: Reaction | null = "screen"): Record<st
   t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, ...(reaction === null ? {} : { reaction }) }] } },
 });
 
-function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; waitTimeout?: number; workTimeout?: number; waiting?: AgentOptions["waiting"]; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean }) {
+function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; waitTimeout?: number; workTimeout?: number; waiting?: AgentOptions["waiting"]; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean; firstRun?: boolean }) {
   const { engine, performed, replayed, edges } = opts.engine === undefined ? fakeEngine(opts.pages, opts.scale) : { engine: opts.engine, performed: [], replayed: [], edges: [] };
   const { models, calls } = fakeModels(opts.script ?? {});
   const { store, data } = memoryStore(opts.data);
   if (opts.owns === false) store.owns = () => false;
   const reports: string[] = [];
-  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, waitTimeout: opts.waitTimeout, workTimeout: opts.workTimeout, waiting: opts.waiting, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge });
+  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, waitTimeout: opts.waitTimeout, workTimeout: opts.workTimeout, waiting: opts.waiting, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge, firstRun: opts.firstRun });
   return { agent, performed, replayed, calls, data, reports, edges };
 }
 
@@ -2192,6 +2192,26 @@ test("a device's first run goes on from the default project's actions that did r
   const all = await onPhone(both, { pages: [cartPage, page([el("e1", "button", "Checkout")], "Cart: 1 item"), page([], "Pay")] });
   await all.agent.do(BUY);
   assert.deepEqual([all.roles(), all.reports, await all.steps()], [[], [], both]);
+});
+
+test("after a recorded wait the element of a borrowed action has the miss timeout: what a phone keeps behind its menu never comes, and its step is planned as soon as any other that does not fit; on the device that recorded the wait the element has the three minutes", async () => {
+  // A phone's first run stood for three minutes before the link in its closed menu: the desktop had waited for the page there.
+  const data = { t: { [KEY]: { intent: INTENT, actions: [press("Add to cart"), { verb: "wait" } as Action] }, [stepKey(1, ABOUT)]: { intent: ABOUT, actions: [press("About")] } } };
+  /** The step after the wait on a first run, on the device that recorded it (`owns`) or on another: its link is there after `comes` ms. How many seconds the step took, and who was asked. */
+  const next = (owns: boolean, comes: number, pages: Snapshot[]) => onClock(async () => {
+    const { engine } = fakeEngine([cartPage, page([], "Making your picture"), ...pages]);
+    engine.ready = async (action, ms) => {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(ms, comes)));
+      if (ms < comes) throw new ReplayMiss(`no element named ${action.fingerprint?.text}`);
+    };
+    const a = agentWith({ pages: [], engine, firstRun: true, owns, missTimeout: 5_000, data: structuredClone(data), script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+    await a.agent.do(INTENT);
+    const from = Date.now();
+    await a.agent.do(ABOUT);
+    return [Math.floor((Date.now() - from) / 1000), a.calls.map((c) => c.role)];
+  });
+  assert.deepEqual(await next(false, Infinity, behindMenu()), [5, ["executor", "executor", "executor"]]);
+  assert.deepEqual(await next(true, 100_000, [page([el("e1", "link", "About")], "Shop"), page([], "About us")]), [100, []]);
 });
 
 const STOCK = "show the widgets in stock";

@@ -1795,7 +1795,9 @@ A recorded `wait` says that the page was working there, and a replay goes by it.
 is idle, five seconds at most, so a page that has become fast is not waited for. Then, on the web, the element of the next
 action, in that step or in a later one, has three minutes to be there and enabled, and an assert that comes before it has
 as long for its recorded evidence. Where the recording has no wait, an element has `missTimeout`: a broken flow fails as
-fast as it did.
+fast as it did. On a test's first run on [a further device](#the-devices-of-a-test) an element has `missTimeout` after a
+wait too, as one which that device keeps behind its menu would never come: the step is then planned there, and the executor
+waits where the page is still working.
 
 None of these waits counts against the test's time (`--timeout`), nor does the time past `missTimeout` that an action's
 answer takes ([a step's reaction](#a-steps-reaction)).
