@@ -1830,11 +1830,11 @@ its result without a sign of it on the page is at rest to the verifier too, and 
 A chat's reply, a generated text or a picture is another one on every run, so a quote of it would never be on the page
 again. What such an assert records is that the result came, and not a word of what it says. OmniQA counts the page's
 elements by kind (the tag with its test id, else with its role and class names) before the step that started the result; the
-verifier points at the result in its screenshot; and the recording keeps how many more blocks of that kind there are, and
-the kinds that came meanwhile and are gone:
+verifier points at the result in its screenshot; and the recording keeps how many more blocks of that kind there are, how
+many there were before (left out where there was none), and the kinds that came meanwhile and are gone:
 
 ```
-appeared: 1 × div[data-testid="reply"]; gone: div[data-testid="typing"], span.dots
+appeared: 1 × div[data-testid="reply"], 2 before; gone: div[data-testid="typing"], span.dots
 ```
 
 A replay (`replay: true`) waits for just that, as long as the `timeout` says, with no model call: one more such block than
@@ -1846,8 +1846,10 @@ looks once more, and a result that came as another block is recorded anew.
 - The count starts at the last step that did something on the page, so the assert goes right after the step that starts the
   result. A step between the two that only waits or scrolls starts nothing: the count goes on through it, and typing dots that
   come and go while a step waits are recorded as gone. On a replay the step the count starts at begins once the page stands
-  still, and the count starts when its first action has found its element there and enabled: what the page shows until then (a
-  chat's greeting, before its message field takes a word) would count as a result.
+  still and has as many blocks of the result's kind as the recording says there were before, and the count starts when its
+  first action has found its element there and enabled: what the page shows until then (a chat's greeting, which comes a few
+  seconds after the chat was opened) would count as a result. A page that has fewer of them now (the account's list was
+  emptied) is waited for as long as `missTimeout`; then the step goes on, and the count starts from what is there.
   Where a fixture does something to the product in between (`admin`, a mail step, `logIn`, `signUp`), there is nothing to
   count from: what came is no longer that step's doing alone, and the evidence is a quote.
 - It says that a result came and is finished, not that it is the right one: an error that a chat shows as a reply passes for

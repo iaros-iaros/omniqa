@@ -84,9 +84,19 @@ test("what appeared is kept as one line of evidence and read back exactly, whate
   assert.equal(appearedText({ count: 12, kind: "img", gone: [] }), "appeared: 12 × img", "nothing left: nothing is said of it");
   // An attribute's value is quoted as JSON quotes a string and a class name escaped as CSS escapes it: neither ends its kind early.
   const odd = [...['say "hi", [now]', "a; gone: b, c", "back\\slash\\", "two\nlines", "2 × div"].map((id) => `li[data-testid=${JSON.stringify(id)}]`), 'p[role="note"].md\\:flex.before\\:content-\\[\\"\\,\\;\\"\\]', "x-card", "img"];
-  for (const kind of odd) for (const gone of [[], [kind], odd.toReversed()]) assert.deepEqual(readAppeared(appearedText({ count: 3, kind, gone })), { count: 3, kind, gone });
+  for (const kind of odd) for (const gone of [[], [kind], odd.toReversed()]) for (const before of [{}, { before: 12 }]) assert.deepEqual(readAppeared(appearedText({ count: 3, kind, ...before, gone })), { count: 3, kind, ...before, gone });
   // Anything else is words the page showed.
-  for (const words of ["Cart: 1 item", "appeared: a new message", "appeared: 1 × ", "appeared: 0 × div", "appeared: 1 × div; gone: ", "appeared: 1 × div, span", "appeared: 1 × div two", 'appeared: 1 × div[data-testid="a]', " appeared: 1 × div", "appeared: 1 × div\n"]) assert.equal(readAppeared(words), undefined, JSON.stringify(words));
+  for (const words of ["Cart: 1 item", "appeared: a new message", "appeared: 1 × ", "appeared: 0 × div", "appeared: 1 × div; gone: ", "appeared: 1 × div, span", "appeared: 1 × div two", 'appeared: 1 × div[data-testid="a]', " appeared: 1 × div", "appeared: 1 × div\n", "appeared: 1 × div, 0 before", "appeared: 1 × div, before", "appeared: 1 × div, 1 before, 2 before", "appeared: 1 × div; gone: i, 1 before"]) assert.equal(readAppeared(words), undefined, JSON.stringify(words));
+});
+
+test("what appeared says how many blocks of its kind the page had before, where it had any; evidence written before that was kept reads as it did", () => {
+  const reply = { count: 1, kind: "div.message", gone: ["div.typing", "i.dot"] };
+  assert.equal(appearedText({ ...reply, before: 1 }), "appeared: 1 × div.message, 1 before; gone: div.typing, i.dot");
+  assert.equal(appearedText({ count: 2, kind: "img", before: 40, gone: [] }), "appeared: 2 × img, 40 before");
+  assert.equal(appearedText({ ...reply, before: 0 }), "appeared: 1 × div.message; gone: div.typing, i.dot", "none before: nothing is said of it");
+  assert.deepEqual(readAppeared("appeared: 1 × div.message, 1 before; gone: div.typing, i.dot"), { ...reply, before: 1 });
+  assert.deepEqual(readAppeared("appeared: 1 × div.message; gone: div.typing, i.dot"), reply);
+  assert.equal(describeEvidence("appeared: 1 × div.message, 1 before"), "appeared: 1 × div.message, 1 before");
 });
 
 test("an assert's evidence is printed as a person reads it: the page's words in quotes, what appeared as it is", () => {

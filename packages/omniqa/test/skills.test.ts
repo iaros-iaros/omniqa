@@ -110,6 +110,8 @@ test("a result that is another one on every run is claimed as having come, never
   const review = await loadSkill("review-tests");
   const assertions = /\n- Assertions: [^\n]*/.exec(review)?.[0] ?? "";
   assert.match(assertions, /evidence of the form `appeared: 1 × div\.reply; gone: div\.typing`[^\n]*is proof that the result came and is finished, and it holds on every run[^\n]*A quote of what a generated result holds is gone on the next visit and is no evidence[^\n]*without a `timeout`, ask for one/);
+  // The same rule refuses evidence whose counts change per load, and this one is another from run to run.
+  assert.match(assertions, /one more block of that kind than before the step that started it \(`1 × div\.reply, 2 before` where the page had two already, a number that may be another on the next run\)/);
   assert.match(review, /a rewrite cannot help: [^\n]*Nor can it help where, in a test that later runs replay, an assert with a `timeout` on a generated result has only a quote of that result for evidence: [^\n]*`needsHuman` is true[^\n]*into `noReplay` in `\.omniqa\/product\.yaml`[^\n]*on every run\. [^\n]*Otherwise `needsHuman` is false\.\n/);
 });
 

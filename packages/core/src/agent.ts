@@ -923,16 +923,21 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     }
   }
 
-  /** Whether an assert will count from a recorded step: the recording has one by what appeared before the next step that acts, or has nothing for the step right after it, and the model may record one there. */
-  function countedFrom(index: number): boolean {
+  /**
+   * The proofs of the asserts that will count from a recorded step: those the recording has by what appeared before the next step
+   * that acts, and none yet where it has nothing for the step right after it and the model may record one there. Undefined where no
+   * assert will count from the step.
+   */
+  function countedFrom(index: number): Appeared[] | undefined {
+    const proofs: Appeared[] = [];
     for (let i = index + 1; store.at !== undefined; i++) {
       const next = store.at(title, i);
       // Further on, no recording is as a rule the end of the test, whose last step has nothing to wait for.
-      if (next.length === 0) return o.explore && i === index + 1;
-      if (next.some((entry) => "evidence" in entry && readAppeared(entry.evidence) !== undefined)) return true;
-      if (next.every((entry) => "actions" in entry && entry.actions.some((action) => !PASSIVE.has(action.verb)))) return false;
+      if (next.length === 0) return proofs.length > 0 || (o.explore && i === index + 1) ? proofs : undefined;
+      proofs.push(...next.flatMap((entry) => ("evidence" in entry ? (readAppeared(entry.evidence) ?? []) : [])));
+      if (next.every((entry) => "actions" in entry && entry.actions.some((action) => !PASSIVE.has(action.verb)))) break;
     }
-    return false;
+    return proofs.length > 0 ? proofs : undefined;
   }
 
   /**
@@ -946,7 +951,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   function proofOf(here: Kinds, { base, rose }: NonNullable<typeof tally>, unproven: Look[]): Appeared | undefined {
     const gone = telling([...rose].filter((kind) => risen(kind, here.counts, base) <= 0 && redact(kind) === kind));
     return telling((here.at ?? []).filter((kind) => risen(kind, here.counts, base) > 0 && redact(kind) === kind))
-      .map((kind): Appeared => ({ count: risen(kind, here.counts, base), kind, gone }))
+      .map((kind): Appeared => ({ count: risen(kind, here.counts, base), kind, before: base[kind], gone }))
       .toSorted((a, b) => a.count - b.count)
       .find((proof) => unproven.every((then) => lacking(proof, then.counts, base) !== undefined));
   }
@@ -1236,11 +1241,19 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // chat shows a moment later would count as the reply. So a recorded step that an assert will count from begins once the page
       // has its answers and stands still, and counts again when its first action lands. One that is planned has a model to think
       // first, and is counted until it acts.
-      const counted = engine.kinds !== undefined && replayOn && store.get(title, stepKey(index, intent)) !== undefined && countedFrom(index);
+      // A page can stand still and be less far than it was when the proof was made. A chat whose message field is open from the start
+      // said hello after four seconds, with no request open meanwhile: the message was sent by then, and the greeting passed for the
+      // reply. So the step also waits until there are as many blocks of the proof's kind as there were then.
+      // ponytail: a page that does not have as many here again (the account's list was emptied, or the step's own scroll loads the
+      // rest of it) costs the miss timeout at this step on every run, and a greeting that comes later than that still counts as the
+      // result. Holding the proof for unproven on such a run, so that the verifier is asked and the proof recorded anew, is the upgrade.
+      // A page that has more by now (a chat that keeps its history) is past the number at once: it is not waited for, and a greeting
+      // that is still to come counts as the result there as well.
+      const proofs = engine.kinds !== undefined && replayOn && store.get(title, stepKey(index, intent)) !== undefined ? countedFrom(index) : undefined;
       calls = 0;
       running = { at: where(n, intent) };
       try {
-        await (counted ? rest(Date.now() + missTimeout, async () => (await engine.pending?.()) !== true) : count());
+        await (proofs === undefined ? count() : rest(Date.now() + missTimeout, async (counts) => proofs.every(({ kind, before = 0 }) => (counts[kind] ?? 0) >= before) && (await engine.pending?.()) !== true));
         await act(index, n, intent);
       } catch (err) {
         if (!(err instanceof NoReaction)) throw err;
@@ -1384,8 +1397,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // The proof came after its time, or the verifier says that the claim holds and shows no block for it: no reason to write the
         // recording again, and never to put the words of a result in a proof's place. Another device's proof (`borrows`) is none to
         // keep where this one has no block for it: every later run here would wait the assert's whole time for that block and then ask
-        // the model. What the verifier quoted is this device's own evidence then, and the test's reviewer is shown it.
-        if (appeared !== undefined && (proof === undefined ? !borrows(key) : v.evidence === recorded?.evidence)) shown = true;
+        // the model. What the verifier quoted is this device's own evidence then, and the test's reviewer is shown it. How many blocks
+        // there were before is no part of the comparison: an account's list grows from run to run, and is another one on another device.
+        if (appeared !== undefined && (proof === undefined ? !borrows(key) : isDeepStrictEqual({ ...proof, before: 0 }, { ...appeared, before: 0 }))) shown = true;
       }
       // Evidence that is another device's (`borrows`) says nothing of a change: the claim fails here, and the error says what proved it there.
       if (!v.holds && recorded !== undefined && borrows(key)) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}; the claim held on the device the test was written on (${describeEvidence(recorded.evidence)})`));

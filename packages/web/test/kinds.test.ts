@@ -152,20 +152,20 @@ test("a reply is recorded as having come and by no word of it, and a run in whic
     const { x, y } = await middleOf(page, ".left");
     return { holds: true, pending: false, evidence: "We do, every Sunday but one", reasoning: "a reply is there", x: Math.round(x * scale), y: Math.round(y * scale) };
   });
-  const evidence = 'appeared: 1 × div.left.message; gone: div[data-testid="typing"], i.dots';
+  const evidence = 'appeared: 1 × div.left.message, 1 before; gone: div[data-testid="typing"], i.dots';
   assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
-  assert.match(reports.at(-1)!, /^omniqa: verified step 2 \("a reply to the message appeared"\): appeared: 1 × div\.left\.message; gone: /);
+  assert.match(reports.at(-1)!, /^omniqa: verified step 2 \("a reply to the message appeared"\): appeared: 1 × div\.left\.message, 1 before; gone: /);
   assert.deepEqual(await run("Sorry, we are closed today and tomorrow", 60_000), []);
   await assert.rejects(run(undefined, 5_000), /^Error: recording stale at step 2 \("a reply to the message appeared"\): no new div\.left\.message came within 5 s; run with --heal or --allow-explore staging$/);
   assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
 });
 
 /**
- * A chat whose assistant types for a second and a half before it says hello, and only then can a message be written and sent. The
- * answer to it comes `answers` ms after the message, or when the test has the page `answer()`.
+ * A chat whose assistant types for a second and a half before it says hello, and only then can a message be written and sent, unless
+ * the field is `open` from the start. The answer to it comes `answers` ms after the message, or when the test has the page `answer()`.
  */
-const greeted = (answers?: number) => `<!doctype html><title>Chat</title><main><button id="new">New chat</button><section></section>
-<form hidden><input placeholder="Message" disabled> <button id="send" disabled>Send</button></form></main>
+const greeted = (open: boolean, answers?: number) => `<!doctype html><title>Chat</title><main><button id="new">New chat</button><section></section>
+<form hidden><input placeholder="Message"${open ? "" : " disabled"}> <button id="send"${open ? "" : " disabled"}>Send</button></form></main>
 <script>
 const [chat, form, field, button] = ["section", "form", "input", "#send"].map((css) => document.querySelector(css));
 const types = () => chat.insertAdjacentHTML("beforeend", '<div class="typing"><i class="dot"></i></div>');
@@ -180,12 +180,12 @@ form.onsubmit = (event) => {
 };
 </script>`;
 
-test("a greeting that comes while a replayed step waits for the message field is not taken for the reply, where the recording waited there and where it did not: a chat that answers passes once it has, and one that never does fails", async () => {
+test("a greeting that comes while a replayed step waits for the message field is not taken for the reply, where the recording waited there and where it did not, nor one that comes by itself to a field open from the start: a chat that answers passes once it has, and one that never does fails", async () => {
   const OPEN = "open a new chat";
   const WRITE = "send the message hello";
-  const CONTROLS: Record<string, string> = { "New chat": "#new", Message: "input:enabled", Send: "#send" };
+  const CONTROLS: Record<string, string> = { "New chat": "#new", Message: "input:enabled", Send: "#send", greeting: ".message" };
   /** The three steps on a page of their own, and what the chat shows once they are over. Without a model it is a replay. */
-  const run = async (data: Record<string, Entry>, html: string, timeout: number, model?: (page: PageLike, request: ModelRequest) => Promise<unknown>): Promise<string> => {
+  const run = async (data: Record<string, Entry>, html: string, missTimeout: number, timeout: number, model?: (page: PageLike, request: ModelRequest) => Promise<unknown>): Promise<string> => {
     const page = await browser.newPage();
     await page.setContent(html);
     const agent = createAgent({
@@ -197,8 +197,7 @@ test("a greeting that comes while a replayed step waits for the message field is
       explore: model !== undefined,
       // A page of nothing but dots has stood still for this long well before the assistant says hello.
       stillTime: 300,
-      // What an assert has for its evidence at least, whatever its own timeout.
-      missTimeout: 2_000,
+      missTimeout,
       // The walk's wait looks at the page every sixtieth of this.
       waitTimeout: 6_000,
       report: () => undefined,
@@ -220,7 +219,7 @@ test("a greeting that comes while a replayed step waits for the message field is
     if (schema === DECISION_SCHEMA) {
       const [verb, control, value = ""] = script.shift() ?? ["blocked"];
       if (control !== undefined && verb !== "done") return { verb, ref: new RegExp(`^(e\\d+) \\| \\w+ \\| ${control}`, "m").exec(prompt)?.[1] ?? "", value, reason: "because", ...(await at(CONTROLS[control]!)) };
-      // The next step finds the control there and enabled.
+      // The next step finds the control there and enabled, or the greeting said.
       if (control !== undefined) await page.locator(CONTROLS[control]!).waitFor();
       return { verb, ref: "", value, reason: "because", ...nowhere };
     }
@@ -229,16 +228,23 @@ test("a greeting that comes while a replayed step waits for the message field is
     return { holds: false, pending: true, evidence: "", reasoning: "dots", ...nowhere };
   };
   const write: Parameters<typeof walk> = [["fill", "Message", "hello"], ["click", "Send"], ["done"]];
-  for (const [verbs, model] of [
-    ["wait, fill, click", walk(["click", "New chat"], ["done"], ["wait"], ...write)],
-    ["fill, click", walk(["click", "New chat"], ["done", "Message"], ...write)],
+  for (const [verbs, open, model] of [
+    ["wait, fill, click", false, walk(["click", "New chat"], ["done"], ["wait"], ...write)],
+    ["fill, click", false, walk(["click", "New chat"], ["done", "Message"], ...write)],
+    ["fill, click", true, walk(["click", "New chat"], ["done", "greeting"], ...write)],
   ] as const) {
     const data: Record<string, Entry> = {};
-    await run(data, greeted(), 60_000, model);
+    const who = `recorded as ${verbs}, on a field that ${open ? "is open from the start" : "opens with the greeting"}`;
+    // How long a step waits for the greeting at most, and an assert for its evidence at least. The greeting is the page's own, a second and
+    // a half after the chat was opened, and a machine under load may take a while longer for both.
+    const miss = open ? 4_000 : 2_000;
+    await run(data, greeted(open), miss, 60_000, model);
     assert.equal((data[stepKey(1, WRITE)] as DoEntry).actions.map((action) => action.verb).join(", "), verbs);
-    assert.deepEqual(data[stepKey(2, REPLY)], { claim: REPLY, evidence: "appeared: 1 × div.message; gone: div.typing, i.dot" });
-    const [answered, never] = await Promise.all([run(data, greeted(600), 60_000), run(data, greeted(), 2_000).catch((err: Error) => err.message)]);
-    assert.equal(answered, "Hi, I am Ann hello Reply: we do", `recorded as ${verbs}: over once the reply was there`);
-    assert.equal(never, 'recording stale at step 3 ("a reply to the message appeared"): no new div.message came within 2 s; run with --heal or --allow-explore staging', `recorded as ${verbs}`);
+    assert.deepEqual(data[stepKey(2, REPLY)], { claim: REPLY, evidence: "appeared: 1 × div.message, 1 before; gone: div.typing, i.dot" }, who);
+    // Where the field opens with the greeting the number is not needed, and a recording made before it was kept passes and fails the same.
+    if (!open) data[stepKey(2, REPLY)] = { claim: REPLY, evidence: "appeared: 1 × div.message; gone: div.typing, i.dot" };
+    const [answered, never] = await Promise.all([run(data, greeted(open, 600), miss, 60_000), run(data, greeted(open), miss, miss).catch((err: Error) => err.message)]);
+    assert.equal(answered, "Hi, I am Ann hello Reply: we do", `${who}: over once the reply was there`);
+    assert.equal(never, `recording stale at step 3 ("a reply to the message appeared"): no new div.message came within ${miss / 1000} s; run with --heal or --allow-explore staging`, who);
   }
 });

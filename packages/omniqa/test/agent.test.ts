@@ -731,7 +731,7 @@ test("a result that is another one on every run (a chat's reply) is recorded by 
     chatHtml = chat("We do, every Sunday");
     const first = await run("--env", "staging", "--project", "desktop", "tests/reply.e2e.ts");
     assert.equal(first.code, 0, first.stdout + first.stderr);
-    const evidence = 'appeared: 1 × div[role="article"].bubble.left; gone: i.typing';
+    const evidence = 'appeared: 1 × div[role="article"].bubble.left, 1 before; gone: i.typing';
     const recorded = await readFile(file, "utf8");
     assert.deepEqual(Object.values((JSON.parse(recorded) as Record<string, Record<string, { evidence?: string }>>)["a visitor gets a reply"]!).map((step) => step.evidence), [undefined, evidence]);
     assert.doesNotMatch(recorded, /every Sunday/);

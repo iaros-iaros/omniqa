@@ -58,6 +58,8 @@ export interface AssertEntry {
 export interface Appeared {
   count: number;
   kind: string;
+  /** How many of the kind the page had already when that step acted: a replay does the step on a page that is as far. Left out where it had none, and unknown in evidence written before it was kept. */
+  before?: number;
   gone: string[];
 }
 
@@ -159,15 +161,15 @@ export function describeAction(action: Action): string {
 
 /** A kind of a page's elements as an engine names it: an attribute's value is quoted as JSON quotes a string and a class name escaped as CSS escapes it, so neither ends its kind early. */
 const KIND = String.raw`(?:"(?:[^"\\]|\\.)*"|\\.|[^\s"\\,;])+`;
-const APPEARED = new RegExp(`^appeared: ([1-9]\\d*) × (${KIND})(?:; gone: (${KIND}(?:, ${KIND})*))?$`);
+const APPEARED = new RegExp(`^appeared: ([1-9]\\d*) × (${KIND})(?:, ([1-9]\\d*) before)?(?:; gone: (${KIND}(?:, ${KIND})*))?$`);
 
-/** What appeared as an assert's evidence: `appeared: 1 × div[data-testid="reply"]; gone: div[data-testid="typing"], span.dots`. */
-export const appearedText = ({ count, kind, gone }: Appeared): string => `appeared: ${count} × ${kind}${gone.length === 0 ? "" : `; gone: ${gone.join(", ")}`}`;
+/** What appeared as an assert's evidence: `appeared: 1 × div[data-testid="reply"], 2 before; gone: div[data-testid="typing"], span.dots`. */
+export const appearedText = ({ count, kind, before = 0, gone }: Appeared): string => `appeared: ${count} × ${kind}${before === 0 ? "" : `, ${before} before`}${gone.length === 0 ? "" : `; gone: ${gone.join(", ")}`}`;
 
 /** The evidence `appearedText` wrote, read back; undefined for the words of a page. */
 export function readAppeared(evidence: string): Appeared | undefined {
-  const [, count, kind, gone] = APPEARED.exec(evidence) ?? [];
-  return kind === undefined ? undefined : { count: Number(count), kind, gone: gone?.match(new RegExp(KIND, "g")) ?? [] };
+  const [, count, kind, before, gone] = APPEARED.exec(evidence) ?? [];
+  return kind === undefined ? undefined : { count: Number(count), kind, ...(before === undefined ? {} : { before: Number(before) }), gone: gone?.match(new RegExp(KIND, "g")) ?? [] };
 }
 
 /** An assert's evidence as a line prints it: the page's words in quotes, what appeared as it is. */
