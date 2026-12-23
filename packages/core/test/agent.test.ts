@@ -872,6 +872,10 @@ test("a replay counts from a page at rest: what the page before the message stil
     const words = await chat(opening(3_000), { ...cached, explore, data: talked("We do") });
     assert.deepEqual([answered.sent, words.ended, words.looks.length, words.sent], [2.5, "passed", 0, 0]);
   }
+  // Nor does one wait for an assert that has nothing recorded and may not ask a model: it fails whatever has come.
+  const barred = await chat(opening(3_000), { ...cached, data: { t: { [SENT]: data.t![SENT]! } } });
+  assert.match(barred.ended, /no recording for step 2/);
+  assert.equal(barred.sent, 0);
 });
 
 test("a step that only scrolls or finds its goal reached starts nothing: an assert after it counts from the step before", async () => {
