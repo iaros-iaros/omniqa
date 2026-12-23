@@ -548,7 +548,8 @@ first that fails ([the devices of a test](#the-devices-of-a-test)), recording wh
 that device's own actions where the session's do not fit (on production each explored step prints its
 `omniqa: explored on production` line, kept with the run in `omniqa status`, and the case persists through a pull request); its result goes to the `reviewer` role with
 `skills/review-tests.md` (intent matches the case, assertions are meaningful, steps are observable actions, tier safety,
-preconditions honoured, the run passed); a red run is a revise verdict without a model call. The skill names what a test
+preconditions honoured, the run passed) and the recorded steps, another device's own beside the walked ones; a red run is
+a revise verdict without a model call. The skill names what a test
 can say (the e2e step kinds; for an API test the status, the content type, the top-level keys, the cookies and, on an error
 answer, `values`) and every revise must fit it; a case whose title promises more (no console errors, network timing, the
 body of a successful HTML answer) gets a revise verdict with `needsHuman`, which ends the rounds at once. `withReview` runs
@@ -1057,10 +1058,10 @@ there and then on each other web device of its row: a test is kept once it passe
 session recorded, so the other device of a case costs model calls only for the steps that do not fit there (on agentic
 runs, as many again as the first run). A step does not fit where an element is not found or takes no action (a link behind
 a phone's menu), where the page does not answer an action as it did in the session, or, on an agentic run, where the plan
-takes another way. That device was never walked, so this is no change of the product and no reviewer is asked: the step is
-planned there and recorded as the device's own, beside the first device's actions, which stay as they are, and later runs
-hold each device to its own. So a run fails on another device only where a step cannot be done there at all or a claim
-does not hold there. It goes back to the writer as its
+takes another way. That device was never walked, so this is no change of the product and no heal reviewer is asked: the
+step is planned there and recorded as the device's own, beside the first device's actions, which stay as they are. The
+test's reviewer judges both, and later runs hold each device to its own. So a run fails on another device only where a
+step cannot be done there at all or a claim does not hold there. It goes back to the writer as its
 feedback (`first run failed on mobile`), whose session stays on the first device: it words the steps so they hold on
 both, and where the flow differs on that device the case ends as one that needs a human, to be given a case of its own
 there. `omniqa write --project mobile` writes a case on that device alone, which its row must name. The project of a

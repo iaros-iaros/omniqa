@@ -2301,13 +2301,14 @@ test("a case is walked and first-run on the first of its devices: one that runs 
   assert.match(desktop.stdout + desktop.stderr, /no test ran/);
 });
 
-test("a step the phone does another way is recorded there by the case's first run on it, as the phone's own actions, and nobody is asked whether the product changed: the case is written, and each device replays its own from then on", async () => {
+test("a step the phone does another way is recorded there by the case's first run on it, as the phone's own actions, and nobody is asked whether the product changed: the test's reviewer is shown the phone's own steps beside the walked ones, the case is written, and each device replays its own from then on", async () => {
   const own = await fakeProject(site.url, models);
   const config = join(own, "omniqa.config.ts");
   await writeFile(config, (await readFile(config, "utf8")).replace('// { name: "mobile", device: "iPhone 17" }', '{ name: "mobile", device: "iPhone 17" }'));
   await writePlan(join(own, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [drafted(pc("A guest reaches the about page", "P1", ["dev"]))] }] }, { product: "Shop", date: "2026-12-23" }, ["desktop", "mobile"]));
   // The session is on the desktop, where About is a link of the page. The shop's phone hides it behind its menu, which this executor opens.
-  models.script("write-tests", [decide("list_tests", {}), ...SESSION('click "About"', "the page says About us"), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "the page says About us" }] }), done("written")]);
+  const walk = [{ kind: "assert", value: "the cart shows 0 items" }, { kind: "assert", value: "the page offers About or a menu" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "the page says About us" }];
+  models.script("write-tests", [decide("list_tests", {}), decide("open_session", {}), ...walk.map(({ kind, value }) => decide(kind, kind === "do" ? { intent: value } : { claim: value })), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, ...walk] }), done("written")]);
   const [first, second, finished] = [["click", "e1"], ["click", "e2"], ["done", ""]].map(([verb, ref]) => ({ verb, ref, value: "", reason: "the way there" }));
   models.script("executor", [first, finished, first, second, finished]);
   // Asked, this reviewer would fail the run on the phone.
@@ -2317,12 +2318,22 @@ test("a step the phone does another way is recorded there by the case's first ru
   const written = await runCli(["write", "--case", "shop-1"], own);
   for (const role of ["executor", "reviewer"]) models.script(role, []);
   assert.equal(written.code, 0, written.stdout + written.stderr);
-  assert.match(written.stdout, /\n  shop-1 round 1: [^\n]+; first run passed on desktop and mobile \(3 model calls\); reviewer approve — fine\nshop-1: written /, written.stderr);
+  assert.match(written.stdout, /\n  shop-1 round 1: [^\n]+; first run passed on desktop and mobile \(4 model calls\); reviewer approve — fine\nshop-1: written /, written.stderr);
   assert.equal(count("reviewer"), reviewed);
+  const facts = models.lastPrompt("review-tests").split("\n");
+  assert.deepEqual(facts.slice(facts.indexOf("Recorded steps (tests/__recordings__/dev/e2e/shop.json):") + 1), [
+    '1. assert "the cart shows 0 items": evidence "Cart: 0 items"',
+    '2. assert "the page offers About or a menu": evidence "About"',
+    '3. do "click \\"About\\"": click role link "About"',
+    '4. assert "the page says About us": evidence "About us"',
+    "Steps that mobile recorded its own way on its first run:",
+    '2. assert "the page offers About or a menu": evidence "Menu"',
+    '3. do "click \\"About\\"": click role button "Menu"; click role link "About"',
+  ], "each under the number it has in the walked list, and a step the phone did as walked is not said again");
   const notes = await runNotes(own, join("test-results", "omniqa-write-shop-1-mobile.json"));
-  assert.match(notes[0]!, /^omniqa: recorded step 1 \("click \\"About\\""\) on mobile: its own actions, the default project's did not fit \(replay missed action 1: no candidate matched: [^\n]*matched a hidden element[^\n]*\): 3 model calls$/);
+  assert.match(notes[1]!, /^omniqa: recorded step 3 \("click \\"About\\""\) on mobile: its own actions, the default project's did not fit \(replay missed action 1: no candidate matched: [^\n]*matched a hidden element[^\n]*\): 3 model calls$/);
   const recording = JSON.parse(await readFile(join(own, "tests", "__recordings__", "dev", "e2e", "shop.json"), "utf8")) as Record<string, Record<string, { actions?: Action[]; projects?: Record<string, Action[]> }>>;
-  const [step, claim] = Object.values(recording["shop-1: A guest reaches the about page"] ?? {});
+  const [, , step, claim] = Object.values(recording["shop-1: A guest reaches the about page"] ?? {});
   assert.deepEqual([step?.actions, step?.projects?.mobile].map((actions) => actions?.map((a) => a.fingerprint?.text)), [["About"], ["Menu", "About"]]);
   assert.equal(claim?.projects, undefined, "the assert's evidence fits both and is kept once");
   const calls = models.calls.length;
@@ -2354,7 +2365,7 @@ test("a case that runs on two devices is first-run on each, the writer's own fir
   assert.equal(both.code, 0, both.stdout + both.stderr);
   assert.match(both.stdout, /^write: 1 case on staging \(desktop, mobile\); budget 480 model calls\n  shop-1 round 1: writer 8 calls, session 3 calls → tests\/dev\/e2e\/shop\.e2e\.ts \(4 steps, 2 recorded\); first run passed on desktop and mobile \(0 model calls\); reviewer approve — fine\nshop-1: written /);
   assert.deepEqual([await ran("omniqa-write-shop-1"), await ran("omniqa-write-shop-1-mobile")], [["desktop expected"], ["mobile expected"]], "a first run on each device, each with its report");
-  assert.match(models.lastPrompt("review-tests"), /\nFirst run on staging \(desktop, mobile\): passed in /, "the reviewer is told where it ran");
+  assert.match(models.lastPrompt("review-tests"), /\nFirst run on staging \(desktop, mobile\): passed in [^\n]+\nRecorded steps \([^\n]+\):\n1\. do [^\n]+\n2\. assert [^\n]+$/, "the reviewer is told where it ran, and of no steps of the phone's own: it did each as walked");
   assert.match(await readFile(join(own, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), /\ntest\("shop-1: A guest adds a widget to the cart", \{ tag: \["\*desktop", "\*mobile"\] \}, async \(\{ page, agent \}\) => \{\n/);
 
   // The shop's phone hides the About link behind its menu: the desktop's recording has nothing to click there, and neither has the model.

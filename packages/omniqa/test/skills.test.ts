@@ -77,6 +77,14 @@ test("the test reviewer takes a value the facts show the product fixes as stable
   assert.match(await loadSkill("review-tests"), /^# Review tests\n\n[^\n]*the facts you are given: [^\n]*the knowledge sections the case cites \(clipped\)/);
 });
 
+test("the test reviewer judges the steps another device recorded its own way on its first run, which nobody else looks at: a menu opened first is that device's way, a control that only looks alike is a revise that names the step and the device", async () => {
+  const review = await loadSkill("review-tests");
+  assert.match(review, /^# Review tests\n\n[^\n]*did not fit the page of another device \(a phone keeps a menu behind a button\), [^\n]*follow under a line that names the device, with the numbers they have in the list\.\n/, "the facts say what the lines under a device's name are");
+  const observable = /\n- Observable: [^\n]*/.exec(review)?.[0] ?? "";
+  assert.match(observable, /A step another device recorded its own way [^\n]*must do what the step's words say, on the control the step names \(a menu opened first is fine, another control that only looks alike is not\), and the evidence an `assert` quoted there must prove its claim\./);
+  assert.match(observable, /answer revise with feedback that names the step and the device[^\n]*names the control on both\.$/);
+});
+
 test("the writer and the reviewer know that an assert with a timeout stops waiting once nothing is being made, which the writer answers with another claim or another step, not with more time (seven asserts of one run waited five minutes each for something the page would never show)", async () => {
   const waits = /\n- A result the product is still making [^\n]*/.exec(await loadSkill("write-tests"))?.[0] ?? "";
   assert.match(waits, /It passes as soon as the result is there, and fails before its time once nothing on the page is still being made \(the error says so\)\. More time would not have helped then: read `snapshot`, and change the claim[^\n]*or the step before it/);

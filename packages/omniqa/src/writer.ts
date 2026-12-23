@@ -1623,7 +1623,22 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     return { passed: true, where: devices.length > 1 ? ` on ${devices.join(" and ")}` : "", calls, ms: Date.now() - t0 };
   }
 
-  const recordedLines = (c: PlanCase, d: Draft): Promise<string[]> => recordedStepLines(testDir, d.file, c, d.steps, { project, defaultProject });
+  const recordedLines = (c: PlanCase, d: Draft, device = project): Promise<string[]> => recordedStepLines(testDir, d.file, c, d.steps, { project: device, defaultProject });
+
+  /**
+   * What each further device of the case recorded its own way on its first run, under a line that names it: the steps whose line reads
+   * otherwise there than on the writer's device. No heal reviewer was asked about them, so nobody else looks: a control that only
+   * looks like the one the step names would be replayed by every later run on that device.
+   */
+  async function ownLines(s: Selected, d: Draft): Promise<string[]> {
+    const base = await recordedLines(s.case, d);
+    const lines: string[] = [];
+    for (const device of s.also ?? []) {
+      const own = (await recordedLines(s.case, d, device)).filter((line, i) => line !== base[i]);
+      if (own.length > 0) lines.push(`Steps that ${device} recorded its own way on its first run:`, ...own);
+    }
+    return lines;
+  }
 
   async function review(s: Selected, d: Draft, run: FirstRun): Promise<ReviewVerdict> {
     // ponytail: a red first run needs no reviewer call; the error is the feedback. A reviewer that reads failures would cost a call per failed round.
@@ -1641,6 +1656,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       ...helpersWritten.flatMap((h) => [`${h.label} written this round (${authRel}): ${h.check}`, h.source.trimEnd()]),
       `First run on ${o.envName} (${[project, ...(s.also ?? [])].join(", ")}): passed in ${secs(run.ms)}, ${plural(run.calls, "model call")}`,
       ...(d.kind === "api" ? [] : [`Recorded steps (${relative(cwd, recordingPath(testDir, d.file))}):`, ...(await recordedLines(s.case, d))]),
+      ...(await ownLines(s, d)),
     ].join("\n");
     // By the run's budget and not the round's cap: a draft whose first run passed is always judged.
     return budget.models.complete<ReviewVerdict>("reviewer", { system: system(reviewSkill), prompt: facts, schema: REVIEW_SCHEMA });
