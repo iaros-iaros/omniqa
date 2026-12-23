@@ -544,7 +544,7 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
       ...(flags.groups === true ? { groups: true as const } : {}),
       repeatEach: flags.repeatEach,
       ...(flags.retries === undefined ? {} : { retries: flags.retries }),
-      // A first-run step is a handful of model calls at a few seconds each; Playwright's 30 s default cut flows short.
+      // The product's and the browser's time; what a model takes to answer is not in it (countedModels in test.ts). Playwright's 30 s default cut flows short.
       timeout: flags.debug ? 0 : flags.timeout ?? 120_000,
       headed: flags.headed || flags.debug,
       list: flags.list || flags.groups === true,

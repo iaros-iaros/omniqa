@@ -1590,6 +1590,7 @@ Summary
   whole stack), and where its screenshot is. A test whose time (`--timeout`) is up in a step says which step it was in and
   how far that had got:
   `Test timeout of 120000ms exceeded at step 1 ("open the menu") on mobile, 12 model calls into it; last error: …`.
+  Where a model had not answered by then, the line ends with that: `…; a model had not answered for 215 s`.
   Under a skipped one: the reason.
 - **Files** run side by side and print one after another: the first with a result prints as its tests end, a file that
   ended meanwhile prints whole when its turn comes. What a test itself printed (`console.log`) is under its file's name.
@@ -1801,6 +1802,13 @@ waits where the page is still working.
 
 None of these waits counts against the test's time (`--timeout`), nor does the time past `missTimeout` that an action's
 answer takes ([a step's reaction](#a-steps-reaction)).
+
+**The time a model takes** does not count either. A test's time (`--timeout`, else two minutes) is the product's and the
+browser's: it stands still while a model is asked and goes on with what was left of it once the answer is there, so a test
+whose steps are all planned is not cut short by slow answers. What limits the models is the step budget. A model that never
+answers still ends the test: one call stops the time for as long as the test's own timeout at the most, then it runs on,
+and the error says that a model had not answered ([what a run prints](#what-a-run-prints)). A `deadline` on the model
+([model roles](#model-roles)) ends such a call sooner.
 
 **An assert that waits.** A result the product is still making when the step runs (a generated image, an export, a
 payment being confirmed) is no failure of the test that asks about it a moment early. Such an assert says how long its

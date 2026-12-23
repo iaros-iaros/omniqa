@@ -192,18 +192,59 @@ test("the wizard goes on once its picture is made", async ({ page, agent }) => {
 });
 `;
 
-/** Three tests that hang, one after its step, one in it and one in an assert with a second of its own: the model's third answer names a point beside the button, and none comes after it. */
+/** A model that takes a second and a half over each answer. The first test asks it five times; the second has used three seconds of its time when it asks it twice, and hangs after that. */
+const THINKING_SPEC = `import { test, expect } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+const seconds = (n) => new Promise((resolve) => setTimeout(resolve, n * 1_000));
+test.use({ models: {
+  async complete(role, request) {
+    await seconds(1.5);
+    return models.complete(role, request);
+  },
+} });
+
+test("buyer can check out", async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "Add to cart"');
+  await agent.assert("the cart shows one item");
+  await agent.do('click "Checkout"');
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+});
+
+test("the product hangs", async ({ page, agent }) => {
+  await page.goto("/");
+  await seconds(3);
+  await agent.do('click "Checkout"');
+  await new Promise(() => {});
+});
+`;
+
+/**
+ * Three tests that hang, one after its step, one in it and one in an assert with a second of its own: the model's third answer names a
+ * point beside the button, and none comes after it. The one that hangs in its step has used two seconds before it, and its last model
+ * call ends, without an answer, in the hook that runs after it and takes four.
+ */
 const HANGING_SPEC = `import { test } from "omniqa/test";
 import { models } from "./fake-models.ts";
 
+const seconds = (n) => new Promise((resolve) => setTimeout(resolve, n * 1_000));
 let asked = 0;
+let giveUp = () => {};
 test.use({ models: {
   async complete(role, request) {
-    if (++asked >= 4) return new Promise(() => {});
+    if (++asked >= 4) return new Promise((_, reject) => { giveUp = () => reject(new Error("no answer")); });
     const answer = await models.complete(role, request);
     return asked === 3 ? { ...answer, x: 1, y: 1 } : answer;
   },
 } });
+
+test.afterEach(async ({}, info) => {
+  if (info.title !== "hangs in its step") return;
+  giveUp();
+  await seconds(4);
+  info.annotations.push({ type: "hook", description: "ran to its end" });
+});
 
 test("hangs after its step", async ({ page, agent }) => {
   await page.goto("/wizard");
@@ -213,6 +254,7 @@ test("hangs after its step", async ({ page, agent }) => {
 
 test("hangs in its step", async ({ page, agent }) => {
   await page.goto("/wizard");
+  await seconds(2);
   await agent.do('click "Next"');
 });
 
@@ -279,6 +321,11 @@ after(() => server.close());
 const calls = async () => (await readFile(join(dir, "model-calls.log"), "utf8").catch(() => "")).split("\n").filter(Boolean);
 const recording = () => readFile(join(dir, "tests", "__recordings__", "shop.json"), "utf8");
 const run = (...args: string[]) => runCli(["test", "--reporter=list", ...args], dir);
+/** The last run's attempts as its JSON report has them, in the order they ran. */
+const attempts = async () => {
+  const report = JSON.parse(await readFile(join(dir, "test-results", "omniqa-run.json"), "utf8")) as { suites: { specs: { title: string; tests: { results: { status: string; duration: number; error?: { message: string }; annotations: { type: string }[] }[] }[] }[] }[] };
+  return report.suites.flatMap((suite) => suite.specs.flatMap((spec) => spec.tests.flatMap((t) => t.results.map((x) => ({ title: spec.title, status: x.status, error: x.error?.message, ms: x.duration, annotations: x.annotations.map((a) => a.type) })))));
+};
 
 test("first run plans with the model and writes the recording", async () => {
   const r = await run();
@@ -769,17 +816,41 @@ test("a step whose control is disabled while the page works waits for it, its re
   }
 });
 
-test("a test whose time is up in a step says which step it was in, on which device, its model calls so far and what failed last there; one whose time is up outside a step says its time alone, and an assert's own time is on top of the test's", async () => {
+test("a model's answers are not the test's time: a test whose model calls take longer in all than its timeout passes, and one whose product hangs after them ends once the product and the browser have had that time", async () => {
+  html = SHOP;
+  await writeFile(join(dir, "tests", "thinking.e2e.ts"), THINKING_SPEC);
+  try {
+    const n = (await calls()).length;
+    // The answers take the first test seven and a half seconds, more than the six it has. The browser's start and the shop take it little more than one here, so a slower machine has over four to spare.
+    const r = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/thinking.e2e.ts");
+    const [through, hung] = await attempts();
+    assert.deepEqual([through?.title, through?.status, through?.error], ["buyer can check out", "passed", undefined], r.stdout + r.stderr);
+    assert.deepEqual([hung?.title, hung?.status, hung?.error], ["the product hangs", "timedOut", "Error: Test timeout of 6000ms exceeded."]);
+    assert.equal((await calls()).length - n, 7);
+    // The second ends after its own six seconds and the three of its two answers, nine in all. With its whole time again after an answer, as after a wait for a letter, the three it had used before would be on top: twelve at the least. What the attempt itself takes to end (a screenshot, its context closed) has those three on a slower machine.
+    const ms = hung?.ms ?? 0;
+    assert.ok(ms > 8_500 && ms < 12_000, `${ms} ms`);
+  } finally {
+    await rm(join(dir, "tests", "thinking.e2e.ts"), { force: true });
+    await rm(join(dir, "tests", "__recordings__", "thinking.json"), { force: true });
+  }
+});
+
+test("a test whose time is up in a step says which step it was in, on which device, its model calls so far and what failed last there; one whose time is up outside a step says its time alone, and an assert's own time is on top of the test's; a model that never answers ends the test too, which says so, and the hook after it has its whole time", async () => {
   await writeFile(join(dir, "tests", "hanging.e2e.ts"), HANGING_SPEC);
   try {
     const r = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/hanging.e2e.ts");
     assert.equal(r.code, 1, r.stdout + r.stderr);
-    const report = JSON.parse(await readFile(join(dir, "test-results", "omniqa-run.json"), "utf8")) as { suites: { specs: { title: string; tests: { results: { status: string; error?: { message: string } }[] }[] }[] }[] };
-    const [outside, inside, asserting] = report.suites.flatMap((suite) => suite.specs.flatMap((spec) => spec.tests.flatMap((t) => t.results.map((x) => [spec.title, x.status, x.error?.message ?? ""] as const))));
-    assert.deepEqual(outside, ["hangs after its step", "timedOut", "Error: Test timeout of 6000ms exceeded."]);
-    assert.deepEqual(inside?.slice(0, 2), ["hangs in its step", "timedOut"]);
-    assert.match(inside?.[2] ?? "", /^Error: Test timeout of 6000ms exceeded at step 1 \("click \\"Next\\""\) on desktop, 2 model calls into it; last error: point \(1, 1\) is not on e1 "Next": [^\n]+$/);
-    assert.deepEqual(asserting, ["hangs in its assert", "timedOut", 'Error: Test timeout of 7000ms exceeded at step 1 ("the gallery is open") on desktop, 1 model call into it']);
+    const [outside, inside, asserting] = await attempts();
+    assert.deepEqual([outside?.title, outside?.status, outside?.error], ["hangs after its step", "timedOut", "Error: Test timeout of 6000ms exceeded."]);
+    assert.deepEqual([inside?.title, inside?.status], ["hangs in its step", "timedOut"]);
+    const [, silent] = /^Error: Test timeout of 6000ms exceeded at step 1 \("click \\"Next\\""\) on desktop, 2 model calls into it; last error: point \(1, 1\) is not on e1 "Next": [^\n]+; a model had not answered for (\d+) s$/.exec(inside?.error ?? "") ?? [];
+    // The clock stood still for six seconds, as long as the test's own time, and went on with what was left of that, under four: with all of it again they would be twelve.
+    assert.ok(Number(silent) >= 6 && Number(silent) < 12, inside?.error);
+    // The call ends within the hook, which has six seconds of its own: with what the body had left it would be cut short.
+    assert.ok(inside?.annotations.includes("hook"), "the hook ran to its end");
+    assert.deepEqual([asserting?.title, asserting?.status], ["hangs in its assert", "timedOut"]);
+    assert.match(asserting?.error ?? "", /^Error: Test timeout of 7000ms exceeded at step 1 \("the gallery is open"\) on desktop, 1 model call into it; a model had not answered for \d+ s$/);
   } finally {
     await rm(join(dir, "tests", "hanging.e2e.ts"), { force: true });
     await rm(join(dir, "tests", "__recordings__", "hanging.json"), { force: true });
