@@ -1060,7 +1060,8 @@ runs, as many again as the first run). A step does not fit where an element is n
 a phone's menu), where the page does not answer an action as it did in the session, or, on an agentic run, where the plan
 takes another way. That device was never walked, so this is no change of the product and no heal reviewer is asked: the
 step is planned there and recorded as the device's own, beside the first device's actions, which stay as they are. The
-test's reviewer judges both, and later runs hold each device to its own. So a run fails on another device only where a
+test's reviewer judges both, an action that changed nothing on the page marked as such (a control may be dead on one device
+alone), and later runs hold each device to its own. So a run fails on another device only where a
 step cannot be done there at all, or not in the test's time, or a claim does not hold there. It goes back to the writer
 as its feedback (`first run failed on mobile`, with what stopped the step there and why the first device's actions did
 not fit, or why the claim does not hold there and what proved it on the first device), whose session stays on the first

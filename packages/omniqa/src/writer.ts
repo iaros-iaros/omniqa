@@ -645,7 +645,12 @@ export function unstableValue(text: string): string | undefined {
 }
 const idLike = (w: string): boolean => /^\d+$/.test(w) || /[0-9a-f]{12,}/i.test(w) || (w.length >= 24 && /\d/.test(w) && /[a-z]/i.test(w));
 
-/** `1. do "…": click role button "Add to cart"`, `2. assert "…": evidence "…"` (or, for a result it waited for, `evidence appeared: 1 × …`): what the recording holds for a test's do and assert steps. */
+/**
+ * `1. do "…": click role button "Add to cart"`, `2. assert "…": evidence "…"` (or, for a result it waited for, `evidence appeared: 1 × …`):
+ * what the recording holds for a test's do and assert steps. An action the page did not answer when it was recorded says so: a control
+ * that is dead on one device is the same action there, no later run on that device fails for it, and the reviewer of these lines is
+ * the one who can tell.
+ */
 export async function recordedStepLines(testDir: string, file: string, c: PlanCase, steps: TestStep[], project: RecordingProject): Promise<string[]> {
   const store = await openRecording(recordingPath(testDir, file), project);
   const lines: string[] = [];
@@ -655,7 +660,7 @@ export async function recordedStepLines(testDir: string, file: string, c: PlanCa
     const entry = store.get(testTitle(c), stepKey(j, s.value));
     const n = lines.length + 1;
     if (entry === undefined) lines.push(`${n}. ${s.kind} ${JSON.stringify(s.value)}: not recorded`);
-    else if ("actions" in entry) lines.push(`${n}. do ${JSON.stringify(s.value)}: ${entry.actions.map(describeAction).join("; ") || "no actions"}`);
+    else if ("actions" in entry) lines.push(`${n}. do ${JSON.stringify(s.value)}: ${entry.actions.map((a) => `${describeAction(a)}${a.reaction === "none" ? " (changed nothing on the page)" : ""}`).join("; ") || "no actions"}`);
     else lines.push(`${n}. assert ${JSON.stringify(s.value)}: evidence ${describeEvidence(entry.evidence)}`);
     j++;
   }

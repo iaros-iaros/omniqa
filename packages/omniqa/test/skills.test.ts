@@ -81,6 +81,7 @@ test("the test reviewer judges the steps another device recorded its own way on 
   const review = await loadSkill("review-tests");
   assert.match(review, /^# Review tests\n\n[^\n]*did not fit the page of another device \(a phone keeps a menu behind a button\), [^\n]*follow under a line that names the device, with the numbers they have in the list\.\n/, "the facts say what the lines under a device's name are");
   const observable = /\n- Observable: [^\n]*/.exec(review)?.[0] ?? "";
+  assert.match(observable, /An action marked `\(changed nothing on the page\)` [^\n]*on the device whose step it is\. Beside actions that did change it that is no fault[^\n]*a step whose only action changed nothing proves nothing on that device[^\n]*it is wrong there unless a later step's evidence could not be on the page without it\. A step another device/, "the note recordedStepLines puts behind an action the page did not answer");
   assert.match(observable, /A step another device recorded its own way [^\n]*must do what the step's words say, on the control the step names \(a menu opened first is fine, another control that only looks alike is not\), and the evidence an `assert` quoted there must prove its claim\./);
   assert.match(observable, /answer revise with feedback that names the step and the device[^\n]*names the control on both\.$/);
 });

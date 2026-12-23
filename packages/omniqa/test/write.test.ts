@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { ACCOUNTS_FILE, addCases, budgeted, buildPlan, createModels, loadConfig, loadProduct, MAILBOX_SHAPE, ModelUnreachable, openRecording, openTranscript, parsePlan, parseProduct, readState, recordingPath, recordOnboarding, recordPlan, stepKey, testTitle, transcriptName, writePlan, type Action, type Plan, type PlanCase } from "@omniqa/core";
+import { ACCOUNTS_FILE, addCases, budgeted, buildPlan, createModels, loadConfig, loadProduct, MAILBOX_SHAPE, ModelUnreachable, openRecording, openTranscript, parsePlan, parseProduct, readState, recordingPath, recordOnboarding, recordPlan, stepKey, testTitle, transcriptName, writePlan, type Action, type Plan, type PlanCase, type RecordingProject } from "@omniqa/core";
 import { requestApi } from "@omniqa/browser";
 import { parseSignUp, signUpWith, tearDown, type SignUpSpec } from "../src/auth.ts";
 import { accountsOwed } from "../src/accounts.ts";
@@ -123,6 +123,23 @@ test("the reviewer reads the evidence of an assert as it is recorded: the page's
     '3. assert "the chat is with Ann": evidence "Chat with \\"Ann\\""',
     '4. assert "the chat is open": not recorded',
   ]);
+});
+
+test("an action the page did not answer when it was recorded says so in the line the reviewer reads: a control that is dead on the phone is the same action there, and its line is another than the desktop's", async (t) => {
+  const testDir = await mkdtemp(join(tmpdir(), "omniqa-steps-"));
+  t.after(() => rm(testDir, { recursive: true }));
+  const member = makePlan().suites[0]!.cases[1]!;
+  const file = join(testDir, "home.e2e.ts");
+  const intent = "filter the widgets";
+  const [desktop, mobile] = ["desktop", "mobile"].map((project) => ({ project, defaultProject: "desktop" })) as [RecordingProject, RecordingProject];
+  for (const [device, reaction] of [[desktop, "screen"], [mobile, "none"]] as const) {
+    const store = await openRecording(recordingPath(testDir, file), device);
+    const actions: Action[] = [{ verb: "click", targets: [{ kind: "text", value: "Filters" }], reaction: "screen" }, { verb: "click", targets: [{ kind: "text", value: "In stock" }], reaction }];
+    await store.set(testTitle(member), stepKey(0, intent), { intent, actions });
+  }
+  const lines = (device: RecordingProject): Promise<string[]> => recordedStepLines(testDir, file, member, [{ kind: "goto", value: "/" }, { kind: "do", value: intent }], device);
+  assert.deepEqual(await lines(desktop), ['1. do "filter the widgets": click text "Filters"; click text "In stock"']);
+  assert.deepEqual(await lines(mobile), ['1. do "filter the widgets": click text "Filters"; click text "In stock" (changed nothing on the page)']);
 });
 
 test("an assert step takes a timeout, the time its claim may take to come true: rendered as agent.assert's option, and checked as a whole number of milliseconds, five minutes at most, on an assert alone", () => {
@@ -2361,15 +2378,19 @@ test("a step the phone does another way is recorded there by the case's first ru
   assert.equal(models.calls.length, calls);
 });
 
-test("a result that is a new block on the desktop and is drawn in place on the phone: the phone's first run records what it saw there, the test's reviewer is shown it, and each device replays its own", async (t) => {
+test("the phone draws in place a result that is a new block on the desktop, and a button of the page is dead there: its first run records what it saw, the test's reviewer is shown both, the dead one as an action that changed nothing, and each device replays its own", async (t) => {
   const product = await serve(t, withMarkers((_req, res) => {
     res.setHeader("content-type", "text/html");
-    res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Shop</title><style>button { position: fixed; top: 0; height: 100px } .delivery, .date { position: fixed; inset: 100px 0 0 }</style>
-<main><button>Check delivery</button><div class="delivery"></div></main>
+    // Without its viewport line a phone lays the page out 980 pixels wide, as a desktop would.
+    res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Shop</title><style>.delivery, .date { position: fixed; inset: 150px 0 0 }</style>
+<main><button>In stock</button> <button>Check delivery</button><p>40 widgets</p><div class="delivery"></div></main>
 <script>
-document.querySelector("button").onclick = () => {
+const phone = innerWidth < 600;
+const [stock, check] = document.querySelectorAll("button");
+stock.onclick = () => { if (!phone) document.querySelector("p").textContent = "12 widgets"; };
+check.onclick = () => {
   const delivery = document.querySelector(".delivery");
-  if (innerWidth < 600) delivery.textContent = "Arrives on Sunday";
+  if (phone) delivery.textContent = "Arrives on Sunday";
   else delivery.innerHTML = '<div class="date">Arrives on Sunday</div>';
 };
 </script>`);
@@ -2378,9 +2399,9 @@ document.querySelector("button").onclick = () => {
   const config = join(own, "omniqa.config.ts");
   await writeFile(config, (await readFile(config, "utf8")).replace('// { name: "mobile", device: "iPhone 17" }', '{ name: "mobile", device: "iPhone 17" }'));
   await writePlan(join(own, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [drafted(pc("A guest checks the delivery", "P1", ["dev"]))] }] }, { product: "Shop", date: "2026-12-23" }, ["desktop", "mobile"]));
-  const [CHECK, SHOWN] = ['click "Check delivery"', "the delivery date is shown"];
-  models.script("write-tests", [decide("list_tests", {}), decide("open_session", {}), decide("do", { intent: CHECK }), decide("assert", { claim: SHOWN, timeout: 20_000 }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "do", value: CHECK }, { kind: "assert", value: SHOWN, timeout: 20_000 }] }), done("written")]);
-  // The date takes the page below the button on both devices: this point of the screenshot is in it.
+  const [STOCK, CHECK, SHOWN] = ['click "In stock"', 'click "Check delivery"', "the delivery date is shown"];
+  models.script("write-tests", [decide("list_tests", {}), decide("open_session", {}), decide("do", { intent: STOCK }), decide("do", { intent: CHECK }), decide("assert", { claim: SHOWN, timeout: 20_000 }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "do", value: STOCK }, { kind: "do", value: CHECK }, { kind: "assert", value: SHOWN, timeout: 20_000 }] }), done("written")]);
+  // The date takes the page below the buttons on both devices: this point of the screenshot is in it.
   const seen = { holds: true, evidence: "Arrives on Sunday", reasoning: "the date is there", x: 200, y: 200 };
   models.script("verifier", [seen, seen]);
   models.script("review-tests", [approve]);
@@ -2389,10 +2410,12 @@ document.querySelector("button").onclick = () => {
   assert.equal(written.code, 0, written.stdout + written.stderr);
   const facts = models.lastPrompt("review-tests").split("\n");
   assert.deepEqual(facts.slice(facts.indexOf("Recorded steps (tests/__recordings__/dev/e2e/shop.json):") + 1), [
-    '1. do "click \\"Check delivery\\"": click role button "Check delivery"',
-    '2. assert "the delivery date is shown": evidence appeared: 1 × div.date',
+    '1. do "click \\"In stock\\"": click role button "In stock"',
+    '2. do "click \\"Check delivery\\"": click role button "Check delivery"',
+    '3. assert "the delivery date is shown": evidence appeared: 1 × div.date',
     "Steps that mobile recorded its own way on its first run:",
-    '2. assert "the delivery date is shown": evidence "Arrives on Sunday"',
+    '1. do "click \\"In stock\\"": click role button "In stock" (changed nothing on the page)',
+    '3. assert "the delivery date is shown": evidence "Arrives on Sunday"',
   ]);
   const calls = models.calls.length;
   const run = await runCli(["test", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
