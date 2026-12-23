@@ -198,6 +198,69 @@ test("a click under an overlay is refused with Playwright's line, nothing is cli
   assert.equal(await page.title(), "clicked");
 });
 
+test("`before` runs once the element takes the action and before the page hears of it, again on every attempt, and nothing acts once the time ran out under it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-before-"));
+  await writeFile(join(dir, "photo.png"), "png");
+  after(() => rm(dir, { recursive: true, force: true }));
+  await page.goto("/second");
+  await page.setContent(`<button id="go">Go</button><input id="name"><select id="size"><option>S</option><option>M</option></select><input type="checkbox" id="gift" checked><input type="file" id="photo">
+<script>window.heard = []; for (const type of ["mousedown", "keydown", "input", "change"]) addEventListener(type, () => window.heard.push(type), true);</script>`);
+  const heard = () => page.evaluate(() => (window as unknown as { heard: string[] }).heard);
+  type Options = { timeout?: number; before: () => Promise<unknown> };
+  for (const [id, shut, act] of [
+    ["go", true, (o: Options) => page.locator("#go").click(o)],
+    ["name", true, (o: Options) => page.locator("#name").fill("Ann", o)],
+    ["size", true, (o: Options) => page.locator("#size").selectOption("M", o)],
+    ["gift", true, (o: Options) => page.locator("#gift").uncheck(o)],
+    // A key and a file wait for no state of their element, only for the element.
+    ["name", false, (o: Options) => page.locator("#name").press("a", o)],
+    ["photo", false, (o: Options) => page.locator("#photo").setInputFiles(join(dir, "photo.png"), o)],
+  ] as const) {
+    // Disabled for a while, as the field of a chat is until the assistant has said hello.
+    await page.evaluate(([name, disabled]: [string, boolean]) => {
+      const control = document.getElementById(name) as HTMLInputElement;
+      control.disabled = disabled;
+      setTimeout(() => { control.disabled = false; }, 300);
+      (window as unknown as { heard: string[] }).heard = [];
+    }, [id, shut]);
+    const seen: unknown[] = [];
+    await act({ before: async () => seen.push([await page.locator(`#${id}`).evaluate((el: HTMLInputElement) => el.disabled), await heard()]) });
+    assert.deepEqual(seen, [[false, []]], `${id}: called once, on an enabled element, before any event`);
+    assert.notDeepEqual(await heard(), [], `${id}: the action was made after it`);
+  }
+  // A covered element is tried again, and so is the call: the last one is the one the click followed.
+  await page.goto("/overlay");
+  let calls = 0;
+  await page.locator("#b").click({ before: async () => ++calls === 2 && page.evaluate(() => document.getElementById("banner")?.remove()) });
+  assert.deepEqual([calls, await page.title()], [2, "clicked"]);
+  // The time runs out while the caller is still at it.
+  await page.setContent('<select id="size"><option>S</option><option>M</option></select>');
+  const waiting: (() => void)[] = [];
+  await assert.rejects(page.locator("#size").selectOption("M", { timeout: 500, before: () => new Promise<void>((resolve) => waiting.push(resolve)) }), (e: Error) => e instanceof TimeoutError && first(e) === "locator.selectOption: Timeout 500ms exceeded.");
+  for (const goOn of waiting) goOn();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator("#size").evaluate((el: HTMLSelectElement) => el.value), "S", "nothing was chosen after the timeout");
+});
+
+test("the call log of an action nobody asked anything before is Playwright's, line by line", async () => {
+  await page.goto("/overlay");
+  const message = await page.locator("#b").click({ timeout: 1_000 }).then(() => "clicked", (err: Error) => err.message);
+  // Each line once: how often a second fits the attempts is the machine's.
+  assert.deepEqual([...new Set(message.split("\n"))], [
+    "locator.click: Timeout 1000ms exceeded.",
+    "Call log:",
+    "  - waiting for locator('#b')",
+    "  - attempting click action",
+    "  - waiting for element to be visible, enabled and stable",
+    "  - element is visible, enabled and stable",
+    "  - scrolling into view if needed",
+    "  - done scrolling",
+    '  - <p>We use cookies</p> from <div id="banner">…</div> subtree intercepts pointer events',
+    "  - retrying click action",
+    "",
+  ]);
+});
+
 test("a moving element is waited for until it is stable; one that never settles names the state", async () => {
   await page.goto("/moving");
   await page.locator("#m").click();
