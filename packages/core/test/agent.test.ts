@@ -2237,6 +2237,30 @@ test("on a device's first run an assert gives the default project's evidence the
   assert.deepEqual([patient.roles(), await patient.steps()], [[], waited]);
 });
 
+test("a device's first run that has no block to count for the default project's proof records what it saw: its quote is the device's own evidence, which the test's reviewer reads and later runs there replay; a proof of the device's own is never replaced by words", async () => {
+  const [proof, words] = ["appeared: 1 × div.reply; gone: div.typing", "Reply: on Sundays"];
+  const desktops = talked(proof).t!;
+  const withOwn = (mobile: string): Record<string, StoredEntry> => ({ ...desktops, [REPLIED]: { claim: REPLY, evidence: proof, projects: { mobile } } });
+  /** The test on the phone, whose page has a place for the reply from the start: the verifier sees it there, and no element more. */
+  const run = async (steps: Record<string, StoredEntry>, firstRun: boolean) => {
+    const drawn = fakeEngine([page([el("e1", "button", "Send")], "Hello"), page([el("e1", "button", "Send")], words)]).engine;
+    const engine: Engine = { ...drawn, kinds: async (at) => ({ counts: { main: 1, "div.reply": 1 }, ...(at === undefined ? {} : { at: ["div.reply", "main"] }) }) };
+    const phone = await onPhone(steps, { pages: [], engine, firstRun, stillTime: 20, script: { executor: [{ holds: true, pending: false, evidence: words, reasoning: "a reply is there", x: 300, y: 200 }] } });
+    await phone.agent.do(SEND);
+    await phone.agent.assert(REPLY, { timeout: 200 });
+    return { looks: phone.roles().length, reports: phone.reports, steps: await phone.steps() };
+  };
+  const step = `step 2 (${JSON.stringify(REPLY)}) on mobile`;
+  const own = withOwn(words);
+  assert.deepEqual(await run(desktops, true), { looks: 1, reports: [`omniqa: re-verified ${step}: evidence "${proof}" -> "${words}" (a reply is there; 1 model call)`], steps: own });
+  assert.deepEqual(await run(own, false), { looks: 0, reports: [], steps: own });
+  // A verifier that shows no block says nothing against a proof this device recorded itself, on its first run or on any other.
+  const counted = withOwn("appeared: 1 × li.reply");
+  for (const firstRun of [true, false]) assert.deepEqual(await run(counted, firstRun), { looks: 1, reports: [`omniqa: verified ${step}: "${words}" (1 model call)`], steps: counted });
+  const desktop = await chat(moments([-1, "Hello", "main div.left"], [0, words, "main div.left"]), { data: talked(proof), around: "div.left main" });
+  assert.deepEqual([desktop.ended, desktop.looks.length, desktop.evidence], ["passed", 1, proof]);
+});
+
 test("a claim that does not hold on a device's first run, against the default project's evidence, is a failed assertion that says what proved it on the device the test was written on; against the device's own evidence, and on any other run, it is a change of behaviour as before", async () => {
   const claim = "the order is confirmed";
   const key = stepKey(0, claim);

@@ -1361,8 +1361,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         }
         if (proof !== undefined) v = { ...v, evidence: appearedText(proof) };
         // The proof came after its time, or the verifier says that the claim holds and shows no block for it: no reason to write the
-        // recording again, and never to put the words of a result in a proof's place.
-        if (appeared !== undefined && (proof === undefined || v.evidence === recorded?.evidence)) shown = true;
+        // recording again, and never to put the words of a result in a proof's place. Another device's proof (`borrows`) is none to
+        // keep where this one has no block for it: every later run here would wait the assert's whole time for that block and then ask
+        // the model. What the verifier quoted is this device's own evidence then, and the test's reviewer is shown it.
+        if (appeared !== undefined && (proof === undefined ? !borrows(key) : v.evidence === recorded?.evidence)) shown = true;
       }
       // Evidence that is another device's (`borrows`) says nothing of a change: the claim fails here, and the error says what proved it there.
       if (!v.holds && recorded !== undefined && borrows(key)) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}; the claim held on the device the test was written on (${describeEvidence(recorded.evidence)})`));

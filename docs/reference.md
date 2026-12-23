@@ -1850,6 +1850,8 @@ looks once more, and a result that came as another block is recorded anew.
   same place, a result inside an iframe, a native app. A replay then waits for those words, so claim what the page says the
   same way each time (`the page says the picture is ready`). Where it says no such thing, `omniqa write` leaves the case to a
   human, who can put its group into the environment's `noReplay`: the model then judges the result on every run.
+- A result can be a new block on the desktop and be drawn in place on the phone. Where a test's first run on
+  [another device](#the-devices-of-a-test) finds no new block, the quote is recorded as that device's own evidence.
 
 The wait is the assert's own: like the wait for a letter, it does not count against the test's time (`--timeout`). An
 assert without a timeout looks once, as before. `omniqa write` gives a timeout only to an assert on a result the product

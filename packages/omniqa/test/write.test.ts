@@ -17,7 +17,7 @@ import { accountsLine, captureApi, caseFacts, caseGrep, createWriter, firstRunSt
 import { runEnv } from "../src/commands/test.ts";
 import { grepPattern } from "../src/devices.ts";
 import { unreachableStop, writeCases } from "../src/commands/write.ts";
-import { fakeModelServer, fakeProject, filesHolding, flat, gitIn, gitProject, mailpit, runCli, runCliWith, runNotes, shopSite, type FakeModelServer } from "./helpers.ts";
+import { fakeModelServer, fakeProject, filesHolding, flat, gitIn, gitProject, mailpit, runCli, runCliWith, runNotes, serve, shopSite, withMarkers, type FakeModelServer } from "./helpers.ts";
 
 const c = (title: string, priority: "P0" | "P1" | "P2", tiers: ("dev" | "prod")[], extra: Partial<{ type: "e2e" | "api"; mutating: boolean; preconditions: string }> = {}) => ({ title, type: extra.type ?? "e2e", priority, tiers, mutating: extra.mutating ?? false, preconditions: extra.preconditions ?? "", knowledge: ["crawl/home.md › Page"], routes: ["/"] }) as const;
 /** A case of the helpers here as write_plan takes it: its one tier (the last of the list it was given), and the tags a planner's answer carries. */
@@ -2354,6 +2354,46 @@ test("a step the phone does another way is recorded there by the case's first ru
   const [, , step, claim] = Object.values(recording["shop-1: A guest reaches the about page"] ?? {});
   assert.deepEqual([step?.actions, step?.projects?.mobile].map((actions) => actions?.map((a) => a.fingerprint?.text)), [["About"], ["Menu", "About"]]);
   assert.equal(claim?.projects, undefined, "the assert's evidence fits both and is kept once");
+  const calls = models.calls.length;
+  const run = await runCli(["test", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /2 passed/);
+  assert.equal(models.calls.length, calls);
+});
+
+test("a result that is a new block on the desktop and is drawn in place on the phone: the phone's first run records what it saw there, the test's reviewer is shown it, and each device replays its own", async (t) => {
+  const product = await serve(t, withMarkers((_req, res) => {
+    res.setHeader("content-type", "text/html");
+    res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Shop</title><style>button { position: fixed; top: 0; height: 100px } .delivery, .date { position: fixed; inset: 100px 0 0 }</style>
+<main><button>Check delivery</button><div class="delivery"></div></main>
+<script>
+document.querySelector("button").onclick = () => {
+  const delivery = document.querySelector(".delivery");
+  if (innerWidth < 600) delivery.textContent = "Arrives on Sunday";
+  else delivery.innerHTML = '<div class="date">Arrives on Sunday</div>';
+};
+</script>`);
+  }));
+  const own = await fakeProject(product, models);
+  const config = join(own, "omniqa.config.ts");
+  await writeFile(config, (await readFile(config, "utf8")).replace('// { name: "mobile", device: "iPhone 17" }', '{ name: "mobile", device: "iPhone 17" }'));
+  await writePlan(join(own, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [drafted(pc("A guest checks the delivery", "P1", ["dev"]))] }] }, { product: "Shop", date: "2026-12-23" }, ["desktop", "mobile"]));
+  const [CHECK, SHOWN] = ['click "Check delivery"', "the delivery date is shown"];
+  models.script("write-tests", [decide("list_tests", {}), decide("open_session", {}), decide("do", { intent: CHECK }), decide("assert", { claim: SHOWN, timeout: 20_000 }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "do", value: CHECK }, { kind: "assert", value: SHOWN, timeout: 20_000 }] }), done("written")]);
+  // The date takes the page below the button on both devices: this point of the screenshot is in it.
+  const seen = { holds: true, evidence: "Arrives on Sunday", reasoning: "the date is there", x: 200, y: 200 };
+  models.script("verifier", [seen, seen]);
+  models.script("review-tests", [approve]);
+  const written = await runCli(["write", "--case", "shop-1"], own);
+  models.script("verifier", []);
+  assert.equal(written.code, 0, written.stdout + written.stderr);
+  const facts = models.lastPrompt("review-tests").split("\n");
+  assert.deepEqual(facts.slice(facts.indexOf("Recorded steps (tests/__recordings__/dev/e2e/shop.json):") + 1), [
+    '1. do "click \\"Check delivery\\"": click role button "Check delivery"',
+    '2. assert "the delivery date is shown": evidence appeared: 1 × div.date',
+    "Steps that mobile recorded its own way on its first run:",
+    '2. assert "the delivery date is shown": evidence "Arrives on Sunday"',
+  ]);
   const calls = models.calls.length;
   const run = await runCli(["test", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
   assert.equal(run.code, 0, run.stdout + run.stderr);
