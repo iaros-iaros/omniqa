@@ -1463,7 +1463,10 @@ workers per agentic run, against 0 calls and 20 seconds replayed. API tests and 
 The recordings stay the reference. Where a step that has one must be planned again, after a miss or on an agentic run, the
 executor is shown how it was recorded (its actions in order, each element by every locator that finds it, those this run has
 done marked) and told to do the same where the page still offers it: of several controls that fit the step's words it is to
-take the recorded one. A step whose fresh plan repeats its recording (a recorded locator candidate resolves to the
+take the recorded one. On the web it is told too, before each decision, which row of the table the locators of an action
+still to do find on the page now, and what that row says today: where a list has a new first item, the place of the recorded
+one has other words, and its old words are on the row below. A step whose fresh plan repeats its recording (a recorded
+locator candidate resolves to the
 element the executor chose, its fingerprint holding the way replay checks it; scrolls and waits aside; a click and a check of
 the same radio or checkbox are one action, since a model takes either to select it, and a value a model answers with a
 click counts for nothing, since a click reads none) ends there: the executor is not asked

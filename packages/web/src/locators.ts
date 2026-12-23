@@ -7,7 +7,7 @@ export type LocatorRoot = PageLike | FrameLike | FrameLocatorLike;
 declare global {
   interface Window {
     /** Written by the vendored snapshot: stable ids for the elements of this frame. */
-    __omniqa?: { nodes: Map<number, Element> };
+    __omniqa?: { ids: WeakMap<Element, number>; nodes: Map<number, Element>; controls: string };
   }
 }
 
@@ -166,6 +166,23 @@ export function kindsOf({ testIdAttribute, at }: { testIdAttribute: string; at?:
     if (n.nodeType === 1) around.push(kindOf(n as Element));
   }
   return { counts, at: around };
+}
+
+/**
+ * The snapshot's ids of the element and of the ones around it (through slots and shadow hosts), the innermost first; one it never
+ * listed has none. A control ends the way, by the snapshot's own rule of what one is: it has a row of its own where the page shows
+ * it, and where it has none (hidden, out of sight) the card around it is not that control. Runs in the page.
+ */
+export function idsAround(el: Element): number[] {
+  const ids: number[] = [];
+  const cache = window.__omniqa;
+  if (cache === undefined) return ids;
+  for (let n: Node | null = el; n !== null; n = (n as Element).assignedSlot ?? (n.nodeType === 11 ? (n as ShadowRoot).host : n.parentNode)) {
+    const id = cache.ids.get(n as Element);
+    if (id !== undefined) ids.push(id);
+    if (n.nodeType === 1 && (n as Element).matches(cache.controls)) break;
+  }
+  return ids;
 }
 
 /** Attribute and label hints for candidate locators. Runs in the page. */

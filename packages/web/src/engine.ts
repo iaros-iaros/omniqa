@@ -1,10 +1,11 @@
 import { resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { FrameLike, LocatorLike, PageLike, RequestLike } from "./driver.ts";
 import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Kinds, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
-import { cssPathOf, describeElement, frameRoot, hitTest, isDisabled, kindsOf, readNow, resolveTarget } from "./locators.ts";
+import { cssPathOf, describeElement, frameRoot, hitTest, idsAround, isDisabled, kindsOf, locatorFor, readNow, resolveTarget } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
-import { takeSnapshot, type WebSnapshot } from "./snapshot.ts";
+import { soon, takeSnapshot, type WebSnapshot } from "./snapshot.ts";
 
 export interface WebEngineOptions {
   testIdAttribute: string;
@@ -255,6 +256,31 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     }
   }
 
+  /**
+   * The ref of the row a recorded action's locators lead to on the page as it is. The first locator that finds one element decides, and
+   * the row is that element or the nearest one around it that is a row: a card's words are an element inside the card, and a control
+   * that has no row (hidden, out of sight) has none in the card around it either (`idsAround`). The element is not waited for and not
+   * held to its fingerprint: which row it is today, whatever it reads, is the question. Ids are a window's own, so only a row whose
+   * iframes are the ones the recording leads through counts.
+   * ponytail: a locator whose one element is hidden ends the search without a row, where a replay goes on to the next locator: the
+   * executor is then told nothing of that action, as before; the replay's own test of what is shown if a hint is missed there.
+   */
+  async function rowOf(action: Action, { elements }: WebSnapshot): Promise<string | undefined> {
+    const frame = action.frame ?? [];
+    for (const target of action.targets ?? []) {
+      const locator = locatorFor(frameRoot(page, frame), target, opts.testIdAttribute);
+      if ((await locator.count()) !== 1) continue;
+      const hosts = await Promise.all(frame.map((css, i) => readNow(frameRoot(page, frame.slice(0, i)).locator(css), (host: Element) => window.__omniqa?.ids.get(host))));
+      const rows = elements.filter((e) => isDeepStrictEqual(e.frame, hosts));
+      for (const id of (await readNow(locator, idsAround)) ?? []) {
+        const row = rows.find((e) => e.node === id);
+        if (row !== undefined) return row.ref;
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+
   /** In the page: the words of the submit button and the address of the form `node` is in (the focused element when it is null); none outside a form. Closure-free for evaluate. */
   const sentBy = (node: number | null): string[] => {
     const el = node === null ? document.activeElement : (window.__omniqa?.nodes.get(node) ?? null);
@@ -348,6 +374,11 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
         if ((await readNow(locator, isDisabled)) === false || Date.now() >= until) return;
         await settle();
       }
+    },
+
+    async finds(actions: Action[], snapshot: Snapshot): Promise<(string | undefined)[]> {
+      // The page moved on under the question, an iframe left it, a frame of another site is busy for good: there is nothing to say of that action.
+      return Promise.all(actions.map(async (action) => (await soon(rowOf(action, snapshot as WebSnapshot))) ?? undefined));
     },
 
     async pending(): Promise<boolean> {
