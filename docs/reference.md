@@ -1063,11 +1063,12 @@ step is planned there and recorded as the device's own, beside the first device'
 test's reviewer judges both, and later runs hold each device to its own. So a run fails on another device only where a
 step cannot be done there at all, or not in the test's time, or a claim does not hold there. It goes back to the writer
 as its feedback (`first run failed on mobile`, with what stopped the step there and why the first device's actions did
-not fit), whose session stays on the first device: it words the steps so they hold on
-both, and where the flow differs on that device the case ends as one that needs a human, to be given a case of its own
-there. `omniqa write --project mobile` writes a case on that device alone, which its row must name. The project of a
-native app is no part of this: a test meets it at `omniqa test`. A sync and the fixer run a case on the first of its
-devices, so a case that runs on the phone alone is written, healed and fixed on the phone.
+not fit, or why the claim does not hold there and what proved it on the first device), whose session stays on the first
+device: it words the steps so they hold on both, and where the flow differs on that device the case ends as one that
+needs a human, to be given a case of its own there. `omniqa write --project mobile` writes a case on that device alone,
+which its row must name. The project of a native app is no part of this: a test meets it at `omniqa test`. A sync and
+the fixer run a case on the first of its devices, so a case that runs on the phone alone is written, healed and fixed on
+the phone.
 
 An API test has no device: a run gives each API file to one project, the first of the run's projects, so with two
 devices the API tests still run once (`omniqa test --project mobile` runs them with that project), and a mark on an API

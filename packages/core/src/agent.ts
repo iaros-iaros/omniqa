@@ -1364,6 +1364,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // recording again, and never to put the words of a result in a proof's place.
         if (appeared !== undefined && (proof === undefined || v.evidence === recorded?.evidence)) shown = true;
       }
+      // Evidence that is another device's (`borrows`) says nothing of a change: the claim fails here, and the error says what proved it there.
+      if (!v.holds && recorded !== undefined && borrows(key)) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}; the claim held on the device the test was written on (${describeEvidence(recorded.evidence)})`));
       // A recorded claim whose evidence is gone and that no longer holds is the assert's "behavior changed": the changelog sync hands it to the fixer.
       // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
       if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is gone`} and the claim no longer holds: ${early}${v.reasoning}`));

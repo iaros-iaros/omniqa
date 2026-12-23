@@ -2202,6 +2202,30 @@ test("on a device's first run an assert gives the default project's evidence the
   assert.deepEqual([patient.roles(), await patient.steps()], [[], waited]);
 });
 
+test("a claim that does not hold on a device's first run, against the default project's evidence, is a failed assertion that says what proved it on the device the test was written on; against the device's own evidence, and on any other run, it is a change of behaviour as before", async () => {
+  const claim = "the order is confirmed";
+  const key = stepKey(0, claim);
+  const by = (evidence: string) => ({ [key]: { claim, evidence } });
+  const no = { holds: false, pending: false, evidence: "", reasoning: "the cart of demo@shop.test is still open" };
+  /** How the claim fails on the phone. */
+  const fails = async (steps: Record<string, StoredEntry>, o: Partial<AgentOptions> & { pages?: Snapshot[]; timeout?: number } = {}): Promise<string> => {
+    const { timeout, ...options } = o;
+    const phone = await onPhone(steps, { pages: [page([], "Cart: 1 item")], script: { executor: [no, no] }, redact, ...options });
+    return phone.agent.assert(claim, timeout === undefined ? {} : { timeout }).then(() => "it holds", (err: Error) => err.message);
+  };
+  const failed = 'assertion failed at step 1 ("the order is confirmed") on mobile: ';
+  const why = "the cart of [redacted] is still open";
+  const there = "; the claim held on the device the test was written on";
+  assert.equal(await fails(by("Thank you, demo@shop.test")), `${failed}${why}${there} ("Thank you, [redacted]")`);
+  assert.equal(await fails(by("appeared: 1 × div.receipt; gone: i.spinner")), `${failed}${why}${there} (appeared: 1 × div.receipt; gone: i.spinner)`);
+  assert.equal(await fails(by("Thank you"), { timeout: 900 }), `${failed}nothing on the page was still being made, so the wait ended after 0 s of its 0.9 s: ${why}${there} ("Thank you")`);
+  assert.equal(await fails(by("Cart: 1 item"), { replay: false }), `${failed}${why}${there} ("Cart: 1 item")`, "words that are here too and prove nothing here");
+  assert.equal(await fails({}), `${failed}${why}`, "no recording, no other device to speak of");
+  const changed = `behavior changed at step 1 ("the order is confirmed") on mobile: evidence "Thank you" is gone and the claim no longer holds: ${why}`;
+  assert.equal(await fails({ [key]: { ...by("Order placed")[key]!, projects: { mobile: "Thank you" } } }), changed);
+  assert.equal(await fails(by("Thank you"), { firstRun: false }), changed);
+});
+
 test("a project that replays another project's actions is held to their reactions and writes none of its own", async () => {
   const mobile = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart", null), owns: false, project: "mobile" });
   await mobile.agent.do(INTENT);
