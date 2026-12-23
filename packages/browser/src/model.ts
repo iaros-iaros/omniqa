@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { closedError, withTimeout } from "./errors.ts";
-import { FrameLocator, Locator } from "./locator.ts";
+import { FrameLocator, Locator, type Seen, type SeenFrame } from "./locator.ts";
 import type { Request, Response } from "./network.ts";
 
 /**
@@ -272,8 +272,25 @@ export abstract class FrameBase {
     return new Locator(this, []).getByText(text, o);
   }
 
-  frameLocator(selector: string): FrameLocator {
-    return new Locator(this, []).frameLocator(selector);
+  getBySeen(seen: Seen): Locator {
+    return new Locator(this, []).getBySeen(seen);
+  }
+
+  getFrameBySeen(frame: SeenFrame): Locator {
+    return new Locator(this, []).getFrameBySeen(frame);
+  }
+
+  frameLocator(frame: string | SeenFrame): FrameLocator {
+    return new Locator(this, []).frameLocator(frame);
+  }
+
+  /**
+   * A locator on the element `fn(arg)` answers in the frame now: that very element, whatever the page does around it, for as
+   * long as its document lasts. Null where `fn` answers none.
+   */
+  async held(fn: (arg: any) => Element | null | undefined, arg?: unknown): Promise<Locator | null> {
+    const id = (await this.evaluateInjected(`function (injected, arg) { const el = (${fn.toString()})(arg); return el ? injected.seen.hold(el) : 0; }`, [arg])) as number;
+    return id === 0 ? null : new Locator(this, [{ kind: "held", id }]);
   }
 
   /** `fn(arg)` in the frame's main world, the result by value; a string is evaluated as an expression. */
@@ -491,8 +508,16 @@ export abstract class PageBase {
     return this.mainFrame().getByText(text, o);
   }
 
-  frameLocator(selector: string): FrameLocator {
-    return this.mainFrame().frameLocator(selector);
+  getBySeen(seen: Seen): Locator {
+    return this.mainFrame().getBySeen(seen);
+  }
+
+  getFrameBySeen(frame: SeenFrame): Locator {
+    return this.mainFrame().getFrameBySeen(frame);
+  }
+
+  frameLocator(frame: string | SeenFrame): FrameLocator {
+    return this.mainFrame().frameLocator(frame);
   }
 
   title(): Promise<string> {

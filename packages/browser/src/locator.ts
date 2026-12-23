@@ -9,7 +9,28 @@ export type Step =
   | { kind: "label" | "placeholder" | "text"; text: Pattern; exact?: boolean }
   | { kind: "testid"; attribute: string; value: string }
   | { kind: "nth"; index: number }
-  | { kind: "frame"; selector: string };
+  | { kind: "seen"; seen: Seen | SeenFrame; frame?: true }
+  | { kind: "held"; id: number }
+  | { kind: "frame"; selector: string }
+  | { kind: "frame"; seen: SeenFrame };
+
+/**
+ * An element as a user sees it, as injected/seen.js describes one and finds it again: its role, its words, and where it
+ * stands (the heading it is under, the part of the page it is in, the words beside it, its place among the ones alike).
+ * What a recording keeps of an element, as it is: no css selector, no test id, no id and no class name is in it.
+ */
+export interface Seen {
+  role: string;
+  name: string;
+  [more: string]: unknown;
+}
+
+/** An iframe as a user's assistive technology names it, and which of its document's frames it is. */
+export interface SeenFrame {
+  name: string;
+  nth: number;
+  of: number;
+}
 
 export type ElementState = "attached" | "detached" | "visible" | "hidden";
 
@@ -39,8 +60,12 @@ export function describeSteps(steps: Step[]): string {
           return `getByTestId(${quote(s.value)})`;
         case "nth":
           return s.index === 0 ? "first()" : s.index === -1 ? "last()" : `nth(${s.index})`;
+        case "seen":
+          return `getBySeen(${s.frame === true ? "frame" : (s.seen as Seen).role} ${quote(s.seen.name)})`;
+        case "held":
+          return "held()";
         case "frame":
-          return `frameLocator(${quote(s.selector)})`;
+          return `frameLocator(${"seen" in s ? `frame ${quote(s.seen.name)}` : quote(s.selector)})`;
       }
     })
     .join(".");
@@ -79,10 +104,24 @@ export abstract class QueryRoot {
     return this.#with({ kind: "text", text: pattern(text), ...(o.exact === undefined ? {} : { exact: o.exact }) });
   }
 
-  frameLocator(selector: string): FrameLocator {
-    return new FrameLocator(this.frame, [...this.steps, { kind: "frame", selector }]);
+  /** The one element a description of what a user sees means on the page as it is (injected/seen.js); none where the description fits none or several. */
+  getBySeen(seen: Seen): Locator {
+    return this.#with({ kind: "seen", seen });
+  }
+
+  /** The iframe a description of a frame means (`Locator.seenFrame`): the element itself, where `frameLocator` is what it shows. */
+  getFrameBySeen(frame: SeenFrame): Locator {
+    return this.#with({ kind: "seen", seen: frame, frame: true });
+  }
+
+  /** The frame of an iframe: by a css selector, or by what a recording keeps of one (`Locator.seenFrame`). */
+  frameLocator(frame: string | SeenFrame): FrameLocator {
+    return new FrameLocator(this.frame, [...this.steps, typeof frame === "string" ? { kind: "frame", selector: frame } : { kind: "frame", seen: frame }]);
   }
 }
+
+/** A frame step as the query that finds its iframe in the document around it. */
+const hostStep = (step: Step): Step => (step.kind === "frame" && "seen" in step ? { kind: "seen", seen: step.seen, frame: true } : { kind: "css", selector: (step as { selector: string }).selector });
 
 export class FrameLocator extends QueryRoot {
   readonly frame: FrameBase;
@@ -161,7 +200,7 @@ export class Locator extends QueryRoot {
   async #resolve(frame = this.frame, steps = this.steps): Promise<Resolved | null> {
     const i = steps.findIndex((s) => s.kind === "frame");
     if (i === -1) return { frame, steps };
-    const own = [...steps.slice(0, i), { kind: "css", selector: (steps[i] as { selector: string }).selector } as Step];
+    const own = [...steps.slice(0, i), hostStep(steps[i] as Step)];
     const found = await frame.callInjected("function (injected, steps) { const els = injected.query(document, steps); return els.length === 1 ? els[0] : els.length; }", [own]);
     const handle = found.asElement();
     if (handle === null) {
@@ -300,6 +339,50 @@ export class Locator extends QueryRoot {
   /** The first line of Playwright's aria snapshot of the one element, `- role "name"`: what locators.ts's ariaOf reads. ponytail: the one line, not the tree; the tree comes when something reads it. */
   async ariaSnapshot(o: { timeout?: number } = {}): Promise<string> {
     return (await this.#one("locator.ariaSnapshot", o.timeout, "(el, _, injected) => injected.ariaLine(el)", undefined, false)).value as string;
+  }
+
+  /**
+   * What a user sees of the one element, to find it again by (`getBySeen`); null for an element that is no control of the page as
+   * a user sees it. `by: "place"`: the item of its list is what is kept, and null where it is in no list. `around`: of an
+   * element that is no control itself, the control around it; and null where what would be kept does not find that control
+   * on the page as it is (one of several that nothing tells apart): for a caller that replaces what it had by this.
+   */
+  async seen(o: { by?: "place"; around?: boolean; timeout?: number } = {}): Promise<Seen | null> {
+    return (await this.#one("locator.seen", o.timeout, "(el, o, injected) => injected.seen.describe(el, o)", { ...(o.by === undefined ? {} : { by: o.by }), around: o.around === true }, false)).value as Seen | null;
+  }
+
+  /** What is kept of the one iframe, for `frameLocator`; null for an element that is no frame the page shows. */
+  async seenFrame(o: { timeout?: number } = {}): Promise<SeenFrame | null> {
+    return (await this.#one("locator.seenFrame", o.timeout, "(el, _, injected) => injected.seen.describeFrame(el)", undefined, false)).value as SeenFrame | null;
+  }
+
+  /**
+   * Why the chain finds no one element now, in words; null where it finds one. A step by what a user sees says why its
+   * description fits none (`3 read "Remove", one when recorded`), a frame on the way that its iframe is not there. Asked
+   * once, with no waiting: a page on its way to another document has no answer but that.
+   */
+  async missing(): Promise<string | null> {
+    const why = "function (injected, steps) { const els = injected.query(document, steps); if (els.length === 1) return null; const last = steps[steps.length - 1]; const found = last && last.kind === 'seen' ? (last.frame === true ? injected.seen.findFrame(last.seen) : injected.seen.find(last.seen)) : null; return found === null ? els.length + ' elements' : (found.why || 'it is outside of what it is looked for in'); }";
+    try {
+      let frame = this.frame;
+      let steps = this.steps;
+      for (;;) {
+        const i = steps.findIndex((s) => s.kind === "frame");
+        if (i === -1) return (await frame.evaluateInjected(why, [steps])) as string | null;
+        const own = [...steps.slice(0, i), hostStep(steps[i] as Step)];
+        const said = (await frame.evaluateInjected(why, [own])) as string | null;
+        if (said !== null) return `its frame: ${said}`;
+        const found = await frame.callInjected("function (injected, steps) { const els = injected.query(document, steps); return els.length === 1 ? els[0] : null; }", [own]);
+        const child = (await found.asElement()?.contentFrame()) ?? null;
+        await found.dispose();
+        if (child === null) return "its frame is not on the page";
+        frame = child;
+        steps = steps.slice(i + 1);
+      }
+    } catch (err) {
+      if (!isRetryable(err)) throw err;
+      return "the page is on its way to another document";
+    }
   }
 
   async boundingBox(o: { timeout?: number } = {}): Promise<Rect | null> {

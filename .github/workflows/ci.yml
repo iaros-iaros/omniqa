@@ -47,7 +47,7 @@ jobs:
       - run: bun scripts/test-tmpdir.mjs ${{ matrix.tests }}
       # The driver and web suites again on the Firefox tier (OMNIQA_DRIVER picks the driver in the test helpers).
       - if: matrix.group == 'engine'
-        run: OMNIQA_DRIVER=firefox bun scripts/test-tmpdir.mjs ./packages/browser/test/page.test.ts ./packages/browser/test/locator.test.ts ./packages/web/test
+        run: OMNIQA_DRIVER=firefox bun scripts/test-tmpdir.mjs ./packages/browser/test/page.test.ts ./packages/browser/test/locator.test.ts ./packages/browser/test/seen.test.ts ./packages/web/test
   # The WebAssembly module of the visual tests' resize is committed as built (packages/web/image/image.wasm), and a change to
   # its Rust source can leave it behind. Built again here with the compiler its folder pins, which rustup fetches, it has to
   # come out byte for byte as committed: the same source gives the same bytes on macOS and Linux, on ARM and x86-64.
