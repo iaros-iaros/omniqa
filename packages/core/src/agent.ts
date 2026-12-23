@@ -880,9 +880,11 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   /**
    * What an assert with a timeout counts from: the page's elements by kind before the last step that acted on it, and the kinds of
    * which there have been more since. While that step has not acted yet (`starting`) each count is the one to count from: what comes
-   * until then (a page that is still filling) is none of the step's doing.
+   * until then (a page that is still filling) is none of the step's doing. It may be the doing of the step before, whose tally is
+   * `older` until then: a step that ends without having acted (it only waited) hands that one back, with what came and went meanwhile.
    */
   let tally: { base: Kinds["counts"]; rose: Set<string> } | undefined;
+  let older: typeof tally;
   let starting = false;
 
   /** The page's elements by kind, kept for the assert to come. Undefined where the engine does not count them or the page cannot be read now. */
@@ -890,11 +892,12 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     const counts = await engine.kinds?.().then((kinds) => kinds.counts, () => undefined);
     if (counts === undefined) return undefined;
     if (starting) tally = { base: counts, rose: new Set() };
-    else if (tally !== undefined) for (const kind of Object.keys(counts)) if (risen(kind, counts, tally.base) > 0) tally.rose.add(kind);
+    const since = starting ? older : tally;
+    if (since !== undefined) for (const kind of Object.keys(counts)) if (risen(kind, counts, since.base) > 0) since.rose.add(kind);
     return counts;
   }
 
-  /** `work`, with the page counted until it is over: a loader and typing dots come and go while a model thinks, and leave no trace on the page it then sees. */
+  /** `work`, with the page counted until it is over: a loader and typing dots come and go while a model thinks or the executor waits, and leave no trace on the page as it is then. */
   async function watched<T>(work: Promise<T>): Promise<T> {
     if (engine.kinds === undefined || (tally === undefined && !starting)) return work;
     const end = work.then(() => true, () => true);
@@ -1056,7 +1059,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const at = pointed ? { x: decision.x / shot.scale, y: decision.y / shot.scale } : { x: -1, y: -1 };
       let action: Action;
       try {
-        action = await engine.perform({ ...decision, ...at }, snapshot);
+        const work = engine.perform({ ...decision, ...at }, snapshot);
+        // A wait is watched from its first moment: the engine's own part of it lasts while the network is busy, as it is for as long
+        // as a chat asks its server for the reply.
+        action = await (decision.verb === "wait" ? watched(work) : work);
       } catch (err) {
         // A refused point is the engine's one line as it stands; any other failure is named after the decision.
         lastError = err instanceof PointRefused ? err.message : `${decision.verb} ${decision.ref} failed: ${(err as Error).message.split("\n")[0]}`;
@@ -1073,7 +1079,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       if (action.verb === "wait") {
         const since = Date.now();
         const ms = Math.min(waitTimeout, workTimeout - waited);
-        await waiting(ms, () => stay(snapshot, ms, gap));
+        await waiting(ms, () => watched(stay(snapshot, ms, gap)));
         waited += Date.now() - since;
         gap *= 2;
       }
@@ -1217,7 +1223,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     async do(intent) {
       const index = step++;
       const n = index + 1;
-      const older = tally;
+      older = tally;
       tally = undefined;
       starting = true;
       // A replay is on a page before the page has its data: the step before was over once the address changed, and the greeting a
@@ -1239,6 +1245,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         running = undefined;
         // A step that only scrolled or waited, or found its goal reached, started nothing: what an assert counts from stays.
         if (starting) tally = older;
+        older = undefined;
         starting = false;
       }
     },

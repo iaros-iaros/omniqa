@@ -1842,9 +1842,10 @@ was missing (`no new div[data-testid="reply"] came within 180 s`); where a model
 looks once more, and a result that came as another block is recorded anew.
 
 - The count starts at the last step that did something on the page, so the assert goes right after the step that starts the
-  result. On a replay that step begins once the page stands still, and the count starts when its first action has found its
-  element there and enabled: what the page shows until then (a chat's greeting, before its message field takes a word) would
-  count as a result.
+  result. A step between the two that only waits or scrolls starts nothing: the count goes on through it, and typing dots that
+  come and go while a step waits are recorded as gone. On a replay the step the count starts at begins once the page stands
+  still, and the count starts when its first action has found its element there and enabled: what the page shows until then (a
+  chat's greeting, before its message field takes a word) would count as a result.
   Where a fixture does something to the product in between (`admin`, a mail step, `logIn`, `signUp`), there is nothing to
   count from: what came is no longer that step's doing alone, and the evidence is a quote.
 - It says that a result came and is finished, not that it is the right one: an error that a chat shows as a reply passes for

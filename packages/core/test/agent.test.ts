@@ -664,9 +664,10 @@ const TALK = moments([-1, "Hello", "main.chat div.left p"], [0, "Hello\nDo you s
  * message was sent (-1 before) and so many after the chat was opened. A model takes two seconds; the verifier goes by the words it
  * is shown, a reply being there once they say `Reply`, and points at an element that is of the kinds `around` it, innermost first;
  * its first `blind` looks do not see one. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
- * waits for it, and then does what the agent wants done `before` it, as the web engine does.
+ * waits for it, and then does what the agent wants done `before` it, as the web engine does. The executor clicks Send and is done,
+ * where no other `decisions` are given; the engine's own part of a `wait`, until the network is idle, takes `idle` ms.
  */
-function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
+function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
   return onClock(async () => {
     let sent: number | undefined;
     const now = () => shown(sent === undefined ? -1 : Date.now() - sent, Date.now());
@@ -677,6 +678,10 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
       screenshot: async () => ({ png: SHOT, scale: 2 }),
       async perform(decision) {
         if (decision.verb === "scroll") return { verb: "scroll", value: "down" };
+        if (decision.verb === "wait") {
+          await new Promise((resolve) => setTimeout(resolve, o.idle ?? 0));
+          return { verb: "wait" };
+        }
         send();
         return { verb: "click", targets: [{ kind: "text", value: "Send" }], fingerprint: { tag: "button", text: "Send" } };
       },
@@ -697,7 +702,7 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
         },
       }),
     };
-    const decisions = [d("click", "e1"), d("done")];
+    const decisions = [...(o.decisions ?? [d("click", "e1"), d("done")])];
     const looks: ModelRequest[] = [];
     const models: Models = {
       async complete<T>(_role: Role, request: ModelRequest): Promise<T> {
@@ -924,6 +929,33 @@ test("the page is counted at a step's first action that acts, right before it, a
   await a.agent.do(ONE);
   await a.agent.do(TWO);
   assert.deepEqual(log, ["counted", "scroll?", "scroll!", "wait?", "wait!", "fill?", "counted", "fill!", "click?", "click!", "counted", "click?", "counted", "click!"]);
+});
+
+/** A chat whose reply comes in a bubble that shows typing dots first, and no word of them: the bubble so many ms after the message, its words in the dots' place. */
+const bubble = (from: number, filled: number) => moments([-1, "Hello", "main"], [0, "Hello\nDo you ship?", "main div.mine"], [from, "Hello\nDo you ship?", "main div.mine div.bubble i.dot"], [filled, "Hello\nDo you ship?\nReply: we do", "main div.mine div.bubble"]);
+
+test("what comes and goes while a step waits is seen, in the step that sent the message and in one of its own after it: a later run is not over once the bubble is there, but once its dots have gone", async () => {
+  // The dots were there only while the executor's wait stayed on the page. The recording had the bubble alone, and a product that never answers has that.
+  const AWAIT = "wait for the reply";
+  const own = { decisions: [d("click", "e1"), d("done"), d("wait"), d("done")], steps: async (agent: Agent) => { await agent.do(SEND); await agent.do(AWAIT); await agent.assert(REPLY, { timeout: 180_000 }); } };
+  const sending = { decisions: [d("click", "e1"), d("wait"), d("done")] };
+  // A model takes two seconds, so the message is two seconds old when the sending step's wait begins, and four when that of a step of its own does.
+  for (const [who, from, filled, o] of [
+    ["the wait of the sending step", 2_500, 7_000, sending],
+    ["the wait of a step of its own", 4_500, 9_000, own],
+    ["the model that is asked what the step of its own does first", 2_500, 3_500, own],
+    ["the engine's own part of the sending step's wait", 2_500, 5_500, { ...sending, idle: 5_000 }],
+    ["the engine's own part of the wait of a step of its own", 4_500, 7_500, { ...own, idle: 5_000 }],
+  ] as const) {
+    const walk = await chat(bubble(from, filled), { ...o, around: "div.bubble main" });
+    const proof = Object.values(walk.data.t!).flatMap((entry) => ("evidence" in entry ? [entry.evidence] : []));
+    assert.deepEqual([walk.ended, proof], ["passed", ["appeared: 1 × div.bubble; gone: i.dot"]], who);
+    const cached = { ...o, data: walk.data, explore: false };
+    const answered = await chat(bubble(4_000, 20_000), cached);
+    assert.deepEqual([answered.ended, answered.at], ["passed", 21], who);
+    const never = await chat(bubble(4_000, Infinity), cached);
+    assert.match(never.ended, /^recording stale at step \d \("a reply to the message appeared"\): i\.dot did not go within 180 s; /, who);
+  }
 });
 
 test("a step that only scrolls or finds its goal reached starts nothing: an assert after it counts from the step before", async () => {
