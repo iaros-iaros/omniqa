@@ -541,8 +541,8 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       waiting: offTheClock,
       report: (message) => {
         note(info, message);
-        // omniqa test --persist reads the heals and the steps explored on production back after the run: they become the commit message or the pull request body.
-        if (healLog !== undefined && /^omniqa: (healed|re-verified|explored on production) /.test(message)) {
+        // omniqa test --persist reads the heals, the steps explored on production and the steps converted from an earlier version's recording back after the run: they become the commit message or the pull request body.
+        if (healLog !== undefined && /^omniqa: (healed|re-verified|explored on production|converted) /.test(message)) {
           mkdirSync(dirname(healLog), { recursive: true });
           appendFileSync(healLog, `${message}\n`);
         }

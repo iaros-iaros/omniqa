@@ -44,7 +44,7 @@ test("a film keeps an attempt's steps as the test worded them, with how each was
   let shots = 0;
   const film = createFilm({ redact, calls: () => calls, now: () => clock, snap: async () => picture(`shot ${++shots}`) });
   const agent = film.agent(scripted(film, {
-    "log in as the demo member": { acts: [{ verb: "fill", name: "Password", value: "hunter2", picture: picture("a"), point: { x: 10, y: 20 } }, { verb: "click", name: "Log in", picture: picture("b") }] },
+    "log in as the demo member": { acts: [{ verb: "fill", name: "Password", value: "hunter2", picture: picture("a"), point: { x: 10, y: 20 } }, { verb: "click", name: "Log in", picture: picture("b") }], notes: ['omniqa: converted step 1 ("log in as the demo member") on desktop: its elements are kept by what a user sees of them'] },
     "add the Widget to the cart": { acts: [{ verb: "click", name: "Add to cart", picture: picture("c") }], notes: ['omniqa: recorded the reactions of step 2 ("add the Widget to the cart")', 'omniqa: planned step 2 ("add the Widget to the cart") on desktop: 2 model calls'] },
     "the cart shows one item": { notes: ['omniqa: verified step 3 ("the cart shows one item") on desktop: "Cart: 1 item" (1 model call)'] },
     "the total is 80": { fail: 'assertion failed at step 4 ("the total is 80") on desktop: the cart shows Total: 90, not 80; the password hunter2 is on the page' },

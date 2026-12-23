@@ -87,7 +87,7 @@ test("attemptLines draws a test as its mark, its title wrapped under itself, its
     noted('omniqa: recorded the reactions of step 1 ("open the shop") on desktop'),
     noted('omniqa: verified step 4 ("the cart shows one item") on desktop: "Cart: 1 item" (1 model call)'),
     noted('omniqa: re-verified step 5 ("the total is \\"$5\\" (with tax)") on desktop: evidence "Total: $4" -> "Total: $5 (tax \\"in\\")" (the total line shows $5; the old one is gone; 1 model call)'),
-    noted('omniqa: healed step 6 ("click \\"Pay\\"") on desktop after 3 model calls (test rot: same flow, new label)\n  replay missed action 1: no button "Pay"\n  - click role button "Pay"\n  + click role button "Pay now"'),
+    noted('omniqa: healed step 6 ("click \\"Pay\\"") on desktop after 3 model calls (test rot: same flow, new label)\n  replay missed action 1: no button reads "Pay"\n  - click button "Pay"\n  + click button "Pay now"'),
     noted("omniqa: no longer seen: server-version 127.0.0.1:server; delete it"),
     { type: "omniqa-calls", description: "12" },
   ] }), "/p", 100);
@@ -97,9 +97,9 @@ test("attemptLines draws a test as its mark, its title wrapped under itself, its
     "         recorded     the reactions of step 1",
     "         re-verified  step 5: the total line shows $5; the old one is gone",
     "         healed       step 6 on desktop after 3 model calls (test rot: same flow, new label)",
-    '                        replay missed action 1: no button "Pay"',
-    '                        - click role button "Pay"',
-    '                        + click role button "Pay now"',
+    '                        replay missed action 1: no button reads "Pay"',
+    '                        - click button "Pay"',
+    '                        + click button "Pay now"',
     "         note         no longer seen: server-version 127.0.0.1:server; delete it",
   ]);
   // A planned or a verified step is an agentic run's routine: the line of what is running says it, the test's lines do not.
@@ -108,6 +108,10 @@ test("attemptLines draws a test as its mark, its title wrapped under itself, its
   assert.equal(stepText('omniqa: planned step 2 ("click \\"Add to cart\\"") on desktop: 2 model calls'), 'planned step 2: click "Add to cart"', "a step in the line of what is running");
   assert.equal(stepText("omniqa: no longer seen: server-version 127.0.0.1:server; delete it\nmore"), "no longer seen: server-version 127.0.0.1:server; delete it");
   assert.deepEqual(attemptLines(attempt({ annotations: [...[1, 2, 3, 5].map((n) => noted(`omniqa: recorded step ${n} ("x"): 2 model calls`)), ...[2, 3, 4].map((n) => noted(`omniqa: recorded the reactions of step ${n} ("x")`))] }), "/p", 100).slice(1), ["         recorded  steps 1, 2, 3 and 5", "         recorded  the reactions of steps 2 to 4"]);
+  // The steps of an earlier version's recording that this run kept by what a user sees: one line, whatever their number, beside what else the run recorded.
+  const kept = (n: number) => noted(`omniqa: converted step ${n} ("x") on desktop: its elements are kept by what a user sees of them`);
+  assert.deepEqual(attemptLines(attempt({ annotations: [...[1, 2, 3, 4].map(kept), noted('omniqa: recorded the reactions of step 2 ("x")')] }), "/p", 100).slice(1), ["         recorded   the reactions of step 2", "         converted  steps 1 to 4: elements kept by what a user sees, no css path or test id"]);
+  assert.equal(stepText('omniqa: converted step 2 ("click \\"Add to cart\\"") on desktop: its elements are kept by what a user sees of them'), 'converted step 2: click "Add to cart"');
 });
 
 test("attemptLines puts a failed test's error, the stack's frames in the project's own files and where its screenshot is under it, and a skipped test's reason", () => {

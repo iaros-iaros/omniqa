@@ -352,7 +352,7 @@ interface Note {
 }
 
 /**
- * What a test says under its line: the steps that changed its recording (recorded, healed, verified again) and whatever
+ * What a test says under its line: the steps that changed its recording (recorded, converted from an earlier version's, healed, verified again) and whatever
  * else was noted (a teardown that failed, a screenshot not taken). A planned or a verified step, a search and a step explored
  * on production are an agentic run's routine: the line of what is running says them as they happen, the report keeps them
  * and the summary counts the last.
@@ -360,6 +360,7 @@ interface Note {
 function notes(annotations: AttemptRecord["annotations"]): Note[] {
   const recorded: number[] = [];
   const reactions: number[] = [];
+  const converted: number[] = [];
   const rest: Note[] = [];
   for (const { type, description = "" } of annotations) {
     if (type !== "omniqa" || /^omniqa: (explored on production|search) /.test(description)) continue;
@@ -375,10 +376,16 @@ function notes(annotations: AttemptRecord["annotations"]): Note[] {
     const why = REVERIFIED.exec(after)?.[1];
     if (verb === "recorded") recorded.push(Number(n));
     else if (verb === "recorded the reactions of") reactions.push(Number(n));
+    else if (verb === "converted") converted.push(Number(n));
     else if (verb === "re-verified" && why !== undefined) rest.push({ tag: verb, text: `step ${n}: ${why}`, more: [] });
     else if (verb === "re-verified" || verb === "healed") rest.push({ tag: verb, text: `step ${n}${first}`, more });
   }
-  return [...(recorded.length === 0 ? [] : [{ tag: "recorded", text: stepsText(recorded), more: [] }]), ...(reactions.length === 0 ? [] : [{ tag: "recorded", text: `the reactions of ${stepsText(reactions)}`, more: [] }]), ...rest];
+  return [
+    ...(recorded.length === 0 ? [] : [{ tag: "recorded", text: stepsText(recorded), more: [] }]),
+    ...(reactions.length === 0 ? [] : [{ tag: "recorded", text: `the reactions of ${stepsText(reactions)}`, more: [] }]),
+    ...(converted.length === 0 ? [] : [{ tag: "converted", text: `${stepsText(converted)}: elements kept by what a user sees, no css path or test id`, more: [] }]),
+    ...rest,
+  ];
 }
 
 /** A directory as stack frames name it: a temporary directory's real path is another (macOS's /var is /private/var). */

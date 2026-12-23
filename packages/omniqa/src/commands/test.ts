@@ -232,6 +232,19 @@ export function runReport(run: RunSummary, persisted?: string, report?: { page: 
   ].join("\n");
 }
 
+const CONVERTED = /^omniqa: converted /;
+
+/**
+ * The fixture's heal log as a person reads it, and how many steps it says were converted from an earlier version's recording:
+ * those lines, one a step, are said once with their number. A project's first run on this version converts every step it replays.
+ */
+export function healLines(log: string): { heals: string; converted: number } {
+  const lines = log.trim().split("\n");
+  const converted = lines.filter((line) => CONVERTED.test(line)).length;
+  const said = converted === 0 ? [] : [`omniqa: converted ${plural(converted, "step")} of earlier recordings: each element was found once more by its recorded locators and is kept by what a user sees of it (its role, its words, where it stands), with no css path and no test id. No model was asked.`];
+  return { heals: [...lines.filter((line) => !CONVERTED.test(line)), ...said].join("\n").trim(), converted };
+}
+
 /** The commit or pull request body of a persisting run: the counts and each failure with its reason first, then the fixture's heal lines; a first run without either says it recorded. */
 export function runBody(run: RunSummary | undefined, heals: string): string {
   const lines = run === undefined ? [] : [`omniqa test: ${counts(run)}`, ...run.failures.map((f) => `failed: ${f.title}: ${f.error}`)];
@@ -370,7 +383,7 @@ const recordings = (files: string[]): number => files.filter((f) => f.includes("
 const written = (path: string): boolean => path.endsWith(`/${COVERAGE_FILE}`) || path === README_FILE || path.endsWith(SCHEME_IMAGE) || path.endsWith(SCHEME_PAGE);
 
 /**
- * After a persisting run that healed or recorded a step: the changed recordings, and with them the refreshed coverage and README with its picture and the scheme page;
+ * After a persisting run that healed, recorded or converted a step: the changed recordings, and with them the refreshed coverage and README with its picture and the scheme page;
  * the run's outcome and the heal lines as the message, the failures counted in the title. A run that changed no recording commits nothing: the last results in
  * the coverage are the run's, not a change of the tests. The line says what happened, for the job summary.
  * A run of one group (`group`) names the group in its title. In CI each group has a job and the jobs push side by side, each with the
@@ -389,7 +402,7 @@ async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: bool
     process.stderr.write(`omniqa persist: ${(err as Error).message}\n`);
     return { code: 1, line: (err as Error).message };
   }
-  const heals = (await readFile(join(cwd, HEAL_LOG), "utf8").catch(() => "")).trim();
+  const { heals, converted } = healLines(await readFile(join(cwd, HEAL_LOG), "utf8").catch(() => ""));
   const healed = heals.split("\n").filter((l) => /^omniqa: (healed|re-verified) /.test(l)).length;
   const failed = run !== undefined && run.failed > 0 ? ` (${plural(run.failed, "failed test")})` : "";
   const shared = group === undefined ? undefined : runRequest(env, await environmentTier(cwd, env));
@@ -404,7 +417,7 @@ async function persistHeals(cwd: string, env: NodeJS.ProcessEnv, scheduled: bool
     only: (p) => p.includes("__recordings__/") || written(p),
     rewrite: { is: written, again: async () => void (await writeCoverageFile(cwd)) },
     needs: (p) => p.includes("__recordings__/"),
-    title: (files) => `${healed > 0 ? `test: heal ${healed} step${healed === 1 ? "" : "s"}` : `test: record ${recordings(files)} recording${recordings(files) === 1 ? "" : "s"}`}${group === undefined ? "" : ` of ${group}`}${failed}`,
+    title: (files) => `${healed > 0 ? `test: heal ${healed} step${healed === 1 ? "" : "s"}` : `test: ${converted > 0 ? "convert" : "record"} ${recordings(files)} recording${recordings(files) === 1 ? "" : "s"}`}${group === undefined ? "" : ` of ${group}`}${failed}`,
     body: says,
     ...(request === undefined ? {} : { prBody: request.body }),
     scheduled,
