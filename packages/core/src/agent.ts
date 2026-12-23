@@ -207,6 +207,13 @@ export interface AgentOptions {
   replay?: boolean;
   /** Re-plan on a miss even when explore is off (--heal). */
   heal?: boolean;
+  /**
+   * This is the test's first run on the project, with a recording made on another (the writer's run on each further device of a case):
+   * a step the project has recorded nothing of its own for is its to record where the default project's actions do not fit, and no
+   * reviewer is asked whether the product changed. Not to be guessed from a missing layer: on an ordinary run that is a project the
+   * default's actions fitted.
+   */
+  firstRun?: boolean;
   /** Max model-planned actions per do(). Default 25. */
   stepBudget?: number;
   /** How long a replayed assert waits for its recorded evidence to appear, in ms. Default 5 s. */
@@ -594,14 +601,26 @@ export function sameAction(recorded: Action, planned: Action): boolean {
 /** Scrolling and waiting are how the executor got to an element, not what the step did. */
 const PASSIVE = new Set<Verb>(["scroll", "wait"]);
 
-/** The first action a fresh plan does not repeat, as `action 2: <planned> instead of <recorded>` (scroll and wait aside), or undefined when it repeats the recording. */
+const REACTED: Record<Exclude<Reaction, "none">, string> = { address: "changed the page's address", screen: "changed what is on screen" };
+
+/** What is said of an action the page answered when it was recorded, with `was`, and does not answer now. */
+const unanswered = (action: Action, was: Exclude<Reaction, "none">): string => `${describeAction(action)} changed nothing on the page; when recorded it ${REACTED[was]}`;
+
+/**
+ * The first action a fresh plan does not repeat, as `action 2: <planned> instead of <recorded>` (scroll and wait aside), or undefined when it
+ * repeats the recording. One the page did not answer as it did when recorded is no repeat: a plan held to its recording ends at such an
+ * action, and only a device's first run, which is held to nothing, brings one here.
+ */
 export function divergence(recorded: Action[], planned: Action[]): string | undefined {
   const was = recorded.filter((a) => !PASSIVE.has(a.verb));
   const now = planned.filter((a) => !PASSIVE.has(a.verb));
   for (let i = 0; i < Math.max(was.length, now.length); i++) {
     const r = was[i];
     const p = now[i];
-    if (r !== undefined && p !== undefined && sameAction(r, p)) continue;
+    if (r !== undefined && p !== undefined && sameAction(r, p)) {
+      if (p.reaction !== "none" || r.reaction === undefined || r.reaction === "none") continue;
+      return `action ${i + 1}: ${unanswered(p, r.reaction)}`;
+    }
     return `action ${i + 1}: ${p === undefined ? "nothing" : describeAction(p)} instead of ${r === undefined ? "nothing" : describeAction(r)}`;
   }
   return undefined;
@@ -620,15 +639,13 @@ function diff(before: Action[], after: Action[]): string[] {
   return [...old.slice(0, common).map((l) => `    ${l}`), ...old.slice(common).map((l) => `  - ${l}`), ...next.slice(common).map((l) => `  + ${l}`)];
 }
 
-/** The error of a step that did not finish, redacted like the lines the agent reports: a refusal quotes what the page shows (an account's email, say), and the error reaches the runner's output and CI logs. */
-function failed(outcome: Outcome, at: string, redact: (text: string) => string): Error {
-  return new Error(redact(`${outcome.status === "blocked" ? "blocked" : outcome.reason} at ${at}${outcome.status === "blocked" ? `: ${outcome.reason}` : ""}${outcome.lastError === undefined ? "" : `; last error: ${outcome.lastError}`}`));
+/** The error of a step that did not finish, redacted like the lines the agent reports: a refusal quotes what the page shows (an account's email, say), and the error reaches the runner's output and CI logs. `misfit` is why the default project's actions did not do the step on this device. */
+function failed(outcome: Outcome, at: string, redact: (text: string) => string, misfit?: string): Error {
+  return new Error(redact(`${outcome.status === "blocked" ? "blocked" : outcome.reason} at ${at}${outcome.status === "blocked" ? `: ${outcome.reason}` : ""}${outcome.lastError === undefined ? "" : `; last error: ${outcome.lastError}`}${misfit === undefined ? "" : `; the default project's actions did not fit (${misfit})`}`));
 }
 
 /** A recorded action that no longer gets its reaction: thrown inside a step, and `do` makes it the step's failure. */
 class NoReaction extends Error {}
-
-const REACTED: Record<Exclude<Reaction, "none">, string> = { address: "changed the page's address", screen: "changed what is on screen" };
 
 export function createAgent(o: AgentOptions): Agent {
   const { engine, store, title } = o;
@@ -758,7 +775,7 @@ export function createAgent(o: AgentOptions): Agent {
     // The miss timeout is the test's time, as it always was: only what goes past it is a wait for the page's work.
     if (now === "none" && Date.now() < until) now = await waiting(workTimeout, () => change(workTimeout));
     if (now !== "none") return was ?? now;
-    if (was !== undefined) throw new NoReaction(`${describeAction(action)} changed nothing on the page; when recorded it ${REACTED[was]}`);
+    if (was !== undefined) throw new NoReaction(unanswered(action, was));
     return "none";
   }
 
@@ -793,12 +810,19 @@ export function createAgent(o: AgentOptions): Agent {
     else if (action.targets !== undefined) patient = false;
   };
 
-  async function plan(intent: string, taken: Action[], recorded: Action[] = []): Promise<Outcome> {
+  /** Whether this is the test's first run on this project and it has recorded nothing of its own for the step: what the store gives is the default project's, made on another device. */
+  const borrows = (key: string): boolean => o.firstRun === true && store.owns?.(title, key) === false;
+
+  /**
+   * Plans the step on the page as it is, `taken` done already. The executor is shown how the step was recorded, and an action that
+   * repeats the recording is held to its reaction; with a `borrowed` one (`borrows`) it keeps the reaction it gets. `previous` is the
+   * page the last of `taken` was done on, where the executor needs to know what that did.
+   */
+  async function plan(intent: string, taken: Action[], recorded: Action[] = [], borrowed = false, previous?: Snapshot): Promise<Outcome> {
     const actions = [...taken];
     /** The recorded actions a fresh one is held to, in order, scrolls and waits aside: as a plan is compared with its recording. */
     const held = recorded.filter((a) => !PASSIVE.has(a.verb));
     let lastError: string | undefined;
-    let previous: Snapshot | undefined;
     let knowledge: string[] | undefined;
     /** The actions of this plan the page answered, as the executor named them, with what the page did; and the ones it was asked about (below). */
     const answered = new Map<string, Exclude<Reaction, "none">>();
@@ -892,7 +916,7 @@ export function createAgent(o: AgentOptions): Agent {
       if (sends.length > 0) action = { ...action, sends };
       if (!PASSIVE.has(action.verb)) {
         const was = held[actions.filter((a) => !PASSIVE.has(a.verb)).length];
-        action = { ...action, reaction: await reacted(action, snapshot, was !== undefined && sameAction(was, action) ? was.reaction : undefined) };
+        action = { ...action, reaction: await reacted(action, snapshot, !borrowed && was !== undefined && sameAction(was, action) ? was.reaction : undefined) };
         if (action.reaction !== undefined && action.reaction !== "none") answered.set(same, action.reaction);
       }
       if (action.verb === "wait") {
@@ -922,11 +946,13 @@ export function createAgent(o: AgentOptions): Agent {
 
   /**
    * Replays the actions, each held to its recorded reaction. `seen` is what replayed, with the reaction this run saw where none was
-   * recorded; `miss` is the first action whose element was not found.
+   * recorded; `miss` is the first action whose element was not found. Of a `borrowed` recording (`borrows`) it is also one that could not
+   * be done on its element (a phone's closed menu may lie beside the screen, with its links in the page) and one the page did not
+   * answer: that one ran, so `seen` has it, and `before` is the page it ran on.
    * ponytail: an action that is looked at costs two reads of the screen more; on a device, where a read is slow, the read after one
    * action can serve as the one before the next.
    */
-  async function replay(actions: Action[]): Promise<{ seen: Action[]; miss?: { missAt: number; message: string } }> {
+  async function replay(actions: Action[], borrowed: boolean): Promise<{ seen: Action[]; miss?: { missAt: number; message: string; before?: Snapshot } }> {
     const seen: Action[] = [];
     for (const [i, action] of actions.entries()) {
       let before: Snapshot | undefined;
@@ -936,17 +962,33 @@ export function createAgent(o: AgentOptions): Agent {
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         await engine.replay(action);
       } catch (err) {
-        if (err instanceof ReplayMiss) return { seen, miss: { missAt: i, message: err.message } };
+        if (err instanceof ReplayMiss || borrowed) return { seen, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
         throw err;
       }
       acted(action);
-      seen.push(before === undefined ? action : { ...action, reaction: await reacted(action, before, action.reaction) });
+      try {
+        seen.push(before === undefined ? action : { ...action, reaction: await reacted(action, before, action.reaction) });
+      } catch (err) {
+        if (!borrowed || !(err instanceof NoReaction)) throw err;
+        seen.push({ ...action, reaction: "none" });
+        return { seen, miss: { missAt: i, message: err.message, ...(before === undefined ? {} : { before }) } };
+      }
     }
     return { seen };
   }
 
+  /** What was done is the step's recording: of a step nobody recorded, or on a device's first run of one the default project's actions do not fit there (`misfit` says why). */
+  async function record(n: number, intent: string, key: string, outcome: Outcome, misfit?: string): Promise<void> {
+    if (outcome.status !== "done") throw failed(outcome, where(n, intent), redact, misfit);
+    await store.set(title, key, { intent, actions: kept(outcome.actions) });
+    report(`omniqa: recorded ${where(n, intent)}: ${misfit === undefined ? "" : `its own actions, the default project's did not fit (${misfit}): `}${cost()}`);
+    onProduction(n, intent);
+  }
+
   /** The reviewer's verdict on a step whose recording no longer fits (`missed` says how): test rot rewrites the recording, a behaviour change or an unsure verdict fails the step. */
   async function review(n: number, intent: string, key: string, recorded: Action[], outcome: Outcome, missed: string): Promise<void> {
+    // Nothing to judge: the recording is another device's. Asked of a phone nobody had walked yet, the reviewer said "unsure" of a product that had not changed.
+    if (borrows(key)) return record(n, intent, key, outcome, missed);
     if (outcome.denied !== undefined) throw failed(outcome, where(n, intent), redact);
     const text = (await engine.snapshot()).text;
     const summary = outcome.status === "done" ? "done" : outcome.status === "blocked" ? `blocked: ${outcome.reason}` : (outcome.reason as string);
@@ -982,30 +1024,25 @@ export function createAgent(o: AgentOptions): Agent {
     calls = 0;
     const entry = store.get(title, key);
     const recorded = entry !== undefined && "actions" in entry ? entry.actions : undefined;
+    const borrowed = borrows(key);
     if (recorded !== undefined && replayOn) {
       recorded.forEach((action, i) => {
         const pattern = deniedBy(deny, actionTexts(action));
         if (pattern !== undefined) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${describeAction(action)} ${forEnvironment(pattern)}`));
         if (readOnly && actionMutates(action)) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${readOnlyRefusal(describeAction(action))}`));
       });
-      const { seen, miss } = await replay(recorded);
+      const { seen, miss } = await replay(recorded, borrowed);
       if (miss === undefined) return fill(n, intent, key, recorded, seen);
       if (!healOnMiss) {
         throw new Error(redact(`recording stale at ${where(n, intent)}: action ${miss.missAt + 1} ${describeAction(recorded[miss.missAt] as Action)} did not match (${miss.message}); ${howToExplore}`));
       }
-      return review(n, intent, key, recorded, await plan(intent, seen, recorded), `replay missed action ${miss.missAt + 1}: ${miss.message}`);
+      return review(n, intent, key, recorded, await plan(intent, seen, recorded, borrowed, miss.before), `replay missed action ${miss.missAt + 1}: ${miss.message}`);
     }
     if (!o.explore) throw new Error(`no recording for ${where(n, intent)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
     // Replay off: the executor plans the step afresh on every run, under the same deny and read-only gates; the recording stays the
     // reference, so a plan that does not repeat it goes to the reviewer exactly as a replay miss does (the hidden-regression guard).
-    const outcome = await plan(intent, [], recorded);
-    if (recorded === undefined) {
-      if (outcome.status !== "done") throw failed(outcome, where(n, intent), redact);
-      await store.set(title, key, { intent, actions: kept(outcome.actions) });
-      report(`omniqa: recorded ${where(n, intent)}: ${cost()}`);
-      onProduction(n, intent);
-      return;
-    }
+    const outcome = await plan(intent, [], recorded, borrowed);
+    if (recorded === undefined) return record(n, intent, key, outcome);
     const differs = divergence(recorded, outcome.actions);
     if (outcome.status !== "done" || differs !== undefined) {
       return review(n, intent, key, recorded, outcome, `this run planned the step afresh and ${differs === undefined ? "repeated the recording without finishing the step" : `differs from the recording at ${differs}`}`);
@@ -1054,9 +1091,9 @@ export function createAgent(o: AgentOptions): Agent {
         // A replay has the assert's whole time for its evidence, and after a wait the time a page that still works has: the run that
         // recorded it had stayed until the result was there, and a replayed wait is over in seconds. Where the verifier judges anyway,
         // the evidence has the miss timeout as ever: one that comes no more (a result worded anew every run) would take the whole time
-        // on every run.
+        // on every run. So it has on a device's first run, for an assert with a time of its own: the verifier's looks have that time.
         const working = replayOn && patient;
-        const deadline = replayOn ? Math.max(Date.now() + (working ? workTimeout : missTimeout), until) : Date.now() + missTimeout;
+        const deadline = replayOn && !(wait > 0 && borrows(key)) ? Math.max(Date.now() + (working ? workTimeout : missTimeout), until) : Date.now() + missTimeout;
         // The haystack is the page as the verifier saw it, so whatever line it quoted (url — title, a table row, visible text) is found.
         // A quoted table row is matched by its role and name only: refs drift when elements are added before them (seen on the mobile
         // dogfood, e13 became e15) and hrefs carry per-visit ids (seen in the dogfood: a userId query on a header link); the

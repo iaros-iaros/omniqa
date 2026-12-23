@@ -1,9 +1,12 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DevicePlatform, Role } from "../src/config.ts";
 import type { Models, ModelRequest } from "../src/model.ts";
-import { stepKey, type Action, type DoEntry, type Entry, type Reaction, type RecordingStore, type Verb } from "../src/recording.ts";
+import { openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type StoredEntry, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
 import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFIER_SYSTEM, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
@@ -195,6 +198,10 @@ test("sameAction: the action is the recorded one when a recorded candidate is am
   assert.equal(divergence([click("Add to cart"), click("Checkout")], [click("Add to cart"), click("Pay")]), 'action 2: click role button "Pay" instead of click role button "Checkout"');
   assert.equal(divergence([click("Add to cart")], [click("Add to cart"), click("Checkout")]), 'action 2: click role button "Checkout" instead of nothing');
   assert.equal(divergence([click("Add to cart")], []), 'action 1: nothing instead of click role button "Add to cart"');
+  // The same action and no answer from the page, where it had one when recorded, is no repeat of it.
+  const answered = (reaction?: Reaction): Action => click("Add to cart", reaction === undefined ? {} : { reaction });
+  assert.equal(divergence([answered("screen")], [answered("none")]), 'action 1: click role button "Add to cart" changed nothing on the page; when recorded it changed what is on screen');
+  assert.deepEqual([divergence([answered("address")], [answered("screen")]), divergence([answered("none")], [answered("none")]), divergence([answered()], [answered("none")])], [undefined, undefined, undefined], "whether the page answered is what counts, where the recording says that it did");
   // A radio or a checkbox is selected by a click or by a check: a fresh plan that takes the other verb on the same element
   // repeats the recording. A run once "healed" such a step, rewrote its recording and opened a pull request for nothing.
   const box = (verb: "click" | "check", role: string, over: Partial<Action> = {}): Action => ({ verb, targets: [{ kind: "role", role, name: "Haircut 45 min" }], fingerprint: { tag: "input", text: "" }, ...over });
@@ -1715,6 +1722,149 @@ test("a recording without reactions is filled in by the first run in which its s
   const again = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: structuredClone(cached.data) });
   await again.agent.do(INTENT);
   assert.deepEqual(again.reports, [], "written once");
+});
+
+/**
+ * A run of the test on the phone, the second project, on the recording the desktop, the default one, left on disk: its first run there
+ * unless `firstRun` says otherwise. A reviewer nobody scripted an answer for fails the step.
+ */
+async function onPhone(steps: Record<string, StoredEntry>, o: Partial<AgentOptions> & { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>> }) {
+  const { pages, script, ...options } = o;
+  const file = join(await mkdtemp(join(tmpdir(), "omniqa-phone-")), "shop.json");
+  await writeFile(file, JSON.stringify({ t: steps }));
+  const { engine, performed, replayed } = fakeEngine(pages);
+  const { models, calls } = fakeModels(script ?? {});
+  const { memory, entries } = fakeMemory();
+  const reports: string[] = [];
+  const store = await openRecording(file, { project: "mobile", defaultProject: "desktop" });
+  const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, project: "mobile", firstRun: true, missTimeout: 0, settleTimeout: 0, memory, report: (m) => reports.push(m), ...options });
+  return { agent, performed, replayed, roles: () => calls.map((c) => c.role), prompt: (i: number) => calls[i]!.request.prompt, entries, reports, steps: async () => (JSON.parse(await readFile(file, "utf8")) as Recording).t };
+}
+
+const ABOUT = "open the About page";
+const ABOUT_KEY = stepKey(0, ABOUT);
+/** The desktop's walk: the link is on the page. A phone hides it behind its menu. */
+const desktopAbout = { [ABOUT_KEY]: { intent: ABOUT, actions: [press("About")] } };
+const phoneAbout = { [ABOUT_KEY]: { ...desktopAbout[ABOUT_KEY]!, projects: { mobile: [press("Menu"), press("About")] } } };
+const behindMenu = () => [page([el("e1", "button", "Menu")], "Shop"), page([el("e1", "button", "Menu"), el("e2", "link", "About")], "Shop"), page([], "About us")];
+
+test("a test's first run on a device records its own actions for a step the default project's do not fit: it is planned there with the default's as the reference, no reviewer is asked whether the product changed, and later runs replay it", async () => {
+  // Held to the desktop's walk, the first run on a phone had the heal reviewer say "unsure" of seven cases whose product had not changed: the phone had never been walked.
+  const first = await onPhone(desktopAbout, { pages: behindMenu(), tier: "prod", environment: "live", script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await first.agent.do(ABOUT);
+  assert.deepEqual(first.roles(), ["executor", "executor", "executor"]);
+  assert.match(first.prompt(0), /\nHow this step was done when it was recorded [^\n]*:\n1\. click text "About"\nActions taken so far in this step:\nnone\nPage: /);
+  assert.deepEqual(await first.steps(), phoneAbout, "a layer of its own, and the desktop's actions as they were");
+  assert.deepEqual(first.reports, [
+    'omniqa: recorded step 1 ("open the About page") on mobile: its own actions, the default project\'s did not fit (replay missed action 1: no element named About): 3 model calls',
+    'omniqa: explored on production (live): step 1 "open the About page"',
+  ]);
+  assert.deepEqual(first.entries, [], "nothing healed, so there is nothing to remember");
+  const later = await onPhone(phoneAbout, { pages: behindMenu(), firstRun: false });
+  await later.agent.do(ABOUT);
+  assert.deepEqual([later.roles(), later.reports], [[], []]);
+  // An ordinary run is no first run: there the desktop's actions had fitted the phone, and what misses now is for the reviewer.
+  const ordinary = await onPhone(desktopAbout, { pages: behindMenu(), firstRun: false, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")], reviewer: [{ verdict: "unsure", reasoning: "a menu came in between" }] } });
+  await assert.rejects(ordinary.agent.do(ABOUT), /^Error: needs human review at step 1 \("open the About page"\) on mobile: a menu came in between$/);
+  // And so it is on a first run for a step the device has recorded itself.
+  const own = { [ABOUT_KEY]: { ...desktopAbout[ABOUT_KEY]!, projects: { mobile: [press("More"), press("About")] } } };
+  const held = await onPhone(own, { pages: behindMenu(), script: { executor: [d("click", "e1"), d("click", "e2"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "the menu has a new name" }] } });
+  await held.agent.do(ABOUT);
+  assert.deepEqual(held.roles(), ["executor", "executor", "executor", "reviewer"]);
+});
+
+test("a device's first run goes on from the default project's actions that did replay, and writes nothing for a step they all fit", async () => {
+  const BUY = "add the product to the cart and check out";
+  const both = { [stepKey(0, BUY)]: { intent: BUY, actions: [press("Add to cart"), press("Checkout")] } };
+  const part = await onPhone(both, { pages: [cartPage, page([el("e1", "button", "Go to checkout")], "Cart: 1 item"), page([], "Pay")], script: { executor: [d("click", "e1"), d("done")] } });
+  await part.agent.do(BUY);
+  assert.match(part.prompt(0), /\n1\. click text "Add to cart" \| done already\n2\. click text "Checkout"\nActions taken so far in this step:\n1\. click text "Add to cart"\n/);
+  assert.deepEqual([part.replayed.length, part.performed.length], [2, 1], "the first is not done again");
+  assert.deepEqual(await part.steps(), { [stepKey(0, BUY)]: { ...both[stepKey(0, BUY)]!, projects: { mobile: [press("Add to cart"), press("Go to checkout")] } } });
+  const all = await onPhone(both, { pages: [cartPage, page([el("e1", "button", "Checkout")], "Cart: 1 item"), page([], "Pay")] });
+  await all.agent.do(BUY);
+  assert.deepEqual([all.roles(), all.reports, await all.steps()], [[], [], both]);
+});
+
+const STOCK = "show the widgets in stock";
+const stockPage = page([el("e1", "button", "In stock"), el("e2", "button", "Apply")], "40 widgets");
+/** The desktop's list is filtered at the click. A phone's waits for its Apply. */
+const desktopStock = { [stepKey(0, STOCK)]: { intent: STOCK, actions: [press("In stock")] } };
+
+test("an action of the default project's that gets no answer on a device's first run does not fit there: the executor goes on from it, told that it changed nothing, and the device's recording keeps what it did", async () => {
+  const phone = await onPhone(desktopStock, { pages: [stockPage, stockPage, page([], "7 widgets")], script: { executor: [d("click", "e2"), d("done")] } });
+  await phone.agent.do(STOCK);
+  assert.match(phone.prompt(0), /\n1\. click text "In stock" \| done already\nActions taken so far in this step:\n1\. click text "In stock"\nLast action: nothing on the page changed\n/);
+  const own = { [stepKey(0, STOCK)]: { ...desktopStock[stepKey(0, STOCK)]!, projects: { mobile: [{ ...press("In stock"), reaction: "none" as const }, press("Apply")] } } };
+  assert.deepEqual(await phone.steps(), own);
+  assert.deepEqual(phone.reports, ['omniqa: recorded step 1 ("show the widgets in stock") on mobile: its own actions, the default project\'s did not fit (replay missed action 1: click text "In stock" changed nothing on the page; when recorded it changed what is on screen): 2 model calls']);
+  assert.deepEqual(phone.entries, []);
+  const later = await onPhone(own, { pages: [stockPage, stockPage, page([], "7 widgets")], firstRun: false });
+  await later.agent.do(STOCK);
+  assert.deepEqual(later.roles(), []);
+});
+
+test("an action of the default project's that finds its element on a device's first run and cannot be done on it does not fit there either: a phone's closed menu may lie beside the screen, its links in the page", async () => {
+  const aside = fakeEngine(behindMenu());
+  const engine: Engine = { ...aside.engine, replay: () => Promise.reject(new Error("locator.click: Timeout 10000ms exceeded.\nCall log:\n  - element is outside of the viewport")) };
+  const phone = await onPhone(desktopAbout, { pages: [], engine, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await phone.agent.do(ABOUT);
+  assert.deepEqual(await phone.steps(), phoneAbout);
+  assert.match(phone.reports[0]!, /\(replay missed action 1: locator\.click: Timeout 10000ms exceeded\.\): 3 model calls$/);
+  const ordinary = await onPhone(desktopAbout, { pages: [], engine, firstRun: false });
+  await assert.rejects(ordinary.agent.do(ABOUT), /^Error: locator\.click: Timeout 10000ms exceeded\./);
+});
+
+test("a step that cannot be done on a device fails its first run there with what the device showed and why the default project's actions did not fit, and nothing is written", async () => {
+  const hidden = await onPhone(desktopAbout, { pages: behindMenu(), script: { executor: [d("blocked", "", "", "the page has no link to About")] } });
+  await assert.rejects(hidden.agent.do(ABOUT), /^Error: blocked at step 1 \("open the About page"\) on mobile: the page has no link to About; the default project's actions did not fit \(replay missed action 1: no element named About\)$/);
+  assert.deepEqual([await hidden.steps(), hidden.reports, hidden.entries], [desktopAbout, [], []]);
+  const dead = await onPhone(desktopStock, { pages: [stockPage], stepBudget: 1, script: { executor: [d("click", "e9")] } });
+  await assert.rejects(dead.agent.do(STOCK), /^Error: step budget of 1 exhausted at step 1 \("show the widgets in stock"\) on mobile; last error: ref "e9" is not in the table; the default project's actions did not fit \(replay missed action 1: click text "In stock" changed nothing on the page; when recorded it changed what is on screen\)$/);
+});
+
+test("with replay off a device's first run plans the step as ever: a plan that repeats the default project's actions, each answered, writes nothing; one that differs, or whose action the page does not answer, is the device's own recording", async () => {
+  const same = await onPhone(desktopAbout, { pages: [page([el("e1", "link", "About")], "Shop"), page([], "About us")], replay: false, script: { executor: [d("click", "e1")] } });
+  await same.agent.do(ABOUT);
+  assert.deepEqual([same.reports, await same.steps()], [['omniqa: planned step 1 ("open the About page") on mobile: 1 model call'], desktopAbout]);
+  const other = await onPhone(desktopAbout, { pages: behindMenu(), replay: false, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await other.agent.do(ABOUT);
+  assert.deepEqual(await other.steps(), phoneAbout);
+  assert.deepEqual([other.roles().includes("reviewer"), other.reports], [false, ['omniqa: recorded step 1 ("open the About page") on mobile: its own actions, the default project\'s did not fit (this run planned the step afresh and differs from the recording at action 1: click text "Menu" instead of click text "About"): 3 model calls']]);
+  // The plan has repeated the recording with its first click. The page did not answer it, so the step is not taken for done.
+  const silent = await onPhone(desktopStock, { pages: [stockPage, stockPage, page([], "7 widgets")], replay: false, script: { executor: [d("click", "e1"), d("click", "e2"), d("done")] } });
+  await silent.agent.do(STOCK);
+  assert.deepEqual((await silent.steps())![stepKey(0, STOCK)], { ...desktopStock[stepKey(0, STOCK)]!, projects: { mobile: [{ ...press("In stock"), reaction: "none" }, press("Apply")] } });
+  assert.match(silent.reports[0]!, /differs from the recording at action 1: click text "In stock" changed nothing on the page; when recorded it changed what is on screen\): 3 model calls$/);
+});
+
+test("on a device's first run an assert gives the default project's evidence the miss timeout and not its own time: the model looks then, and what it quotes is the device's own", async () => {
+  const claim = "the order is confirmed";
+  const key = stepKey(0, claim);
+  const desktop = { [key]: { claim, evidence: "Order confirmed, a receipt is on its way" } };
+  const quote = { holds: true, pending: false, evidence: "Confirmed", reasoning: "said in fewer words" };
+  const took = async (run: Awaited<ReturnType<typeof onPhone>>): Promise<number> => {
+    const from = performance.now();
+    await run.agent.assert(claim, { timeout: 2_000 });
+    return performance.now() - from;
+  };
+  const first = await onPhone(desktop, { pages: [page([], "Confirmed")], script: { executor: [quote] } });
+  assert.ok((await took(first)) < 1_500, "the model is asked at once, not when the time is up");
+  const own = { [key]: { ...desktop[key]!, projects: { mobile: "Confirmed" } } };
+  assert.deepEqual(await first.steps(), own);
+  // Evidence of its own has the assert's time, as on any run.
+  const again = await onPhone(own, { pages: [page([], "Thank you")], script: { executor: [{ ...quote, evidence: "Thank you" }] } });
+  assert.ok((await took(again)) >= 1_999);
+  const ordinary = await onPhone(desktop, { pages: [page([], "Confirmed")], firstRun: false, script: { executor: [quote] } });
+  assert.ok((await took(ordinary)) >= 1_999);
+  // After a recorded wait the page may still work, and an assert without a time of its own is looked at once: the evidence has its time there too.
+  const [WAIT, PICTURE] = ["wait for the picture", "the picture is ready"];
+  const waited = { [stepKey(0, WAIT)]: { intent: WAIT, actions: [{ verb: "wait" } as Action] }, [stepKey(1, PICTURE)]: { claim: PICTURE, evidence: "Your picture is ready" } };
+  const working = workingEngine([...Array.from({ length: 5 }, () => page([], "Making your picture")), page([], "Your picture is ready")]).engine;
+  const patient = await onPhone(waited, { pages: [], engine: { ...working, replay: async () => undefined } });
+  await patient.agent.do(WAIT);
+  await patient.agent.assert(PICTURE);
+  assert.deepEqual([patient.roles(), await patient.steps()], [[], waited]);
 });
 
 test("a project that replays another project's actions is held to their reactions and writes none of its own", async () => {

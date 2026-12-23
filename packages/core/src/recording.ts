@@ -157,10 +157,11 @@ export interface RecordingStore {
   get(title: string, key: string): Entry | undefined;
   set(title: string, key: string, entry: Entry): Promise<void>;
   /**
-   * Whether this project wrote the actions it reads for a step: the default project always, another project only where the step has a
-   * layer of its own. A store without it owns every step.
-   * ponytail: a project on the default's actions is held to the reactions recorded there and fills in none, so a reaction one screen
-   * shows and another hides fails the step on the other; a reaction per project layer if that bites.
+   * Whether this project wrote what it reads for a step, a do's actions or an assert's evidence: the default project always, another
+   * project only where the step has a layer of its own. A store without it owns every step.
+   * ponytail: on an ordinary run a project on the default's actions is held to the reactions recorded there and fills in none, so a
+   * reaction one screen shows and another hides fails the step on the other. A test's first run on the project records such a step for
+   * it (`AgentOptions.firstRun`); a reaction per project layer if a test that never had that run is bitten.
    */
   owns?(title: string, key: string): boolean;
 }
@@ -244,10 +245,7 @@ export async function openRecording(file: string, project?: RecordingProject): P
   let data = await readRecording(file);
   return {
     get: (title, key) => view(data[title]?.[key], layer),
-    owns: (title, key) => {
-      const stored = data[title]?.[key];
-      return layer === undefined || (stored !== undefined && "intent" in stored && stored.projects?.[layer] !== undefined);
-    },
+    owns: (title, key) => layer === undefined || data[title]?.[key]?.projects?.[layer] !== undefined,
     async set(title, key, entry) {
       // ponytail: read-modify-write without a lock; two writers in the same millisecond can still race, use a lockfile if it bites.
       data = await readRecording(file);

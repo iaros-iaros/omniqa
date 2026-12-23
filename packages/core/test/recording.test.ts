@@ -202,12 +202,14 @@ test("a recorded action keeps its reaction through a write and a read, and an ol
   assert.equal(gapped(reacting, (text) => text).reaction, "screen", "kept when an account value is taken out of the action's words");
 });
 
-test("a project owns the actions it wrote: the default project always, another one only with a layer of its own", async () => {
-  const file = await sidecar({ t: { "0:abc": { intent: "add", actions: [click("Add")] }, "1:def": { intent: "pay", actions: [click("Pay")], projects: { mobile: [click("Menu"), click("Pay")] } } } });
+test("a project owns the actions and the evidence it wrote: the default project always, another one only with a layer of its own", async () => {
+  const file = await sidecar({ t: { "0:abc": { intent: "add", actions: [click("Add")] }, "1:def": { intent: "pay", actions: [click("Pay")], projects: { mobile: [click("Menu"), click("Pay")] } }, "2:012": { claim: "paid", evidence: "Paid, thank you" }, "3:345": { claim: "sent", evidence: "Sent to you", projects: { mobile: "Sent" } } } });
   const desktop = await openRecording(file, { project: "desktop", defaultProject: "desktop" });
   const mobile = await openRecording(file, { project: "mobile", defaultProject: "desktop" });
   assert.equal(desktop.owns?.("t", "0:abc"), true);
   assert.equal((await openRecording(file)).owns?.("t", "0:abc"), true, "no project: the default's");
   assert.equal(mobile.owns?.("t", "0:abc"), false, "mobile replays the default project's actions");
   assert.equal(mobile.owns?.("t", "1:def"), true, "mobile has a layer of its own");
+  assert.deepEqual([desktop.owns?.("t", "2:012"), mobile.owns?.("t", "2:012"), mobile.owns?.("t", "3:345")], [true, false, true], "an assert's evidence like a step's actions");
+  assert.equal(mobile.owns?.("t", "4:678"), false, "nothing is recorded");
 });
