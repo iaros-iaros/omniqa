@@ -55,7 +55,7 @@ const SHOP: Answers = {
   name: "Shop",
   environments: [{ name: "staging", url: "https://staging.shop.example", tier: "dev", explore: true, mutations: true }, { name: "production", url: "https://shop.example", tier: "prod", explore: true, mutations: false }],
   repos: [], docs: [], api: false, apps: {}, accounts: [], provider: "openai-compatible", baseUrl: "http://127.0.0.1:1/v1", keyEnv: "OPENAI_API_KEY",
-  models: { default: { model: "fake" } }, testId: "data-testid", ci: "github", pages: false, notes: [],
+  models: { default: { model: "fake" } }, ci: "github", pages: false, notes: [],
 };
 
 test("jobOf reads the CI files init renders: each tier's api job on GitHub and on GitLab, and none in the file that starts the tiers or in the deploy's", () => {

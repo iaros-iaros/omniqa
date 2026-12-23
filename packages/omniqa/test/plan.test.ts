@@ -467,7 +467,7 @@ test("a fresh directory reaches an approved plan through the interview, the grou
   models.script("planner", [decide("list_routes", {}), decide("write_plan", { suites: [{ slug: "shop", title: "Shop", cases: [{ ...goodCase }] }] }), done("w")]);
   models.script("review-plan", [approve]);
   scriptKnowledge();
-  const answers = ["Shop2", "staging", site.url, "dev", "y", "", remote, "", "", "", "", "", "e2e", "both", "none", "openai-compatible", models.url, "OPENAI_API_KEY", "fake", "", "", "", "", "", "", "", "y"];
+  const answers = ["Shop2", "staging", site.url, "dev", "y", "", remote, "", "", "", "", "", "e2e", "both", "none", "openai-compatible", models.url, "OPENAI_API_KEY", "fake", "", "", "", "", "", "", "y"];
   const r = await runCliWith(["init"], fresh, answers, { OPENAI_API_KEY: "fake" });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, new RegExp(`OmniQA project ready for Shop2\\.[\\s\\S]*${rx(stage(1, "Plan"))}\\n  Groundwork\\n    crawl  3 pages +staging crawled\\n    repos  1 +shop-web \\(written, 3 files\\)\\n    docs   1 file +shop-web \\(1 file, 1 written, 0 unchanged\\)\\n[\\s\\S]*Plan approved[\\s\\S]*\\n  no problems\\n${rx(stage(4, "Knowledge", "omniqa knowledge build"))}[\\s\\S]*\\nReview the plan in your browser\\? \\[Y/n\\] \\nStage 5/5  Tests  omniqa write[\\s\\S]*\\n  written 0, needs a human 0, failed 1; [^\\n]+\\n[\\s\\S]*\\nomniqa init: stage tests: 1 case failed and none was written: the lines above say why\\. Fix it and run omniqa init again, or untick that case on the plan review page it offers first\\n$`), "the writer is unscripted here, so its case fails: every stage before the tests is done, and init says the last one is not");
