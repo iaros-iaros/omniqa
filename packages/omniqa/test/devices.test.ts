@@ -40,6 +40,7 @@ test("runtimeOptions selects the environment from product.yaml and carries the p
     defaultProject: "desktop",
     environment: { name: "staging", url: "https://s.d", tier: "dev", explore: true, replay: true, mutations: true, deny: [] },
     heal: false,
+    firstRun: false,
     product: TWO_ENVS,
     knowledgeDir: join(dir, ".omniqa", "knowledge"),
     indexFile: join(dir, ".omniqa", "index.sqlite"),
@@ -54,11 +55,12 @@ test("the run's environment carries the linked hosts their owner switched on in 
   assert.deepEqual(environment?.linkedTests, ["mail.d.test", "api.partner.test"]);
 });
 
-test("honours OMNIQA_ENV, OMNIQA_HEAL and OMNIQA_ALLOW_EXPLORE", async () => {
+test("honours OMNIQA_ENV, OMNIQA_HEAL and OMNIQA_ALLOW_EXPLORE, and the writer's OMNIQA_FIRST_RUN", async () => {
   const dir = await project(TWO_ENVS);
   const o = runtimeOptions(base, { OMNIQA_ENV: "prod", OMNIQA_HEAL: "1", OMNIQA_ALLOW_EXPLORE: "prod" }, dir);
   assert.deepEqual(o.environment, { name: "prod", url: "https://d", tier: "dev", explore: true, replay: true, mutations: true, deny: [] });
-  assert.equal(o.heal, true);
+  assert.deepEqual([o.heal, o.firstRun], [true, false]);
+  assert.equal(runtimeOptions(base, { OMNIQA_FIRST_RUN: "1" }, dir).firstRun, true);
   assert.equal(runtimeOptions(base, { OMNIQA_ENV: "prod" }, dir).environment?.explore, false);
   assert.throws(() => runtimeOptions(base, { OMNIQA_ENV: "nope" }, dir), /unknown environment "nope"/);
 });

@@ -50,6 +50,8 @@ export interface OmniqaUse {
   environment?: { name: string; url: string; tier: "prod" | "dev"; explore: boolean; replay: Environment["replay"]; mutations: boolean; deny: string[]; apps?: Partial<Record<DevicePlatform, string>>; /** The hosts the product links to that .omniqa/approved-hosts.yaml says `tests: true` for: a step's `navigate` may open them. */ linkedTests?: string[] };
   /** --heal: re-plan on a replay miss even where explore is off. */
   heal: boolean;
+  /** OMNIQA_FIRST_RUN, the writer's own switch: the test's first run on a device other than the one its case was walked on, which records its own actions where that one's do not fit. */
+  firstRun: boolean;
   /** Set per device project by projectOptions(). */
   device?: DeviceUse;
   stepBudget?: number;
@@ -94,9 +96,9 @@ export function selectRunEnvironment(rootDir: string, env: Record<string, string
   };
 }
 
-/** What every project of a run shares: the config's models and test id, the selected environment, --heal. */
+/** What every project of a run shares: the config's models and test id, the selected environment, --heal, the writer's first run on a further device. */
 export function runtimeOptions(config: OmniqaConfig, env: Record<string, string | undefined>, rootDir: string): OmniqaUse {
-  return { testIdAttribute: config.testIdAttribute, models: config.models, defaultProject: config.projects[0]?.name ?? "desktop", heal: env.OMNIQA_HEAL === "1", ...selectRunEnvironment(rootDir, env) };
+  return { testIdAttribute: config.testIdAttribute, models: config.models, defaultProject: config.projects[0]?.name ?? "desktop", heal: env.OMNIQA_HEAL === "1", firstRun: env.OMNIQA_FIRST_RUN === "1", ...selectRunEnvironment(rootDir, env) };
 }
 
 /**

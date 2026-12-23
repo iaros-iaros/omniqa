@@ -506,6 +506,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       explore: environment.explore,
       replay: replays(environment, project.project),
       heal: omniqa.heal,
+      firstRun: omniqa.firstRun,
       deny: environment.deny,
       mutations: environment.mutations,
       stepBudget: omniqa.stepBudget,

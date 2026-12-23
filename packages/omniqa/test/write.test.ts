@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { ACCOUNTS_FILE, addCases, budgeted, buildPlan, createModels, loadConfig, loadProduct, MAILBOX_SHAPE, ModelUnreachable, openTranscript, parsePlan, parseProduct, readState, recordOnboarding, recordPlan, transcriptName, writePlan, type Plan, type PlanCase } from "@omniqa/core";
+import { ACCOUNTS_FILE, addCases, budgeted, buildPlan, createModels, loadConfig, loadProduct, MAILBOX_SHAPE, ModelUnreachable, openTranscript, parsePlan, parseProduct, readState, recordOnboarding, recordPlan, transcriptName, writePlan, type Action, type Plan, type PlanCase } from "@omniqa/core";
 import { requestApi } from "@omniqa/browser";
 import { parseSignUp, signUpWith, tearDown, type SignUpSpec } from "../src/auth.ts";
 import { accountsOwed } from "../src/accounts.ts";
@@ -17,7 +17,7 @@ import { accountsLine, captureApi, caseGrep, createWriter, firstRunStop, checkSt
 import { runEnv } from "../src/commands/test.ts";
 import { grepPattern } from "../src/devices.ts";
 import { unreachableStop, writeCases } from "../src/commands/write.ts";
-import { fakeModelServer, fakeProject, filesHolding, flat, gitIn, gitProject, mailpit, runCli, runCliWith, shopSite, type FakeModelServer } from "./helpers.ts";
+import { fakeModelServer, fakeProject, filesHolding, flat, gitIn, gitProject, mailpit, runCli, runCliWith, runNotes, shopSite, type FakeModelServer } from "./helpers.ts";
 
 const c = (title: string, priority: "P0" | "P1" | "P2", tiers: ("dev" | "prod")[], extra: Partial<{ type: "e2e" | "api"; mutating: boolean; preconditions: string }> = {}) => ({ title, type: extra.type ?? "e2e", priority, tiers, mutating: extra.mutating ?? false, preconditions: extra.preconditions ?? "", knowledge: ["crawl/home.md › Page"], routes: ["/"] }) as const;
 /** A case of the helpers here as write_plan takes it: its one tier (the last of the list it was given), and the tags a planner's answer carries. */
@@ -2268,6 +2268,37 @@ test("a case is walked and first-run on the first of its devices: one that runs 
   assert.match(desktop.stdout + desktop.stderr, /no test ran/);
 });
 
+test("a step the phone does another way is recorded there by the case's first run on it, as the phone's own actions, and nobody is asked whether the product changed: the case is written, and each device replays its own from then on", async () => {
+  const own = await fakeProject(site.url, models);
+  const config = join(own, "omniqa.config.ts");
+  await writeFile(config, (await readFile(config, "utf8")).replace('// { name: "mobile", device: "iPhone 17" }', '{ name: "mobile", device: "iPhone 17" }'));
+  await writePlan(join(own, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [drafted(pc("A guest reaches the about page", "P1", ["dev"]))] }] }, { product: "Shop", date: "2026-12-23" }, ["desktop", "mobile"]));
+  // The session is on the desktop, where About is a link of the page. The shop's phone hides it behind its menu, which this executor opens.
+  models.script("write-tests", [decide("list_tests", {}), ...SESSION('click "About"', "the page says About us"), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "the page says About us" }] }), done("written")]);
+  const [first, second, finished] = [["click", "e1"], ["click", "e2"], ["done", ""]].map(([verb, ref]) => ({ verb, ref, value: "", reason: "the way there" }));
+  models.script("executor", [first, finished, first, second, finished]);
+  // Asked, this reviewer would fail the run on the phone.
+  models.script("reviewer", [{ verdict: "unsure", reasoning: "a menu came in between" }]);
+  models.script("review-tests", [approve]);
+  const reviewed = count("reviewer");
+  const written = await runCli(["write", "--case", "shop-1"], own);
+  for (const role of ["executor", "reviewer"]) models.script(role, []);
+  assert.equal(written.code, 0, written.stdout + written.stderr);
+  assert.match(written.stdout, /\n  shop-1 round 1: [^\n]+; first run passed on desktop and mobile \(3 model calls\); reviewer approve — fine\nshop-1: written /, written.stderr);
+  assert.equal(count("reviewer"), reviewed);
+  const notes = await runNotes(own, join("test-results", "omniqa-write-shop-1-mobile.json"));
+  assert.match(notes[0]!, /^omniqa: recorded step 1 \("click \\"About\\""\) on mobile: its own actions, the default project's did not fit \(replay missed action 1: no candidate matched: [^\n]*matched a hidden element[^\n]*\): 3 model calls$/);
+  const recording = JSON.parse(await readFile(join(own, "tests", "__recordings__", "dev", "e2e", "shop.json"), "utf8")) as Record<string, Record<string, { actions?: Action[]; projects?: Record<string, Action[]> }>>;
+  const [step, claim] = Object.values(recording["shop-1: A guest reaches the about page"] ?? {});
+  assert.deepEqual([step?.actions, step?.projects?.mobile].map((actions) => actions?.map((a) => a.fingerprint?.text)), [["About"], ["Menu", "About"]]);
+  assert.equal(claim?.projects, undefined, "the assert's evidence fits both and is kept once");
+  const calls = models.calls.length;
+  const run = await runCli(["test", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /2 passed/);
+  assert.equal(models.calls.length, calls);
+});
+
 test("a case that runs on two devices is first-run on each, the writer's own first, and written when both pass; a run that fails on the phone goes back to the writer as its feedback, named by the device, and the reviewer is not asked; --project writes it on that device alone", async () => {
   const own = await fakeProject(site.url, models);
   const config = join(own, "omniqa.config.ts");
@@ -2300,7 +2331,7 @@ test("a case that runs on two devices is first-run on each, the writer's own fir
   const phone = await runCli(["write", "--case", "shop-2"], own);
   assert.match(phone.stdout, /\n  shop-2 round 1: writer 7 calls, session 3 calls → tests\/dev\/e2e\/shop\.e2e\.ts \(3 steps, 2 recorded\); first run failed on mobile \(\d+ model calls?: [^\n]+\); reviewer revise — the first run failed on mobile: /, phone.stdout + phone.stderr);
   assert.deepEqual([await ran("omniqa-write-shop-2"), await ran("omniqa-write-shop-2-mobile")], [["desktop expected"], ["mobile unexpected"]], "it passed on the desktop and failed on the phone");
-  assert.match(models.lastPrompt("write-tests"), /the first run failed on mobile: /, "the writer's next round knows which device");
+  assert.match(models.lastPrompt("write-tests"), /the first run failed on mobile: Error: blocked at step 1 \("click \\"About\\""\) on mobile: [^\n]+; the default project's actions did not fit \(replay missed action 1: /, "the writer's next round knows which device, and why the actions it walked did not do there");
   assert.equal(count("review-tests"), reviews, "a red first run is not reviewed");
   assert.match(phone.stdout, /\nshop-2: needs a human: [^\n]*the reviewer on the draft kept: the first run failed on mobile: /);
 
