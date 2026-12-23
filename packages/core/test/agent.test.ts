@@ -1759,6 +1759,10 @@ test("the executor is told what a wait does", () => {
   assert.match(EXECUTOR_SYSTEM, /\| wait \(the page is still working: you are asked again once it has changed and come to rest, a minute at most\) \|/);
 });
 
+test("the executor is told that a step which names one control ends with the page's answer: a button the answer brings is the next step's (a Chat button clicked at the end of a step that said to click Create and chat, once the wait for the new character was over)", () => {
+  assert.match(EXECUTOR_SYSTEM, / A step that names one control is done once that control was used and the page has answered: never go on to what the answer brings \(a button of the dialog that opened, a control of the next page\), however close its name is to this step's words\. That is the next step's\./);
+});
+
 const press = (name: string): Action => ({ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, reaction: "screen" });
 
 /** A wizard as a replay meets it. `asked` is what the engine is asked for, in order; every click is answered, but one on `dead`; the page's work ends while the engine waits for an element, or, where `gone` says so, the element never comes. */
