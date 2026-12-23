@@ -35,13 +35,9 @@ const ROUTE_FILE = /route|router|(^|[._-])(api|paths|urls|endpoints)([._-]|$)/i;
 const ENDPOINT = /(?:->|\.|::)\s*(get|post|put|patch|delete|options|head|any|all)\s*(?:<[^>]*>)?\s*\(\s*(['"`])(\/[^'"`\s]*)\2/gi;
 const PATH_STRING = /(['"`])(\/[^'"`\s]*)\1/g;
 const COMPONENT_DIR = /^(components|pages|views|screens|modals|widgets|layouts)$/i;
-const TEST_ID_ATTRS = ["data-testid", "data-test-id", "data-test", "data-class", "data-cy", "data-qa", "data-automation-id", "data-e2e"];
-const TEST_ID = /data-(testid|test-id|test|class|cy|qa|automation-id|e2e)(?:[~^$*|]?=["']([^"']{1,80})["']|(?==|\]|\s*=))/g;
-const MARKUP_EXT = ["tsx", "jsx", "vue", "svelte", "astro", "html", "htm", "twig", "php", "erb", "hbs", "ts", "js", "mjs", "cjs"];
 const isAuth = isAuthName;
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.|Test\.php$/;
 const MAX_ROUTE_FILES = 300;
-const MAX_TEST_ID_FILES = 4000;
 const CAPS = { routes: 500, endpoints: 400, componentDirs: 60, entries: 80, auth: 60, changes: 100, layoutRows: 30, children: 8 };
 /** Files named after routes come before api clients, so page paths survive the caps in a big repo. */
 const routeRank = (file: string) => (/route|router|paths|urls/i.test(posix.basename(file)) ? 0 : 1);
@@ -108,8 +104,6 @@ export interface RepoFacts {
   routes: { path: string; file: string }[];
   endpoints: { method: string; path: string; file: string }[];
   components: { dir: string; entries: string[] }[];
-  testIds: { attribute: string; count: number; files: number; examples: string[] }[];
-  playwrightTestId?: { attribute: string; file: string };
   auth: { files: string[]; paths: string[] };
   changes?: { from: string; to: string; files: string[] };
   /** The dissection: routes, handlers, models, auth, flags, integrations, env names, pipelines, tests with path:line evidence. */
@@ -228,28 +222,6 @@ export async function collectFacts(dir: string, name: string, source: string, li
     .slice(0, CAPS.componentDirs)
     .map(([d, entries]) => ({ dir: d, entries: [...entries].toSorted() }));
 
-  const testIdCount = new Map<string, { count: number; files: Set<string>; examples: string[] }>();
-  // ponytail: a sample of 4000 markup files, markup-like extensions first; a repo whose test ids live only in the long tail reads as "none found".
-  const markup = files.filter((f) => MARKUP_EXT.includes(extOf(f))).toSorted((a, b) => MARKUP_EXT.indexOf(extOf(a)) - MARKUP_EXT.indexOf(extOf(b)) || (a < b ? -1 : 1)).slice(0, MAX_TEST_ID_FILES);
-  let playwrightTestId: RepoFacts["playwrightTestId"];
-  for (const file of markup) {
-    const text = await readCapped(dir, file);
-    if (playwrightTestId === undefined && /^playwright\.config\.[cm]?[jt]s$/.test(posix.basename(file))) {
-      const m = /testIdAttribute:\s*['"]([^'"]+)['"]/.exec(text);
-      if (m !== null) playwrightTestId = { attribute: m[1] as string, file };
-    }
-    for (const m of text.matchAll(TEST_ID)) {
-      const attribute = `data-${m[1]}`;
-      const entry = testIdCount.get(attribute) ?? testIdCount.set(attribute, { count: 0, files: new Set(), examples: [] }).get(attribute)!;
-      entry.count++;
-      entry.files.add(file);
-      if (m[2] !== undefined && entry.examples.length < 5 && !entry.examples.includes(m[2])) entry.examples.push(m[2]);
-    }
-  }
-  const testIds = TEST_ID_ATTRS.filter((a) => testIdCount.has(a))
-    .map((attribute) => ({ attribute, count: testIdCount.get(attribute)!.count, files: testIdCount.get(attribute)!.files.size, examples: testIdCount.get(attribute)!.examples }))
-    .toSorted((a, b) => b.count - a.count);
-
   const auth = {
     files: files.filter(isAuth).slice(0, CAPS.auth),
     paths: [...routes.filter((r) => isAuth(r.path)).map((r) => r.path), ...endpoints.filter((e) => isAuth(e.path)).map((e) => `${e.method} ${e.path}`)].slice(0, CAPS.auth),
@@ -266,17 +238,15 @@ export async function collectFacts(dir: string, name: string, source: string, li
     routes: routes.slice(0, CAPS.routes),
     endpoints: endpoints.slice(0, CAPS.endpoints),
     components,
-    testIds,
     auth,
   };
   if (listed.commit !== undefined) facts.commit = listed.commit;
-  if (playwrightTestId !== undefined) facts.playwrightTestId = playwrightTestId;
   return facts;
 }
 
 const date = (d: Date) => d.toISOString().slice(0, 10);
 
-/** The map, modeled on a hand-written OVERVIEW.md plus a generated INDEX.md: one H2 per topic so the index chunks it by topic. With `facts.static`, the dissection's Routes and API endpoints replace the name heuristics and its other sections follow Test ids. */
+/** The map, modeled on a hand-written OVERVIEW.md plus a generated INDEX.md: one H2 per topic so the index chunks it by topic. With `facts.static`, the dissection's Routes and API endpoints replace the name heuristics and its other sections follow Components. */
 export function renderMap(facts: RepoFacts, now: Date, overview?: { overview: string; gotchas: string[] }, stamp?: string): string {
   const lines: string[] = [`# ${facts.name}`, ...(stamp === undefined ? [] : [stamp]), ""];
   lines.push(`Generated by \`omniqa ingest\` from ${facts.source}${facts.commit === undefined ? "" : ` (commit \`${facts.commit}\`)`} on ${date(now)}. Regenerated whole on re-ingest; keep hand-written notes in a separate file next to it.`, "");
@@ -315,10 +285,6 @@ export function renderMap(facts: RepoFacts, now: Date, overview?: { overview: st
     lines.push(`- \`${c.dir}/\`: ${shown.join(", ")}${c.entries.length > shown.length ? `, … and ${c.entries.length - shown.length} more` : ""}`);
   }
   if (facts.components.length === 0) lines.push("- none found");
-  lines.push("", "## Test ids", "");
-  for (const t of facts.testIds) lines.push(`- \`${t.attribute}\`: ${t.count} occurrences in ${t.files} files; examples: ${t.examples.join(", ")}`);
-  if (facts.testIds.length === 0) lines.push("- no data-* test id attribute found in the source; the markup may add one at build time");
-  if (facts.playwrightTestId !== undefined) lines.push(`- Playwright testIdAttribute: \`${facts.playwrightTestId.attribute}\` (${facts.playwrightTestId.file})`);
   if (dissection !== undefined) {
     for (const heading of ["Models", "Auth", "Flags", "Integrations", "Config", "Pipeline", "Tests", "Dissection"]) lines.push("", ...sectionOf(heading));
   } else {
@@ -352,7 +318,7 @@ export function recordedOverview(mapText: string): { overview: string; gotchas: 
 export const OVERVIEW_SCHEMA: JsonSchema = {
   type: "object",
   properties: {
-    overview: { type: "string", description: "Three to eight sentences: what the product is, how the code is laid out, where routes, components, auth and test ids live" },
+    overview: { type: "string", description: "Three to eight sentences: what the product is, how the code is laid out, where routes, components and auth live" },
     gotchas: { type: "array", items: { type: "string" }, description: "Short bullets a newcomer would trip over; may be empty" },
   },
   required: ["overview", "gotchas"],

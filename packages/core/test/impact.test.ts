@@ -9,7 +9,7 @@ import { buildPlan } from "../src/plan.ts";
 
 const STAMP = "<!-- knowledge: web abc1234 2026-10-22T00:00:00.000Z -->";
 const facts: RepoFacts = {
-  name: "web", source: "/repo/web", commit: "abc1234", files: 9, manifests: [], languages: [["ts", 5]], layout: [], rootFiles: [], routes: [], endpoints: [], components: [{ dir: "src/pages", entries: ["Home", "Checkout"] }], testIds: [], auth: { files: [], paths: [] },
+  name: "web", source: "/repo/web", commit: "abc1234", files: 9, manifests: [], languages: [["ts", 5]], layout: [], rootFiles: [], routes: [], endpoints: [], components: [{ dir: "src/pages", entries: ["Home", "Checkout"] }], auth: { files: [], paths: [] },
   static: {
     routes: [{ value: "/", file: "src/routes.ts", line: 3, detector: "react-router object", component: "Home" }, { value: "/items/{id}", file: "src/routes.ts", line: 4, detector: "react-router object", component: "ItemPage" }, { value: "/about", file: "src/about.ts", line: 2, detector: "path string" }],
     handlers: [{ value: "/api/items", method: "GET", file: "src/server/api.ts", line: 7, detector: "express", handler: "listItems", models: ["Item"] }],
