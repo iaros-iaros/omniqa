@@ -151,6 +151,7 @@ omniqa chat                                 # ask the QA agent anything about it
   |---|---|---|
   | `explore` | `true` | The model may plan new steps and heal changed ones here. `false` replays recordings only. Not asked by `omniqa init`, and it has no say in a crawl. |
   | `replay` | `true` | `true`: replay recorded steps with zero model calls. `false`: agentic runs, every step decided by the model. Each device has its own: `{ desktop: false, mobile: true }`. |
+  | `noReplay` | `[]` | Groups of tests, by tag (`["@paywall"]`), that the model walks on every run while the others replay: for results that are new each time, such as a chat's reply. |
   | `mutations` | `true` | `false` makes the environment read-only. |
   | `deny` | `[]` | URL and text patterns the agent refuses before acting. |
   | `cookies`, `localStorage` | `[]` | Set before every page, e.g. to dismiss a cookie banner. |

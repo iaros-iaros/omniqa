@@ -906,6 +906,7 @@ environments:
     tier: dev             # first runs, heals and generated tests land here
     explore: true         # true: the model plans a step without a recording and heals a stale one; false: replay only
     replay: { desktop: true, mobile: true }     # each device's own (a project of omniqa.config.ts by its name): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models
+    noReplay: ["@paywall"]                      # the groups of tests (by their first tag) the models walk on every run, on every device, whatever replay says
     deny: [/billing]      # url and text patterns the agent must never act on
     cookies: [{ name: cookiesAccepted, value: "1" }]     # seeded on every browser context before its first page
     localStorage: [{ key: hideNewsModal, value: "1" }]  # likewise; values may be $VAR references
@@ -919,7 +920,7 @@ environments:
 ```
 
 The comments `omniqa init` writes on `tier` and these switches say what each value means, whatever the value; the models read
-`product.yaml` without the comment of a line that sets `tier`, `explore`, `mutations` or `replay`, so a comment left from an
+`product.yaml` without the comment of a line that sets `tier`, `explore`, `mutations`, `replay` or `noReplay`, so a comment left from an
 earlier value cannot mislead them.
 
 | Key | Default | Effect |
@@ -928,6 +929,7 @@ earlier value cannot mislead them.
 | `tier` | `dev` | `prod` (`production`, as it was written before, is read as `prod`): heals and generated tests reach git as pull requests, never as commits on the branch; otherwise the same powers as `dev`, under the same switches. The tier is also the folder of an environment's tests: `omniqa test prod` runs `tests/prod` (and the files outside both tier folders) on the first production-tier environment, `omniqa test dev` runs `tests/dev` on the dev tier. The writer walks and first-runs a prod case on a production-tier environment whose `explore` is on, a dev case on the dev tier; the plan's groundwork crawls every one, and the knowledge build one when it is named or there is no dev tier; the sync runs the impacted prod cases there |
 | `explore` | `true` | may a model act there: first runs and heals allowed, on both tiers; `false` makes the environment replay-only (a recorded step replays, a step without a recording fails, and no test is written or fixed there). It has no say in a crawl, which is code that follows links: a replay-only environment is crawled like any other. `omniqa init` does not ask for it and writes the line only where it is `false`. A run that names no environment takes the first exploring dev-tier one, so production is reached when it is named |
 | `replay` | `true` | a device's name with `true` or `false` each, a device being a project of `omniqa.config.ts` by its name (`{ desktop: false, mobile: true }`); `true` for a device the line does not name, and one `true` or `false` in place of the mapping is every device's. `true`: cached runs, recorded steps replay with zero model calls and the model is asked only for a step without a recording or one that misses; `false`: agentic runs, every step planned and every assert verified through the models on every run, the recordings kept as the reference (below). `omniqa init` writes the line with the devices of the e2e tests and each native app's project, `true` each. An environment with `explore: false` replays on every device, and a `false` there is a config error: nothing could run. `omniqa test --replay` / `--no-replay` switches one run, on every device it takes |
+| `noReplay` | `[]` | the groups of tests that never replay on this environment, whatever `replay` says of the device: a list of tags, each in quotes (`["@paywall", "@chat-quality"]`: YAML takes no bare `@`). A test's group is its first tag; a tag it carries second does not count. The models walk these tests on every run, so their asserts may claim what a result that is new each time holds: a chat's reply, a generated picture ([agentic runs and cached runs](#agentic-runs-and-cached-runs)). With `explore: false` a tag here is a config error, as a `false` in `replay` is. `omniqa init` does not ask for it. `omniqa test --replay` / `--no-replay` switches one run, these groups included |
 | `deny` | `[]` | substrings of urls, element names and recorded action texts the executor refuses, before any model call; a text is matched as written and as a server reads it (`/%61dmin` and `/admin;x=1` are `/admin`), a `navigate` as the browser opens it, and a press of Enter in a form's field by the words of the form's button and the form's address, as a click on that button would be |
 | `mutations` | `true` | `false` makes the environment read-only: the agent may `navigate`, `scroll`, `wait`, `search` and click links; `fill`, `select`, `check`, `press`, `upload` and clicks on anything but a link are refused before they are performed, recorded or not, and the executor prompt says so. The `api` fixture sends there what reads (`GET`, `HEAD`, `OPTIONS`) and the sign-in of the project's own `tests/<tier>/api/_auth.ts`, and refuses any other request before it leaves |
 | `httpAuth` | none | `{ username, password }`: the environment sits behind HTTP authentication (the sign-in prompt of a staging server). The password is a `$VAR` reference, never the value: `product.yaml` is tracked and the models read it. Every browser context opened for the environment (the tests, the authoring session, the crawl, a sync) answers the site's challenge with it, on the environment's own origin alone: another host's challenge is cancelled, and a password the site does not take leaves the 401 itself. The `api` fixture's own client sends it with every request to that origin that names no `Authorization` of its own. Without the setting no challenge is answered: Chrome fails the page's navigation (`net::ERR_INVALID_AUTH_CREDENTIALS`) and Firefox shows the 401. On Chrome a context that answers pauses every request and lets it go, one round trip a request, so only such an environment pays for it |
@@ -1474,15 +1476,39 @@ none of them finds is the recorded one only where the knowledge says so: where t
 plan reached the step's goal through a look-alike elsewhere on the page, the product lost a control, which is a
 behaviour change and never a heal that calls the control renamed. A control renamed and moved in one change fails the same
 way, and `omniqa sync` hands it to the fixer, which reads the commits. An assert whose
-recorded evidence is gone while the claim still holds rewrites its evidence. The recordings stay current, so `true` for a
+recorded evidence is gone passes while the claim still holds, and its recording is left as it was: a result worded anew on
+every run is nothing to commit. The recordings of the steps stay current, so `true` for a
 device in `replay` (`replay: { desktop: false, mobile: true }`; `replay: true` for every device, or `omniqa test --replay`
-for one run) switches it back to cached runs at once, with zero model calls.
+for one run) switches it back to cached runs at once, with zero model calls but for an assert whose evidence has changed
+since: the first replay asks the verifier about it once and records the new one.
+
+Some groups of tests can be agentic while the others replay. An environment names them in `noReplay`, beside its `replay`:
+
+```yaml
+  prod:
+    replay: true
+    noReplay: ["@paywall", "@chat-quality"]
+```
+
+A tag there takes the tests of its group, those whose first tag it is (`omniqa test --groups` lists the groups): with five
+tests in the group `@paywall`, the models walk all five on every run, on every device. A test that carries `@paywall` as its
+second tag is in another group and replays. This is for what a product makes anew each time: such a test may claim what no
+recording can hold (`the reply answers the question that was sent`, `the picture shows what the prompt asked for`). The
+verifier judges the claim on the page of that run, and the recording keeps what the first walk quoted, so a different reply
+changes no recording and opens no pull request. The steps are held to their recording as on any agentic run, so a step that types says
+its words in full: words the model picks anew are another action on every run, which goes to the reviewer. The writer, the
+fixer and the reviewer of a test are told when its case is of such a group; every other case is still written to claims that
+hold on the next visit.
+
+Such a test costs what an agentic run costs: a model call for each action and each assert, on every run and on every device.
+The list is each environment's own, so a group is named on every environment its tests run on, or it replays there; and
+`omniqa test --replay` or `--no-replay` switches a whole run, these groups included.
 
 Every run of `omniqa test` ends with a summary ([what a run prints](#what-a-run-prints)): the model calls in all (every attempt,
 failed and reviewed steps included; each test's own are on its line), the flaky tests and what a call limit left unrun;
 `state.json`'s `lastRuns` keeps them and `omniqa status` shows them.
 `--max-calls N` stops a run cleanly: once N calls are spent, a test that would make another is skipped at that call, the
-summary names it and the run exits 1. With replay off, CI retries a failed test once (`--retries` wins), and a test that passes on its retry is listed as flaky.
+summary names it and the run exits 1. With replay off for its device or its group, CI retries a failed test once (`--retries` wins), and a test that passes on its retry is listed as flaky.
 
 Every step the model explores or heals on a production-tier environment is noted in one more line,
 `omniqa: explored on production (production): step 2 "click the Pricing link"`: the run's summary counts them

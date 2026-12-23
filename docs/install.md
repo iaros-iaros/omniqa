@@ -814,7 +814,7 @@ Model calls per command, as measured:
 | `omniqa sync` | 20 to 30 per change (default budget 150) | 0 when nothing the change touches is known |
 | `omniqa ask`, a `chat` question | 2 to 5 | |
 | `omniqa test` on replay (`replay: true`, the default) | 0 | a heal: about 3 to 5 |
-| `omniqa test`, agentic (`replay: false`, `--no-replay`) | about 2 to 4 per e2e test (1 per action of a do step, 1 per assert), 0 per API test | about 1 to 2 cents a call; a step that does not repeat its recording adds a reviewer call; CI retries a failure once |
+| `omniqa test`, agentic (`replay: false`, a group in `noReplay`, `--no-replay`) | about 2 to 4 per e2e test (1 per action of a do step, 1 per assert), 0 per API test | about 1 to 2 cents a call; a step that does not repeat its recording adds a reviewer call; CI retries a failure once |
 
 At OpenRouter's prices for Sonnet 5.5 with the Opus 5.5 reviewer a call cost about two cents (1 570 calls,
 $29.87). The figures of this section were measured on that setup; the OpenRouter suggestion has since become Kimi K3.1 Pro for
@@ -824,7 +824,11 @@ two or three more calls a run, and one call in sixty came back empty. Budgets st
 `omniqa sync --budget N`, `omniqa test --max-calls N` (the tests it did not run to the end are listed, exit 1). To have
 the models decide every step on every run (agentic runs), set a device's `replay` to `false` on the environment in
 `.omniqa/product.yaml` (`replay: { desktop: false }`, or `replay: false` for every device): each run then costs about 2 to 4
-model calls per e2e test. `true` takes it back at once: agentic runs keep the recordings current, so the next run replays.
+model calls per e2e test. `true` takes it back at once: agentic runs keep the steps' recordings current, so the next run replays.
+To have the models walk only some of the tests on every run, those that check a result that is new each time (a chat's
+reply, a generated picture), name their group (their first tag) in the environment's `noReplay` (`noReplay: ["@paywall"]`,
+the tag in quotes): these cost an agentic run's calls on every run and every device, and the others replay
+([reference](reference.md#agentic-runs-and-cached-runs)).
 
 To change a role's model, edit `models` in `omniqa.config.ts`:
 
