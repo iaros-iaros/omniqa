@@ -1,13 +1,14 @@
 import { resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { FrameLike, LocatorLike, PageLike, RequestLike } from "./driver.ts";
-import { refusePoint, targetName, type Act, type Action, type Decision, type Engine, type Film, type Kinds, type Screenshot, type Snapshot, type Verb } from "@omniqa/core";
+import { converted, elementName, onElement, refusePoint, type Act, type Action, type Decision, type Engine, type Film, type Kinds, type Screenshot, type Seen, type SeenFrame, type Snapshot, type Verb } from "@omniqa/core";
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
-import { cssPathOf, describeElement, frameRoot, hitTest, idsAround, isDisabled, kindsOf, locatorFor, readNow, resolveTarget } from "./locators.ts";
+import { describeElement, describeFrame, frameRoot, hitTest, hostLocator, idsAround, isDisabled, kindsOf, locatorFor, readNow, resolveSeen, resolveTarget } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
 import { soon, takeSnapshot, type WebSnapshot } from "./snapshot.ts";
 
 export interface WebEngineOptions {
+  /** The attribute a test id of an earlier version's recording is in, and the one a kind of block is told by (`kindsOf`). Nothing recorded now holds one. */
   testIdAttribute: string;
   /** Upload paths in recordings are relative to this directory, and an upload takes a file under it and no other. */
   rootDir: string;
@@ -52,7 +53,7 @@ const SCROLL_PX = 560;
 /** The wheel per scroll value. bottom and top are one wheel far past any page, which the browser stops at the end of what scrolls under the pointer: a footer ten screens down is one action, not a model call per screen (seen on the dogfood: 16 scrolls to a footer, 8 actions a step in the writer's session). */
 const WHEEL: Record<string, number> = { down: SCROLL_PX, up: -SCROLL_PX, bottom: 1_000_000, top: -1_000_000 };
 
-/** The web engine: snapshots through the vendored script, acts through locator candidates, replays recordings. */
+/** The web engine: snapshots through the vendored script, records what a user sees of the element it acts on, and replays a recording by finding that again. */
 export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine {
   const timeout = opts.actionTimeout ?? 10_000;
   const missTimeout = opts.missTimeout ?? 5_000;
@@ -206,18 +207,34 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     }
   }
 
-  /** Walk the recorded iframe hosts down to the element's frame, collecting each host's css for the recording. */
-  async function resolveFrame(hosts: number[]): Promise<{ frame: FrameLike; frameCss: string[] }> {
+  /** Walk a row's iframe hosts (the snapshot's ids) down to the element's frame; `kept` is each host as a recording keeps it, where one is asked for (`describe`). */
+  async function resolveFrame(hosts: number[], describe = false): Promise<{ frame: FrameLike; kept: SeenFrame[] }> {
     let frame = page.mainFrame();
-    const frameCss: string[] = [];
+    const kept: SeenFrame[] = [];
     for (const id of hosts) {
       const host = (await frame.evaluateHandle((node) => window.__omniqa?.nodes.get(node) ?? null, id)).asElement();
       const child = host === null ? null : await host.contentFrame();
       if (host === null || child === null) throw new Error(`iframe ${id} is no longer in the page`);
-      frameCss.push(await host.evaluate(cssPathOf));
+      if (describe) kept.push(await describeFrame(frame, id));
       frame = child;
     }
-    return { frame, frameCss };
+    return { frame, kept };
+  }
+
+  /**
+   * The element of a recorded action on the page as it is: by what a user sees of it. An action of an earlier version's
+   * recording is found by its locator candidates, and `kept` is that action as it is kept from now on (`convert`): what a user
+   * sees of the element they found (of the control around it, where they found the words inside a card), and of each iframe on
+   * the way, taken before anything is done to it. One whose own description would not find it again stays as it was recorded.
+   */
+  async function located(action: Action, ms: number, convert = false): Promise<{ locator: LocatorLike; kept?: Action }> {
+    const frame = action.frame ?? [];
+    if (action.seen !== undefined) return { locator: await resolveSeen(frameRoot(page, frame), action.seen, ms) };
+    const locator = await resolveTarget(frameRoot(page, frame), action.targets ?? [], action.fingerprint, opts.testIdAttribute, ms);
+    if (!convert) return { locator };
+    const seen = (await locator.seen({ around: true, timeout: 2_000 }).catch(() => null)) as Seen | null;
+    const hosts = await Promise.all(frame.map((host, i) => hostLocator(frameRoot(page, frame.slice(0, i)), host).seenFrame({ timeout: 2_000 }).catch(() => null)));
+    return seen === null || hosts.includes(null) ? { locator } : { locator, kept: converted(action, seen, hosts as SeenFrame[]) };
   }
 
   /**
@@ -257,20 +274,20 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
   }
 
   /**
-   * The ref of the row a recorded action's locators lead to on the page as it is. The first locator that finds one element decides, and
-   * the row is that element or the nearest one around it that is a row: a card's words are an element inside the card, and a control
-   * that has no row (hidden, out of sight) has none in the card around it either (`idsAround`). The element is not waited for and not
-   * held to its fingerprint: which row it is today, whatever it reads, is the question. Ids are a window's own, so only a row whose
-   * iframes are the ones the recording leads through counts.
-   * ponytail: a locator whose one element is hidden ends the search without a row, where a replay goes on to the next locator: the
-   * executor is then told nothing of that action, as before; the replay's own test of what is shown if a hint is missed there.
+   * The ref of the row a recorded action's element is on the page as it is: the element a replay would find by what a user sees
+   * of it, and the row is that element or the nearest one around it that is a row (a control that has no row, hidden or out of
+   * sight, has none in the card around it either: `idsAround`). The element is not waited for. Ids are a window's own, so only a
+   * row whose iframes are the ones the recording leads through counts. Of an earlier version's recording the first locator
+   * candidate that finds one element decides, not held to its fingerprint: which row it is today, whatever it reads.
+   * ponytail: such a candidate whose one element is hidden ends the search without a row, where a replay goes on to the next: the
+   * executor is then told nothing of that action, as before.
    */
   async function rowOf(action: Action, { elements }: WebSnapshot): Promise<string | undefined> {
     const frame = action.frame ?? [];
-    for (const target of action.targets ?? []) {
-      const locator = locatorFor(frameRoot(page, frame), target, opts.testIdAttribute);
+    const root = frameRoot(page, frame);
+    for (const locator of action.seen !== undefined ? [root.getBySeen(action.seen)] : (action.targets ?? []).map((target) => locatorFor(root, target, opts.testIdAttribute))) {
       if ((await locator.count()) !== 1) continue;
-      const hosts = await Promise.all(frame.map((css, i) => readNow(frameRoot(page, frame.slice(0, i)).locator(css), (host: Element) => window.__omniqa?.ids.get(host))));
+      const hosts = await Promise.all(frame.map((host, i) => readNow(hostLocator(frameRoot(page, frame.slice(0, i)), host), (el: Element) => window.__omniqa?.ids.get(el))));
       const rows = elements.filter((e) => isDeepStrictEqual(e.frame, hosts));
       for (const id of (await readNow(locator, idsAround)) ?? []) {
         const row = rows.find((e) => e.node === id);
@@ -342,35 +359,36 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
         await shoot({ verb, ...valued(decision.value), name: element.name, refused: why }, { x: decision.x, y: decision.y });
         throw refusePoint(point, element, why);
       }
-      const { frame, frameCss } = await resolveFrame(element.frame);
-      const { targets, fingerprint } = await describeElement(frame, element.node, element.role, element.name, opts.testIdAttribute);
-      const locator = await resolveTarget(frame, targets, fingerprint, opts.testIdAttribute, missTimeout);
+      const { frame, kept } = await resolveFrame(element.frame, true);
+      // What is kept of the element is read before anything is done to it, and the action is done on the element itself.
+      const { seen, locator } = await describeElement(frame, element.node);
       // The point the hit test confirmed; an action without one (a ref alone) lands in the middle of its element.
       await shoot({ verb, ...valued(decision.value), name: element.name }, decision.x < 0 ? await middle(locator) : { x: decision.x, y: decision.y });
       await act(locator, verb, decision.value);
       await settle();
-      const action: Action = { verb, targets, fingerprint };
-      if (frameCss.length > 0) action.frame = frameCss;
+      const action: Action = { verb, seen };
+      if (kept.length > 0) action.frame = kept;
       if (decision.value !== "") action.value = decision.value;
       return action;
     },
 
-    async replay(action: Action, before?: () => Promise<unknown>): Promise<void> {
-      if (action.targets === undefined) {
+    async replay(action: Action, before?: () => Promise<unknown>): Promise<Action | void> {
+      if (!onElement(action)) {
         await pageAction(action.verb, action.value ?? "", before);
-      } else {
-        const locator = await resolveTarget(frameRoot(page, action.frame), action.targets, action.fingerprint, opts.testIdAttribute, missTimeout);
-        const name = targetName(action.targets);
-        await shoot({ verb: action.verb, ...valued(action.value ?? ""), ...(name === undefined ? {} : { name }) }, await middle(locator));
-        await act(locator, action.verb, action.value ?? "", before);
+        return settle();
       }
+      const { locator, kept } = await located(action, missTimeout, true);
+      const name = elementName(kept ?? action);
+      await shoot({ verb: action.verb, ...valued(action.value ?? ""), ...(name === undefined ? {} : { name }) }, await middle(locator));
+      await act(locator, action.verb, action.value ?? "", before);
       await settle();
+      return kept;
     },
 
     async ready(action: Action, ms: number): Promise<void> {
       const until = Date.now() + ms;
       for (;;) {
-        const locator = await resolveTarget(frameRoot(page, action.frame), action.targets ?? [], action.fingerprint, opts.testIdAttribute, until - Date.now());
+        const { locator } = await located(action, until - Date.now());
         if ((await readNow(locator, isDisabled)) === false || Date.now() >= until) return;
         await settle();
       }

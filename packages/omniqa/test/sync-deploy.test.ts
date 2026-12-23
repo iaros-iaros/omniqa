@@ -32,7 +32,7 @@ const commitAll = async (message: string): Promise<string> => {
 };
 const pc = (title: string, routes: string[], tiers: ("dev" | "prod")[]) => ({ title, type: "e2e" as const, priority: "P1" as const, tier: tiers.at(-1) as "dev" | "prod", tags: [], mutating: true, preconditions: "", knowledge: ["crawl/home.md › Page"], routes, status: "written" as const });
 /** A recorded click with the reaction the fake shop gives it (the cart's line changes): a recording without one is filled in by the run, which is a change of the tests a sync then commits. */
-const click = (label: string) => ({ verb: "click", targets: [{ kind: "role", role: "button", name: label }], fingerprint: { tag: "button", text: label }, reaction: "screen" });
+const click = (label: string) => ({ verb: "click", seen: { role: "button", name: label }, reaction: "screen" });
 const configFile = (extra: string) => `import { defineConfig } from "omniqa";
 export default defineConfig({ models: { default: { provider: "openai-compatible", model: "fake", baseUrl: ${JSON.stringify(models.url)}, apiKeyEnv: "OPENAI_API_KEY" } }, gitHosts: { github: { url: ${JSON.stringify(github.url)}, tokenEnv: "FAKE_TOKEN" } }, ${extra} });
 `;

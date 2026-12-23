@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { launchBrowser } from "./helpers.ts";
-import { ReplayMiss, type Target } from "@omniqa/core";
-import { describeElement, frameRoot, hitTest, locatorFor, resolveTarget } from "../src/locators.ts";
+import { ReplayMiss, type Seen, type Target } from "@omniqa/core";
+import { describeElement, describeFrame, frameRoot, hitTest, locatorFor, resolveSeen, resolveTarget } from "../src/locators.ts";
 import { takeSnapshot } from "../src/snapshot.ts";
 
 let browser: BrowserLike;
@@ -15,56 +15,77 @@ before(async () => {
 });
 after(async () => browser.close());
 
-async function describeNamed(name: string, testIdAttribute = "data-testid") {
+/** What a recording keeps of the row named `name`, and the locator on its element. */
+async function describeNamed(name: string, by?: "place") {
   const snap = await takeSnapshot(page);
   const row = snap.elements.find((e) => e.name === name);
   assert.ok(row, `no element named ${name}`);
-  return describeElement(page.mainFrame(), row.node, row.role, row.name, testIdAttribute);
+  return describeElement(page.mainFrame(), row.node, by);
 }
+/** The `data-is` of the element a description finds now, or why it finds none. */
+const found = (seen: Seen): Promise<string> => resolveSeen(page, seen, 0).then((locator) => locator.getAttribute("data-is").then((is) => `found ${is}`), (e: Error) => e.message);
 
-test("describeElement ranks testid, role, text and a structural css fallback", async () => {
-  await page.setContent(`<main><button data-testid="add" aria-label="Add to cart">Add</button></main>`);
+test("describeElement keeps what a user sees of a row's element, its role, its words and where it stands, and holds the element itself: no test id, no id, no class name and no css path", async () => {
+  await page.setContent(`<main><h1>Lamps</h1><button data-testid="add" id="add-1" class="btn btn-primary" aria-label="Add to cart" data-is="add">Add</button><a href="/cart" class="nav-link">Cart</a></main>`);
   const d = await describeNamed("Add to cart");
-  assert.deepEqual(d.targets, [
-    { kind: "testid", value: "add" },
-    { kind: "role", role: "button", name: "Add to cart" },
-    { kind: "text", value: "Add" },
-    { kind: "css", value: "body > main:nth-child(1) > button:nth-child(1)" },
-  ]);
-  assert.deepEqual(d.fingerprint, { tag: "button", text: "Add" });
+  assert.deepEqual(d.seen, { role: "button", name: "Add to cart", under: "Lamps", in: "main", after: "", before: "link Cart" });
+  assert.doesNotMatch(JSON.stringify(d.seen), /testid|add-1|btn|nav-link|nth-child|>/);
+  // The locator is the element, whatever the page calls it a moment later: the action is done on what the executor chose.
+  await page.evaluate(() => document.querySelector("button")?.setAttribute("aria-label", "Adding…"));
+  assert.equal(await d.locator.getAttribute("data-is"), "add");
+  assert.equal(await found(d.seen), 'no button reads "Add to cart"');
 });
 
-test("describeElement uses label and placeholder for fields and records key attributes", async () => {
-  await page.setContent(`<form><label>Email <input name="email" placeholder="you@x"></label></form>`);
-  const d = await describeNamed("Email");
-  assert.deepEqual(d.targets, [
-    { kind: "role", role: "textbox", name: "Email" },
-    { kind: "label", value: "Email" },
-    { kind: "placeholder", value: "you@x" },
-    { kind: "css", value: "body > form:nth-child(1) > label:nth-child(1) > input:nth-child(1)" },
-  ]);
-  assert.deepEqual(d.fingerprint, { tag: "input", text: "Email", attrs: { name: "email", placeholder: "you@x" } });
+test("describeElement names a field by its label, and by its placeholder where it has none; never by what it holds", async () => {
+  await page.setContent(`<form><label>Email <input name="email" type="email" placeholder="you@x" data-is="email"></label><input placeholder="Search products" value="lamp" data-is="search"><button>Send</button></form>`);
+  const email = await describeNamed("Email");
+  assert.deepEqual(email.seen, { role: "textbox", type: "input:email", name: "Email", in: "form", after: "", before: "textbox Search products" });
+  // The table names a filled field by its label or its placeholder too, and shows what it holds beside that.
+  const search = await describeNamed("Search products");
+  assert.deepEqual([search.seen.name, search.seen.type], ["Search products", undefined]);
+  await page.locator("[data-is=search]").fill("desk");
+  assert.deepEqual([await found(email.seen), await found(search.seen)], ["found email", "found search"]);
 });
 
-test("describeElement honours the configured test id attribute", async () => {
-  await page.setContent(`<button data-class="buy">Buy</button>`);
-  const d = await describeNamed("Buy", "data-class");
-  assert.deepEqual(d.targets[0], { kind: "testid", value: "buy" });
+test("describeElement keeps an element by its place in its list where a step names a place, and has nothing to keep of one that is in no list", async () => {
+  await page.setContent(`<main><h2>Projects</h2><ul><li><a href="/p/1" data-is="first">Apollo</a></li><li><a href="/p/2" data-is="second">Gemini</a></li></ul><button>New project</button></main>`);
+  const first = await describeNamed("Apollo", "place");
+  assert.deepEqual([first.seen.by, first.seen.item?.nth, first.seen.item?.of], ["place", 1, 2]);
+  await page.evaluate(() => document.querySelector("ul")?.insertAdjacentHTML("afterbegin", '<li><a href="/p/0" data-is="newest">Skylab</a></li>'));
+  assert.equal(await found(first.seen), "found newest");
+  await assert.rejects(describeNamed("New project", "place"), /is no longer a control of the page/);
 });
 
-test("describeElement names the role candidate the way Playwright computes it, not the way the snapshot does", async () => {
-  await page.setContent(`<nav><a href="/profile/someone"><span class="avatar"><svg viewBox="0 0 20 20" width="20" height="20"><text x="10" y="10">s</text></svg></span> <span>someone</span> <span>Go to profile</span></a></nav>`);
-  const d = await describeNamed("s someone Go to profile");
-  assert.deepEqual(d.targets[0], { kind: "role", role: "link", name: "someone Go to profile" });
-  assert.equal(await locatorFor(page, d.targets[0]!, "data-testid").count(), 1);
-});
-
-test("candidates that are ambiguous now are dropped, leaving the css path", async () => {
-  await page.setContent(`<ul><li>A <button>Add</button></li><li>B <button>Add</button></li></ul>`);
+test("what is kept names an element as the table the executor reads names it: a link by all it shows, a button by its label, a plain element with the hand cursor by its words", async () => {
+  await page.setContent(`<style>.hand { cursor: pointer }</style><nav><a href="/profile/someone"><span class="avatar"><svg viewBox="0 0 20 20" width="20" height="20"><text x="10" y="10">s</text></svg></span> <span>someone</span> <span>Go to profile</span></a><button aria-label="Close"><svg width="10" height="10"></svg></button><div class="hand"><span>Blue widget</span></div></nav>`);
   const snap = await takeSnapshot(page);
-  const first = snap.elements[0]!;
-  const d = await describeElement(page.mainFrame(), first.node, first.role, first.name, "data-testid");
-  assert.deepEqual(d.targets, [{ kind: "css", value: "body > ul:nth-child(1) > li:nth-child(1) > button:nth-child(1)" }]);
+  const kept = await Promise.all(snap.elements.map(async (row) => (await describeElement(page.mainFrame(), row.node)).seen));
+  assert.deepEqual(kept.map((seen) => [seen.role, seen.name]), snap.elements.map((row) => [row.role, row.name]));
+  assert.deepEqual(kept.map((seen) => seen.name), ["s someone Go to profile", "Close", "Blue widget"]);
+});
+
+test("one of several that read the same is kept with the words beside it, and resolveSeen finds each of them by those", async () => {
+  await page.setContent(`<ul><li>Desk lamp <button data-is="desk">Add</button></li><li>Floor lamp <button data-is="floor">Add</button></li></ul>`);
+  const snap = await takeSnapshot(page);
+  const [desk, floor] = await Promise.all(snap.elements.map(async (row) => (await describeElement(page.mainFrame(), row.node)).seen));
+  assert.deepEqual([desk?.twin?.beside, floor?.twin?.beside], [[{ words: "Desk lamp", apart: 0 }], [{ words: "Floor lamp", apart: 0 }]]);
+  // The rows change places: each is the one beside its words, not the one at its old place.
+  await page.evaluate(() => document.querySelector("ul")?.append(document.querySelector("li") as Element));
+  assert.deepEqual([await found(desk as Seen), await found(floor as Seen)], ["found desk", "found floor"]);
+});
+
+test("resolveSeen waits for an element that renders late, and misses in the lookup's own words once the time is up", async () => {
+  await page.setContent(`<main><button data-is="go">Loading</button><script>setTimeout(() => { document.querySelector("button").textContent = "Ready"; }, 400);</script></main>`);
+  const started = Date.now();
+  const locator = await resolveSeen(page, { role: "button", name: "Ready" });
+  assert.equal(await locator.getAttribute("data-is"), "go");
+  assert.ok(Date.now() - started >= 300, "resolved before the text changed");
+  await assert.rejects(resolveSeen(page, { role: "button", name: "Pay now" }, 300), (e) => e instanceof ReplayMiss && e.message === 'no button reads "Pay now"');
+  await page.setContent(`<button>Add</button><button>Add</button>`);
+  await assert.rejects(resolveSeen(page, { role: "button", name: "Add" }, 0), (e) => e instanceof ReplayMiss && e.message === '2 read "Add", one when recorded');
+  // A control the user cannot see is none.
+  await page.setContent(`<button style="display: none">Menu</button>`);
+  await assert.rejects(resolveSeen(page, { role: "button", name: "Menu" }, 0), (e) => e instanceof ReplayMiss && e.message === 'no button reads "Menu"');
 });
 
 test("resolveTarget takes the first unique candidate whose fingerprint holds", async () => {
@@ -104,15 +125,18 @@ test("resolveTarget passes over a unique match the user cannot see and misses wh
   assert.equal(await visible.evaluate((el) => el.hasAttribute("hidden")), false);
 });
 
-test("frameRoot and locatorFor reach elements inside same-origin iframes and shadow roots", async () => {
-  await page.setContent(`<x-host></x-host><iframe name="pay" srcdoc="<button>Pay now</button>"></iframe>
-    <script>document.querySelector('x-host').attachShadow({mode:'open'}).innerHTML='<div><button>Inner</button></div>'</script>`);
-  const root = frameRoot(page, ['iframe[name="pay"]']);
-  assert.equal(await locatorFor(root, { kind: "role", role: "button", name: "Pay now" }, "data-testid").count(), 1);
+test("frameRoot leads through the iframes a recording names, by what each is called or by an earlier version's css; an element in an open shadow root is found like any other", async () => {
+  await page.setContent(`<x-host></x-host><iframe name="pay" title="Payment" srcdoc="<button data-is='pay'>Pay now</button>"></iframe><iframe title="Help" srcdoc="<button>Ask</button>"></iframe>
+    <script>document.querySelector('x-host').attachShadow({mode:'open'}).innerHTML='<div><button data-is="inner">Inner</button></div>'</script>`);
+  assert.equal(await locatorFor(frameRoot(page, ['iframe[name="pay"]']), { kind: "role", role: "button", name: "Pay now" }, "data-testid").count(), 1);
+  const snap = await takeSnapshot(page);
+  const pay = snap.elements.find((e) => e.name === "Pay now")!;
+  const host = await describeFrame(page.mainFrame(), pay.frame[0] as number);
+  assert.deepEqual(host, { name: "Payment", nth: 1, of: 2 });
+  assert.equal(await (await resolveSeen(frameRoot(page, [host]), { role: "button", name: "Pay now" }, 0)).getAttribute("data-is"), "pay");
+  await assert.rejects(resolveSeen(frameRoot(page, [{ name: "Checkout", nth: 1, of: 2 }]), { role: "button", name: "Pay now" }, 0), (e) => e instanceof ReplayMiss && e.message.startsWith("its frame: "));
   const inner = await describeNamed("Inner");
-  const css = inner.targets.find((t) => t.kind === "css")!;
-  assert.equal(css.value, "body > x-host:nth-child(1) div:nth-child(1) > button:nth-child(1)");
-  assert.equal(await locatorFor(page, css, "data-testid").count(), 1);
+  assert.equal(await found(inner.seen), "found inner");
 });
 
 test("resolveTarget waits for an element that renders late instead of missing at once", async () => {
@@ -221,20 +245,16 @@ test("hitTest names the topmost element at a point that is not on the element, a
   assert.equal(await hitAt("Watch the demo"), "iframe", "an iframe the page cannot look into takes the click itself: the link around it is not followed");
 });
 
-test("a clickable that only its place in the page finds is described by the one element inside it that shows its words; words that two controls show leave the place", async () => {
-  await page.setContent(`<style>.hand { cursor: pointer }</style><main><div class="hand"><span>Blue widget</span></div><div class="hand"><span>Red widget</span> <a href="/details">Details</a></div><div class="hand">All widgets</div><div class="hand"><span>Twin</span></div><div class="hand"><span>Twin</span></div></main>`);
-  // A click on the words is a click on the control, and the words are found wherever the control moves.
+test("a plain element with the hand cursor is kept as a clickable by its words, and the action is done on it, not on a word inside it; two that read the same are told apart like any controls", async () => {
+  await page.setContent(`<style>.hand { cursor: pointer }</style><main><div class="hand" data-is="blue"><span>Blue widget</span></div><div class="hand" data-is="red"><span>Red widget</span> <a href="/details">Details</a></div><div class="hand" data-is="twin-1"><span>Twin</span></div><div class="hand" data-is="twin-2"><span>Twin</span></div></main>`);
   const one = await describeNamed("Blue widget");
-  assert.deepEqual(one.targets.map((t) => (t.kind === "role" ? t.name : t.value).replace(/^.* > main:nth-child\(\d\)/, "main")), ["Blue widget", "main > div:nth-child(1) > span:nth-child(1)"]);
-  assert.deepEqual(one.targets.map((t) => t.kind), ["text", "css"]);
-  assert.deepEqual(one.fingerprint, { tag: "span", text: "Blue widget" });
-  // A control whose words no element inside it shows alone is found by them itself.
+  assert.deepEqual([one.seen.role, one.seen.type, one.seen.name, await one.locator.getAttribute("data-is")], ["clickable", "div", "Blue widget", "blue"]);
   const two = await describeNamed("Red widget Details");
-  assert.deepEqual(two.targets.map((t) => (t.kind === "role" ? t.name : t.value).replace(/^.* > main:nth-child\(\d\)/, "main")), ["Red widget Details", "main > div:nth-child(2)"]);
-  assert.deepEqual(two.fingerprint, { tag: "div", text: "Red widget Details" });
-  const own = await describeNamed("All widgets");
-  assert.deepEqual([own.targets.map((t) => t.kind), own.fingerprint], [["text", "css"], { tag: "div", text: "All widgets" }]);
-  const twin = await describeNamed("Twin");
-  assert.deepEqual([twin.targets.map((t) => t.kind), twin.fingerprint], [["css"], { tag: "div", text: "Twin" }]);
+  assert.deepEqual([two.seen.role, two.seen.name], ["clickable", "Red widget Details"]);
+  const snap = await takeSnapshot(page);
+  const twins = await Promise.all(snap.elements.filter((e) => e.name === "Twin").map(async (row) => (await describeElement(page.mainFrame(), row.node)).seen));
+  assert.deepEqual(twins.map((seen) => [seen.twin?.nth, seen.twin?.of]), [[1, 2], [2, 2]]);
+  // The page moves them: each is found by its words where it stands now.
+  await page.evaluate(() => document.querySelector("main")?.prepend(document.querySelector("[data-is=red]") as Element));
+  assert.deepEqual([await found(one.seen), await found(two.seen), await found(twins[0] as Seen), await found(twins[1] as Seen)], ["found blue", "found red", "found twin-1", "found twin-2"]);
 });
-

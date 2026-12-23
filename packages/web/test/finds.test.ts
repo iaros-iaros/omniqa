@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createAgent, stepKey, type Action, type Engine, type Entry, type ModelRequest, type RecordingStore, type Snapshot, type Target } from "@omniqa/core";
+import { createAgent, stepKey, type Action, type Engine, type Entry, type ModelRequest, type RecordingStore, type Seen, type SeenFrame, type Snapshot, type Target } from "@omniqa/core";
 import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { createWebEngine } from "../src/engine.ts";
 import type { WebSnapshot } from "../src/snapshot.ts";
@@ -39,6 +39,30 @@ async function found(page: PageLike, actions: Action[], table?: Snapshot): Promi
 /** A list of clips, each a card with its words in an element of their own, and the place of the first. */
 const clips = (...names: string[]): string => `<section><button>Videos</button><div>${names.map((name) => `<div class="card"><b>${name}</b></div>`).join("")}</div></section>`;
 const FIRST = "body > section:nth-child(1) > div:nth-child(2) > div:nth-child(1)";
+
+/** A recorded click on the element a description names, inside the iframes that `frame` leads through. */
+const clickOn = (seen: Seen, ...frame: SeenFrame[]): Action => ({ verb: "click", seen, ...(frame.length === 0 ? {} : { frame }) });
+
+test("finds answers the row of the element a recording names by what a user sees: where its words stand today, the item at its place for one kept by its place, and nothing where the lookup refuses", async () => {
+  const page = await shown(clips("Clip 00:15", "Clip 00:09"));
+  const first = page.locator(FIRST);
+  const [byWords, byPlace] = [(await first.seen()) as Seen, (await first.seen({ by: "place" })) as Seen];
+  assert.deepEqual([byWords.name, byWords.by, byPlace.by], ["Clip 00:15", undefined, "place"]);
+  // The list has a new first clip.
+  await page.setContent(`<!doctype html><title>Shop</title><style>.card { cursor: pointer; width: 200px }</style>${clips("Clip 00:21", "Clip 00:15", "Clip 00:09")}`);
+  const recorded = [clickOn(byWords), clickOn(byPlace), clickOn({ role: "button", name: "Videos" }), clickOn({ role: "button", name: "Shorts" }), clickOn({ role: "clickable", type: "div", name: "Clip 00:21" }, { name: "Player", nth: 1, of: 1 }), { verb: "press", value: "Enter" } as Action];
+  assert.deepEqual(await found(page, recorded), ['e3 "Clip 00:15"', 'e2 "Clip 00:21"', 'e1 "Videos"', undefined, undefined, undefined]);
+  // Two that read the same, recorded when there was one: the lookup refuses, and no row is named.
+  await page.evaluate(() => document.querySelector("section")?.insertAdjacentHTML("beforeend", "<button>Videos</button>"));
+  assert.deepEqual(await found(page, [clickOn({ role: "button", name: "Videos" })]), [undefined]);
+});
+
+test("finds looks for a described element in the frame its recording names, by what the frame is called or the one it is of the page's frames", async () => {
+  const page = await shown(`<button>Order</button><iframe title="Card" srcdoc="<button>Pay</button>"></iframe><iframe srcdoc="<button>Pay</button>"></iframe>`);
+  for (const at of [2, 3]) await page.frameLocator(`body > iframe:nth-child(${at})`).locator("button").waitFor();
+  const pay: Seen = { role: "button", name: "Pay" };
+  assert.deepEqual(await found(page, [clickOn(pay, { name: "Card", nth: 1, of: 2 }), clickOn(pay, { name: "", nth: 2, of: 2 }), clickOn(pay), clickOn(pay, { name: "Bill", nth: 2, of: 2 })]), ['e2 "Pay"', 'e3 "Pay"', undefined, undefined]);
+});
 
 test("finds answers the row each recorded action's locators lead to today, whatever it reads now: the first locator that finds one element decides, and the row is that element or the one around it", async () => {
   // Recorded on the first clip of the list, which has got a new first one since.
@@ -134,12 +158,12 @@ test("a step planned after a miss names to the executor the row its recording le
   const data: Record<string, Entry> = { [key]: { intent: OPEN, actions: [{ ...click([css(FIRST)]), reaction: "screen" }] } };
   const store: RecordingStore = { get: (_, k) => data[k], async set(_, k, entry) { data[k] = entry; } };
   const prompts: string[] = [];
-  let reviewed = 0;
+  const reviewed: string[] = [];
   const agent = createAgent({
     engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir: "/", missTimeout: 200 }),
     models: {
       async complete<T>(role: string, { prompt }: ModelRequest): Promise<T> {
-        if (role === "reviewer") return (reviewed++, { verdict: "test-rot", reasoning: "the list has a new first clip" }) as T;
+        if (role === "reviewer") return (reviewed.push(prompt), { verdict: "test-rot", reasoning: "the list has a new first clip" }) as T;
         // The executor clicks the row it is told, once.
         const ref = / \| now (e\d+) /.exec(prompt)?.[1];
         const box = (await page.locator(FIRST).boundingBox())!;
@@ -156,7 +180,9 @@ test("a step planned after a miss names to the executor the row its recording le
   });
   await agent.do(OPEN);
   assert.equal(await page.locator("p").evaluate((p: HTMLElement) => p.innerText), "Clip 00:21 is open");
-  const healed = (data[key] as { actions: Action[] }).actions.map(({ targets, fingerprint, reaction }) => [targets, fingerprint?.text, reaction]);
-  assert.deepEqual([prompts.length, reviewed, healed], [1, 1, [[[text("Clip 00:21"), css(FIRST)], "Clip 00:21", "screen"]]], "asked once, judged once, healed to today's words");
-  assert.match(prompts[0] ?? "", /; a line's "now" is the row its recorded locators find on this page\):\n1\. click css "body > section:nth-child\(1\) > div:nth-child\(2\) > div:nth-child\(1\)" \(named "Clip 00:15" when recorded\) \| now e2 "Clip 00:21"\nActions taken so far in this step:\nnone\n/);
+  const healed = (data[key] as { actions: Action[] }).actions.map(({ seen, targets, reaction }) => [seen?.role, seen?.name, seen?.item?.nth, targets, reaction]);
+  assert.deepEqual([prompts.length, reviewed.length, healed], [1, 1, [["clickable", "Clip 00:21", 1, undefined, "screen"]]], "asked once, judged once, healed to today's words and kept by what a user sees");
+  assert.match(prompts[0] ?? "", /; a line's "now" is the row its recording finds on this page\):\n1\. click css "body > section:nth-child\(1\) > div:nth-child\(2\) > div:nth-child\(1\)" \(named "Clip 00:15" when recorded\) \| now e2 "Clip 00:21"\nActions taken so far in this step:\nnone\n/);
+  // The reviewer reads the recorded element as a user saw it, and that today's stands where it stood.
+  assert.match(reviewed[0] ?? "", /\n1\. click clickable "Clip 00:15" \(item 1 of its list\)\nRe-planned actions on the current page:\n1\. click clickable "Clip 00:21" \(item 1 of its list\)\nThe element re-planned action 1 acted on stands where the element of recorded action 1 stood \(the same kind of control, div, in item 1 of the same list\); it reads "Clip 00:21", and the recorded one read "Clip 00:15"\.\n/);
 });

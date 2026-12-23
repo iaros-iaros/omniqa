@@ -331,11 +331,13 @@ test("first run plans with the model and writes the recording", async () => {
   const r = await run();
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual(await calls(), ["executor", "executor", "executor", "executor", "executor"]);
-  const rec = JSON.parse(await recording()) as Record<string, Record<string, { intent?: string; claim?: string; evidence?: string; actions?: { verb: string; targets: { kind: string }[] }[] }>>;
+  const rec = JSON.parse(await recording()) as Record<string, Record<string, { intent?: string; claim?: string; evidence?: string; actions?: Record<string, unknown>[] }>>;
   const steps = Object.values(rec["buyer can check out"]!);
   assert.equal(steps.length, 3);
   assert.equal(steps[0]!.actions?.[0]?.verb, "click");
-  assert.deepEqual(steps[0]!.actions?.[0]?.targets.map((t) => t.kind), ["role", "text", "css"]);
+  // The button as a user sees it: no css path, no test id, no locator candidates.
+  assert.deepEqual(steps[0]!.actions?.[0], { verb: "click", seen: { role: "button", name: "Add to cart", under: "Shop", in: "main", after: "", before: "link Checkout" }, reaction: "screen" });
+  assert.doesNotMatch(await recording(), /"targets"|"fingerprint"|"css"|nth-child/);
   assert.equal(steps[1]!.evidence, "Cart: 1 item");
   assert.equal(steps[2]!.actions?.[0]?.verb, "click");
 });
@@ -354,8 +356,8 @@ test("a renamed button triggers a reviewer-approved heal that updates the record
   assert.deepEqual((await calls()).slice(5), ["executor", "reviewer"]);
   assert.match(await recording(), /Add to basket/);
   assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 2 model calls \(test rot: same flow, new label\)\n/);
-  assert.match(r.stdout, /- click role button "Add to cart"/);
-  assert.match(r.stdout, /\+ click role button "Add to basket"/);
+  assert.match(r.stdout, /- click button "Add to cart"/);
+  assert.match(r.stdout, /\+ click button "Add to basket"/);
 });
 
 test("a removed flow goes red with the reviewer's verdict", async () => {
@@ -402,7 +404,7 @@ test("omniqa test --persist commits a heal on the branch under test; without the
   assert.equal(await refs(), "feature\nmain");
   const message = await gitIn(remote, "log", "-1", "--format=%B", "feature");
   assert.match(message, /^test: heal 1 step\n\nomniqa test: 1 passed, 0 failed, 0 flaky, 0 skipped in [\d.]+ s\n\nomniqa: healed step 1 \("click \\"Add to cart\\""\) on desktop after 2 model calls \(test rot: same flow, new label\)\n/);
-  assert.match(message, /\n  - click role button "Add to bag"\n  \+ click role button "Add to crate"$/);
+  assert.match(message, /\n  - click button "Add to bag"\n  \+ click button "Add to crate"$/);
   assert.equal(await gitIn(remote, "ls-tree", "--name-only", "-r", "feature", "--", "tests/__recordings__"), "tests/__recordings__/shop.json");
   assert.ok((await gitIn(remote, "diff", "--name-only", "main", "feature")).split("\n").includes("tests/coverage.md"), "the refreshed coverage (the last results) goes with the heal");
 });
@@ -420,6 +422,37 @@ test("omniqa test --persist commits nothing when the run healed and recorded not
   assert.doesNotMatch(await readFile(coverage, "utf8"), /2000-01-01/, "the file on disk is refreshed as after every run");
   assert.match(r.stdout + r.stderr, /omniqa persist: nothing to commit\n/);
   assert.equal(await gitIn(dir, "rev-parse", "HEAD"), head, "no commit, so no push and no pull request");
+});
+
+test("a recording an earlier version made by locators is converted by the run that replays it: its element found once more by them and kept by what a user sees, no model asked, and the run that persists commits it as that", async () => {
+  // The step as an earlier version recorded it: locator candidates, a css path among them, and a fingerprint.
+  const rec = JSON.parse(await recording()) as Record<string, Record<string, { actions?: Record<string, unknown>[] }>>;
+  const step = Object.values(rec["buyer can check out"]!)[0]!;
+  const seen = step.actions![0]!.seen;
+  step.actions = [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Add to crate" }, { kind: "css", value: "main > ul:nth-child(2) > li:nth-child(1) > button:nth-child(1)" }], fingerprint: { tag: "button", text: "Add to crate" }, reaction: "screen" }];
+  await writeFile(join(dir, "tests", "__recordings__", "shop.json"), `${JSON.stringify(rec, null, 2)}\n`);
+  await gitIn(dir, "add", "-A");
+  await gitIn(dir, "commit", "-q", "-m", "chore: a recording as an earlier version made it");
+  await gitIn(dir, "push", "-q", "origin", "feature");
+  const asked = (await calls()).length;
+  const r = await run("--env", "staging", "--persist");
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal((await calls()).length, asked, "the step was replayed: no model was asked");
+  assert.match(r.stdout, /\n {9}converted {2}step 1: elements kept by what a user sees, no css path or test id\n/);
+  assert.deepEqual(Object.values((JSON.parse(await recording()) as typeof rec)["buyer can check out"]!)[0]!.actions, [{ verb: "click", seen, reaction: "screen" }]);
+  assert.doesNotMatch(await recording(), /"targets"|"fingerprint"|nth-child/);
+  assert.match(r.stdout + r.stderr, /omniqa persist: committed [0-9a-f]{7} on feature/);
+  assert.match(await gitIn(dir, "log", "-1", "--format=%B"), /^test: convert 1 recording\n\nomniqa test: 1 passed, 0 failed, 0 flaky, 0 skipped in [\d.]+ s\n\nomniqa: converted 1 step of earlier recordings: each element was found once more by its recorded locators and is kept by what a user sees of it \(its role, its words, where it stands\), with no css path and no test id\. No model was asked\.$/);
+  // Converted once: the next run replays what was kept and has nothing to say or to commit.
+  const again = await run("--env", "staging", "--persist");
+  assert.equal(again.code, 0, again.stdout + again.stderr);
+  assert.doesNotMatch(again.stdout, /converted/);
+  assert.match(again.stdout + again.stderr, /omniqa persist: nothing to commit\n/);
+  // The tests below find a committed coverage of an earlier day, as the test above left it.
+  const coverage = join(dir, "tests", "coverage.md");
+  await writeFile(coverage, (await readFile(coverage, "utf8")).replace(/^- date: .*$/m, "- date: 2000-01-01"));
+  await gitIn(dir, "commit", "-q", "-m", "chore: the coverage of an earlier run", "tests/coverage.md");
+  await gitIn(dir, "push", "-q", "origin", "feature");
 });
 
 test("a group's run (omniqa test --group) commits what it healed with the refreshed coverage, under a title that names the group; in CI, where another group's job pushed first, its commit is made again on that one with the coverage written again", async () => {
@@ -508,7 +541,7 @@ test("in CI, where the branch takes no push, the groups' jobs of one run put wha
   }
 });
 
-const navRecording = async () => JSON.parse(await readFile(join(dir, "tests", "__recordings__", "nav.json"), "utf8")) as Record<string, Record<string, { actions?: unknown[]; projects?: Record<string, { targets: { name?: string }[] }[]> }>>;
+const navRecording = async () => JSON.parse(await readFile(join(dir, "tests", "__recordings__", "nav.json"), "utf8")) as Record<string, Record<string, { actions?: unknown[]; projects?: Record<string, { seen: { name?: string } }[]> }>>;
 const navStep = async () => Object.values((await navRecording())["buyer can reach the checkout"]!)[0]!;
 
 test("a mobile project heals into its own layer and leaves the desktop actions alone", async () => {
@@ -526,10 +559,10 @@ test("a mobile project heals into its own layer and leaves the desktop actions a
   const mobile = await run("--env", "staging", "--project", "mobile", "tests/nav.e2e.ts");
   assert.equal(mobile.code, 0, mobile.stdout + mobile.stderr);
   assert.match(mobile.stdout, /\n {9}healed {2}step 1 on mobile after 4 model calls \(test rot: same flow, new label\)\n\s+replay missed action 1/);
-  assert.match(mobile.stdout, /\+ click role button "Menu"\n\s+\+ click role link "Checkout"/);
+  assert.match(mobile.stdout, /\+ click button "Menu"\n\s+\+ click link "Checkout"/);
   const recordedAfter = await navStep();
   assert.deepEqual(recordedAfter.actions, recordedBefore.actions, "the desktop actions are untouched");
-  assert.deepEqual(recordedAfter.projects?.mobile?.map((a) => a.targets[0]?.name), ["Menu", "Checkout"]);
+  assert.deepEqual(recordedAfter.projects?.mobile?.map((a) => a.seen.name), ["Menu", "Checkout"]);
 });
 
 test("both projects then replay with zero model calls", async () => {
@@ -552,7 +585,7 @@ test("a desktop heal leaves the mobile layer alone, and the mobile layer misses 
   const n = (await calls()).length;
   const mobile = await run("--env", "production", "--project", "mobile", "tests/nav.e2e.ts");
   assert.equal(mobile.code, 1);
-  assert.match(flat(mobile.stdout), /recording stale at step 1 \("click \\"Checkout\\""\) on mobile: action 2 click role link "Checkout" did not match/);
+  assert.match(flat(mobile.stdout), /recording stale at step 1 \("click \\"Checkout\\""\) on mobile: action 2 click link "Checkout" did not match/);
   assert.equal((await calls()).length, n);
 });
 
@@ -582,7 +615,7 @@ test("--no-replay sends a step whose fresh plan differs from the recording to th
   const r = await run("--env", "staging", "--no-replay", "--project", "desktop", "tests/shop.e2e.ts");
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual((await calls()).slice(n), ["executor", "reviewer", "executor", "executor"], "the step whose button reads other words is done on the recorded button and reviewed, with no question in between; the matching one costs its one action");
-  assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 2 model calls \(test rot: same flow, new label\)\n\s+this run planned the step afresh and differs from the recording at action 1: click role button "Add to sack" instead of click role button "Add to crate"\n/);
+  assert.match(r.stdout, /\n {9}healed {2}step 1 on desktop after 2 model calls \(test rot: same flow, new label\)\n\s+this run planned the step afresh and differs from the recording at action 1: click button "Add to sack" instead of click button "Add to crate"\n/);
   assert.match(await recording(), /Add to sack/);
   const m = (await calls()).length;
   const cached = await run("--env", "staging", "--replay", "--project", "desktop", "tests/shop.e2e.ts");
@@ -717,11 +750,11 @@ test("the sample shop on the mobile project (the emulation tier): desktop record
     const mobile = await run("--env", "staging", "--project", "mobile", "tests/sample.e2e.ts");
     assert.equal(mobile.code, 0, mobile.stdout + mobile.stderr);
     assert.match(mobile.stdout, /\n {9}healed {2}step 1 on mobile after 4 model calls \(test rot: same flow, new label\)\n\s+replay missed action 1/);
-    assert.match(mobile.stdout, /\+ click role button "Menu"\n\s+\+ click role link "About"/);
+    assert.match(mobile.stdout, /\+ click button "Menu"\n\s+\+ click link "About"/);
     assert.equal((await calls()).length - n, 6);
-    const recorded = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "sample.json"), "utf8")) as Record<string, Record<string, { actions?: { targets: { name?: string }[] }[]; projects?: Record<string, { targets: { name?: string }[] }[]> }>>;
+    const recorded = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "sample.json"), "utf8")) as Record<string, Record<string, { actions?: { seen: { name?: string } }[]; projects?: Record<string, { seen: { name?: string } }[]> }>>;
     const step = Object.values(recorded["visitor can read about the shop"]!)[0]!;
-    assert.deepEqual([step.actions?.map((a) => a.targets[0]?.name), step.projects?.mobile?.map((a) => a.targets[0]?.name)], [["About"], ["Menu", "About"]]);
+    assert.deepEqual([step.actions?.map((a) => a.seen.name), step.projects?.mobile?.map((a) => a.seen.name)], [["About"], ["Menu", "About"]]);
     const replay = await run("--env", "staging", "--replay", "tests/sample.e2e.ts");
     assert.equal(replay.code, 0, replay.stdout + replay.stderr);
     assert.match(replay.stdout, /2 passed/);

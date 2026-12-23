@@ -68,18 +68,14 @@ async function fresh() {
 test("perform fills, selects, checks, uploads and clicks, returning recordable actions", async () => {
   const { snap, on } = await fresh();
   const fill = await engine.perform(await on("fill", "Name", "Alice"), snap);
-  assert.deepEqual(fill, {
-    verb: "fill",
-    targets: [{ kind: "role", role: "textbox", name: "Name" }, { kind: "label", value: "Name" }, { kind: "css", value: "body > main:nth-child(1) > form:nth-child(1) > label:nth-child(1) > input:nth-child(1)" }],
-    fingerprint: { tag: "input", text: "Name", attrs: { name: "name" } },
-    value: "Alice",
-  });
+  // What a user sees of the field, and nothing of the page's markup: no css path, no attribute.
+  assert.deepEqual(fill, { verb: "fill", seen: { role: "textbox", name: "Name", in: "form", after: "", before: "combobox Country" }, value: "Alice" });
   assert.equal((await engine.perform(await on("select", "Country", "Germany"), snap)).value, "Germany");
   assert.equal((await engine.perform(await on("check", "Agree"), snap)).value, undefined);
   const upload = await engine.perform(await on("upload", "Avatar", "fixtures/avatar.png"), snap);
   assert.equal(upload.value, "fixtures/avatar.png");
   const click = await engine.perform(await on("click", "Save"), snap);
-  assert.deepEqual(click.targets?.map((t) => t.kind), ["role", "text", "css"]);
+  assert.deepEqual([Object.keys(click), click.seen?.role, click.seen?.name], [["verb", "seen"], "button", "Save"]);
   assert.equal(await page.locator("#out").textContent(), "submitted Alice Germany true avatar.png");
   assert.equal((await engine.perform(await on("check", "Agree", "off"), snap)).value, "off");
   assert.equal(await page.locator("input[name=agree]").isChecked(), false);
@@ -121,7 +117,7 @@ test("press, scroll, wait and navigate work with and without a ref", async () =>
   const { snap, on } = await fresh();
   const press = await engine.perform(await on("press", "Name", "Enter"), snap);
   assert.equal(press.value, "Enter");
-  assert.equal(press.targets?.length, 3);
+  assert.equal(press.seen?.name, "Name");
   assert.equal(await page.locator("#out").textContent(), "submitted  United States false nofile");
   assert.deepEqual(await engine.perform(decide("press", "", "Tab"), snap), { verb: "press", value: "Tab" });
   assert.deepEqual(await engine.perform(decide("scroll", "", "down"), snap), { verb: "scroll", value: "down" });
@@ -162,7 +158,7 @@ test("replay re-executes recorded actions and misses once the element changed", 
   assert.equal(await page.locator("#out").textContent(), "submitted Alice United States false nofile");
   await page.setContent(APP.replace(">Save<", ">Store<"));
   await engine.replay(actions[0]!);
-  await assert.rejects(engine.replay(actions[1]!), (e) => e instanceof ReplayMiss && /Store/.test(e.message));
+  await assert.rejects(engine.replay(actions[1]!), (e) => e instanceof ReplayMiss && e.message === 'no button reads "Save"');
 });
 
 /** A recorded action's element, by the name of its field in APP. */
@@ -303,8 +299,8 @@ test("an action on an element whose words hold an account's value replays from w
   const click = gapped(await engine.perform(decide("click", ref("Sign out"), "", await centre(snap, ref("Sign out"))), snap), redact);
   const fill = gapped(await engine.perform(decide("fill", ref("Note for"), "hello", await centre(snap, ref("Note for"))), snap), redact);
   // What the recording keeps names the account nowhere, and still names the element.
-  assert.doesNotMatch(JSON.stringify([click.targets, click.fingerprint, fill.targets, fill.fingerprint]), /demo@shop\.test/);
-  assert.deepEqual(click.targets?.slice(0, 2), [{ kind: "role", role: "link", name: "Sign out [redacted]" }, { kind: "text", value: "Sign out [redacted]" }]);
+  assert.doesNotMatch(JSON.stringify([click, fill]), /demo@shop\.test/);
+  assert.deepEqual([click.seen?.role, click.seen?.name, fill.seen?.name], ["link", "Sign out [redacted]", "Note for [redacted]"]);
   for (const address of ["demo@shop.test", "other@shop.test"]) {
     await page.setContent(account(address));
     await engine.replay(fill);
@@ -317,11 +313,34 @@ test("an action on an element whose words hold an account's value replays from w
   await assert.rejects(engine.replay(click), ReplayMiss);
 });
 
-test("actions inside an iframe record the host path and replay through it", async () => {
+test("a recording an earlier version made by locators replays by them and is answered as it is kept from then on: by what a user sees, which finds the element where the page's markup has changed", async () => {
+  await page.setContent(APP);
+  const path = "body > main:nth-child(1) > form:nth-child(1) > label:nth-child(1) > input:nth-child(1)";
+  const old: Action = { verb: "fill", targets: [{ kind: "role", role: "textbox", name: "Name" }, { kind: "css", value: path }], fingerprint: { tag: "input", text: "Name", attrs: { name: "name" } }, value: "Alice", reaction: "screen" };
+  const kept = (await engine.replay(old)) as Action;
+  assert.deepEqual(kept, { verb: "fill", seen: { role: "textbox", name: "Name", in: "form", after: "", before: "combobox Country" }, value: "Alice", reaction: "screen" });
+  // In a frame: the css of its host becomes the frame as it is named.
+  const pay: Action = { verb: "click", targets: [{ kind: "role", role: "button", name: "Pay now" }], fingerprint: { tag: "button", text: "Pay now" }, frame: ["body > main:nth-child(1) > iframe:nth-child(3)"] };
+  const inFrame = (await engine.replay(pay)) as Action;
+  assert.deepEqual([inFrame.frame, inFrame.seen?.name, inFrame.targets, inFrame.fingerprint], [[{ name: "", nth: 1, of: 1 }], "Pay now", undefined, undefined]);
+  assert.equal(await page.frameLocator("iframe").locator("button").textContent(), "Paid");
+  // A wrapper more around the form: the css path alone finds nothing now, and what a user sees is where it was.
+  await page.setContent(APP.replace("<form", '<div class="panel"><form').replace("</form>", "</form></div>"));
+  await assert.rejects(engine.replay({ ...old, targets: [{ kind: "css", value: path }] }), ReplayMiss);
+  assert.equal(await engine.replay(kept), undefined, "one kept by what a user sees is answered with nothing");
+  assert.equal(await page.locator("input[name=name]").evaluate((input: HTMLInputElement) => input.value), "Alice");
+  assert.equal(await engine.replay({ verb: "press", value: "Tab" }), undefined);
+  // One recorded by a css path alone, without a fingerprint, as an earlier version kept a control it found by nothing else.
+  await page.setContent(`<main><button id="tick" onclick="out.textContent = 'ticked'">Tick</button><p id="out"></p></main>`);
+  const byPath = (await engine.replay({ verb: "click", targets: [{ kind: "css", value: "#tick" }] })) as Action;
+  assert.deepEqual([Object.keys(byPath), byPath.seen?.name, await page.locator("#out").textContent()], [["verb", "seen"], "Tick", "ticked"]);
+});
+
+test("actions inside an iframe record the frame as it is named, or as the one it is of the page's frames, and replay through it", async () => {
   const { snap, on } = await fresh();
   const action = await engine.perform(await on("click", "Pay now"), snap);
-  assert.deepEqual(action.frame, ["body > main:nth-child(1) > iframe:nth-child(3)"]);
-  assert.deepEqual(action.targets?.[0], { kind: "role", role: "button", name: "Pay now" });
+  assert.deepEqual(action.frame, [{ name: "", nth: 1, of: 1 }]);
+  assert.deepEqual([action.seen?.role, action.seen?.name], ["button", "Pay now"]);
   assert.equal(await page.frameLocator("iframe").locator("button").textContent(), "Paid");
   await page.setContent(APP);
   await engine.replay(action);
@@ -349,7 +368,7 @@ test("a step in a frame of another site, and in a frame inside it: the row is cl
   const ref = (name: string): string => snap.elements.find((e) => e.name === name)!.ref;
   const pay = await engine.perform(decide("click", ref("Pay now"), "", await centre(snap, ref("Pay now"))), snap);
   assert.equal(await page.frameLocator("#pay").locator("button").textContent(), "Paid");
-  assert.deepEqual([pay.frame?.length, pay.targets?.[0]], [1, { kind: "role", role: "button", name: "Pay now" }]);
+  assert.deepEqual([pay.frame?.length, pay.seen?.role, pay.seen?.name], [1, "button", "Pay now"]);
   const confirm = await engine.perform(decide("click", ref("Confirm"), "", await centre(snap, ref("Confirm"))), snap);
   assert.equal(await page.frameLocator("#pay").frameLocator("#in").locator("button").textContent(), "Done");
   assert.equal(confirm.frame?.length, 2);
@@ -447,7 +466,8 @@ test("on the shop, a point on Add to cart clicks it; the same point under an ove
     let snap = await takeSnapshot(page);
     const ref = snap.elements.find((e) => e.name === "Add to cart")!.ref;
     const at = await centre(snap, ref);
-    assert.deepEqual((await engine.perform(decide("click", ref, "", at), snap)).targets?.[0], { kind: "role", role: "button", name: "Add to cart" });
+    const { seen } = await engine.perform(decide("click", ref, "", at), snap);
+    assert.deepEqual([seen?.role, seen?.name], ["button", "Add to cart"]);
     assert.equal(await page.locator("#cart").textContent(), "Cart: 1 item");
     await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;background:rgba(0,0,0,.3)">We use cookies to make the shop work and to count visitors. <button>Accept</button></div>'));
     snap = await takeSnapshot(page);
@@ -642,7 +662,7 @@ test("a plain element with the hand cursor is clicked through its row, and its r
   assert.equal(row?.role, "clickable");
   const action = await engine.perform(decide("click", row.ref, "", await centre(snap, row.ref)), snap);
   assert.equal(await page.locator("#out").textContent(), "opened the blue widget");
-  assert.deepEqual(action.targets?.map((t) => t.kind), ["text", "css"]);
+  assert.deepEqual([action.seen?.role, action.seen?.type, action.seen?.name], ["clickable", "div", "Blue widget"]);
   await page.setContent(cards("<div>Two new widgets this week</div>"));
   await engine.replay(action);
   assert.equal(await page.locator("#out").textContent(), "opened the blue widget");

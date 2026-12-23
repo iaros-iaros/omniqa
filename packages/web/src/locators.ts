@@ -1,5 +1,5 @@
 import type { FrameLike, FrameLocatorLike, LocatorLike, PageLike } from "./driver.ts";
-import { describeTarget, fingerprintHolds, gapPattern, ReplayMiss, type Fingerprint, type Kinds, type Target } from "@omniqa/core";
+import { describeTarget, fingerprintHolds, gapPattern, ReplayMiss, type Fingerprint, type Kinds, type Seen, type SeenFrame, type Target } from "@omniqa/core";
 
 /** Anything the driver can build locators on. */
 export type LocatorRoot = PageLike | FrameLike | FrameLocatorLike;
@@ -13,22 +13,7 @@ declare global {
 
 // In-page functions. Each is serialized by the driver's evaluate and must not reference anything outside itself.
 
-/** `body > main:nth-child(2) > button:nth-child(1)`; a shadow boundary becomes a descendant combinator, which the driver's query pierces. */
-export function cssPathOf(el: Element): string {
-  const segments: string[] = [];
-  let node: Element | null = el;
-  while (node !== null && node.tagName !== "BODY" && node.tagName !== "HTML") {
-    let index = 1;
-    for (let s = node.previousElementSibling; s !== null; s = s.previousElementSibling) index++;
-    const parent: Node | null = node.parentNode;
-    const inShadow: boolean = parent !== null && parent.nodeType === 11;
-    segments.unshift(`${inShadow ? " " : " > "}${node.tagName.toLowerCase()}:nth-child(${index})`);
-    node = inShadow ? (parent as ShadowRoot).host : (parent as Element | null);
-  }
-  return `body${segments.join("")}`;
-}
-
-/** Tag, own text (label text for fields) and the attributes that identify a control. */
+/** Tag, own text (label text for fields) and the attributes that identify a control: what an earlier version's recording holds its element to. */
 export function fingerprintOf(el: Element): Fingerprint {
   const field = el as HTMLInputElement;
   const isField = ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName);
@@ -185,18 +170,7 @@ export function idsAround(el: Element): number[] {
   return ids;
 }
 
-/** Attribute and label hints for candidate locators. Runs in the page. */
-function hintsOf(el: Element, testIdAttribute: string): { testid: string | null; label: string; placeholder: string | null; isField: boolean } {
-  const field = el as HTMLInputElement;
-  return {
-    testid: el.getAttribute(testIdAttribute),
-    label: (field.labels?.[0]?.innerText ?? el.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim(),
-    placeholder: el.getAttribute("placeholder"),
-    isField: ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName),
-  };
-}
-
-/** Words a recording kept with a gap (an account's value stood there) are matched around it: as a pattern over the whole text. */
+/** A candidate of an earlier version's recording. Words a recording kept with a gap (an account's value stood there) are matched around it: as a pattern over the whole text. */
 export function locatorFor(root: LocatorRoot, target: Target, testIdAttribute: string): LocatorLike {
   switch (target.kind) {
     case "testid":
@@ -214,52 +188,35 @@ export function locatorFor(root: LocatorRoot, target: Target, testIdAttribute: s
   }
 }
 
-/** Descend through recorded iframe host selectors. */
-export function frameRoot(page: PageLike, frame: string[] = []): LocatorRoot {
-  return frame.reduce<LocatorRoot>((root, css) => root.frameLocator(css), page);
+/** The iframe a recording names on the way to an element: as it is kept now, or by the css path of an earlier version's. */
+export const hostLocator = (root: LocatorRoot, host: SeenFrame | string): LocatorLike => (typeof host === "string" ? root.locator(host) : root.getFrameBySeen(host));
+
+/** Descend through the iframes a recording names. */
+export function frameRoot(page: PageLike, frame: (SeenFrame | string)[] = []): LocatorRoot {
+  return frame.reduce<LocatorRoot>((root, host) => root.frameLocator(host), page);
 }
 
-/** Role and accessible name as Playwright computes them for getByRole; the snapshot's own name can differ (svg text, hidden nodes). */
-async function ariaOf(locator: LocatorLike): Promise<{ role: string; name: string } | undefined> {
-  const line = (await locator.ariaSnapshot().catch(() => "")).split("\n")[0] ?? "";
-  const m = /^- ([a-z]+)(?: "((?:[^"\\]|\\.)*)")?(?::|$)/.exec(line);
-  if (m === null || m[1] === "text") return undefined;
-  return { role: m[1] as string, name: (m[2] ?? "").replace(/\\(.)/g, "$1") };
+/** How long a read of an element that was just found may take, in ms: the driver waits for one that left to come back, in a test for good. */
+const READ = 2_000;
+
+/**
+ * What a recording keeps of the element `node` of `frame` (the snapshot's id), and a locator on that very element, which the
+ * action is done through whatever the page does meanwhile. What is kept is what a user sees of it: its role, its words and
+ * where it stands (`Seen`); no css path, no test id, no class name.
+ */
+export async function describeElement(frame: FrameLike, node: number, by?: "place"): Promise<{ seen: Seen; locator: LocatorLike }> {
+  const locator = await frame.held((id: number) => window.__omniqa?.nodes.get(id) ?? null, node);
+  const seen = locator === null ? null : ((await locator.seen({ ...(by === undefined ? {} : { by }), timeout: READ })) as Seen | null);
+  if (locator === null || seen === null) throw new Error(`element ${node} is no longer a control of the page`);
+  return { seen, locator };
 }
 
-/** Ranked candidates for the element `node` of `frame`, keeping only those that resolve uniquely to it right now, plus the fingerprint. */
-export async function describeElement(frame: FrameLike, node: number, role: string, name: string, testIdAttribute: string): Promise<{ targets: Target[]; fingerprint: Fingerprint }> {
-  const handle = (await frame.evaluateHandle((id) => window.__omniqa?.nodes.get(id) ?? null, node)).asElement();
-  if (handle === null) throw new Error(`element ${node} is no longer in the page`);
-  const [css, fingerprint, hints] = await Promise.all([handle.evaluate(cssPathOf), handle.evaluate(fingerprintOf), handle.evaluate(hintsOf, testIdAttribute)]);
-  await handle.dispose();
-  const aria = (await ariaOf(frame.locator(css))) ?? { role, name };
-  const all: Target[] = [];
-  if (hints.testid) all.push({ kind: "testid", value: hints.testid });
-  // "clickable" is the snapshot's word for a control that has no role: nothing finds one by it.
-  if (aria.role !== "clickable") all.push({ kind: "role", ...aria });
-  if (hints.isField && hints.label) all.push({ kind: "label", value: hints.label });
-  if (hints.placeholder) all.push({ kind: "placeholder", value: hints.placeholder });
-  if (!hints.isField && fingerprint.text) all.push({ kind: "text", value: fingerprint.text });
-  all.push({ kind: "css", value: css });
-  const targets: Target[] = [];
-  for (const target of all) {
-    const locator = locatorFor(frame, target, testIdAttribute);
-    if ((await locator.count()) !== 1) continue;
-    if (!(await locator.evaluate((el, id) => el === window.__omniqa?.nodes.get(id), node))) continue;
-    targets.push(target);
-  }
-  // A clickable that only its place in the page finds (its words are an element's inside it, and words find the innermost
-  // element that shows them): where one element alone shows them, the action is that element's. A click on it is a click
-  // on the control, and its words find it wherever the control moves.
-  // ponytail: a clickable whose words another element shows too keeps its place alone, and a replay misses once the page moves it; a test id on the control is what holds then.
-  if (role === "clickable" && fingerprint.text !== "" && targets.every((target) => target.kind === "css")) {
-    const words = frame.getByText(fingerprint.text, { exact: true });
-    if ((await words.count()) === 1 && (await words.evaluate((el, id) => window.__omniqa?.nodes.get(id)?.contains(el) === true, node))) {
-      return { targets: [{ kind: "text", value: fingerprint.text }, { kind: "css", value: await words.evaluate(cssPathOf) }], fingerprint: await words.evaluate(fingerprintOf) };
-    }
-  }
-  return { targets, fingerprint };
+/** What a recording keeps of the iframe `node` of `frame` (the snapshot's id). */
+export async function describeFrame(frame: FrameLike, node: number): Promise<SeenFrame> {
+  const host = await frame.held((id: number) => window.__omniqa?.nodes.get(id) ?? null, node);
+  const seen = host === null ? null : await host.seenFrame({ timeout: READ });
+  if (seen === null) throw new Error(`iframe ${node} is no longer in the page`);
+  return seen;
 }
 
 /** In the page: whether the control takes no action now, by the rule that marks its row `disabled` (vendor/snapshot.js). Closure-free for evaluate. */
@@ -270,9 +227,24 @@ export const isDisabled = (el: Element): boolean => el.matches(":disabled") || e
  * that left to come back, as long as the context's default timeout says: in a test, for good. A page that swaps a button for the
  * next one while a replay looks for it every tenth of a second is such a case.
  */
-export const readNow = <R>(locator: LocatorLike, fn: (el: any) => R): Promise<R | undefined> => locator.evaluate(fn, undefined, { timeout: 2_000 }).catch(() => undefined);
+export const readNow = <R>(locator: LocatorLike, fn: (el: any) => R): Promise<R | undefined> => locator.evaluate(fn, undefined, { timeout: READ }).catch(() => undefined);
 
-/** The first candidate that matches exactly one element whose fingerprint still holds. Pages render late, so a miss is declared only after `timeout` ms. */
+/**
+ * The element a description of what a user sees means on the page as it is. Pages render late, so a miss is declared only after
+ * `timeout` ms, in the lookup's own words: `no button reads "Pay now"`, `3 read "Remove", one when recorded`.
+ */
+export async function resolveSeen(root: LocatorRoot, seen: Seen, timeout = 5_000): Promise<LocatorLike> {
+  const locator = root.getBySeen(seen);
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const why = await locator.missing();
+    if (why === null) return locator;
+    if (Date.now() >= deadline) throw new ReplayMiss(why);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/** Of an earlier version's recording: the first candidate that matches exactly one element whose fingerprint still holds. Pages render late, so a miss is declared only after `timeout` ms. */
 export async function resolveTarget(root: LocatorRoot, targets: Target[], fingerprint: Fingerprint | undefined, testIdAttribute: string, timeout = 5_000): Promise<LocatorLike> {
   if (targets.length === 0) throw new ReplayMiss("no candidate matched: no candidates recorded");
   const deadline = Date.now() + timeout;
