@@ -544,7 +544,8 @@ them as `[redacted]`, a gap the replay skips; `write_api_test` refuses them in a
 in, type or click a button (the recorded actions decide; a step without a recording has to be walked in a session first)
 unless the production environment allows mutations. Then the first run: `omniqa test --grep "<id>: "` on the same
 environment with exploration on, on the session's device and then on each other web device of the case's row, up to the
-first that fails ([the devices of a test](#the-devices-of-a-test)), recording what the session did not (on production each explored step prints its
+first that fails ([the devices of a test](#the-devices-of-a-test)), recording what the session did not and, on another device,
+that device's own actions where the session's do not fit (on production each explored step prints its
 `omniqa: explored on production` line, kept with the run in `omniqa status`, and the case persists through a pull request); its result goes to the `reviewer` role with
 `skills/review-tests.md` (intent matches the case, assertions are meaningful, steps are observable actions, tier safety,
 preconditions honoured, the run passed); a red run is a revise verdict without a model call. The skill names what a test
@@ -1051,8 +1052,13 @@ the plan's page changes the row and the file together.
 
 `omniqa write` walks a case in its session on the first of its devices, in the config's order, and first-runs the test
 there and then on each other web device of its row: a test is kept once it passed on all of them. Each run replays what the
-session recorded, so the other device of a case costs model calls only for the steps that miss there (on agentic runs, as
-many again as the first run). A run that fails on another device goes back to the writer as its
+session recorded, so the other device of a case costs model calls only for the steps that do not fit there (on agentic
+runs, as many again as the first run). A step does not fit where an element is not found or takes no action (a link behind
+a phone's menu), where the page does not answer an action as it did in the session, or, on an agentic run, where the plan
+takes another way. That device was never walked, so this is no change of the product and no reviewer is asked: the step is
+planned there and recorded as the device's own, beside the first device's actions, which stay as they are, and later runs
+hold each device to its own. So a run fails on another device only where a step cannot be done there at all or a claim
+does not hold there. It goes back to the writer as its
 feedback (`first run failed on mobile`), whose session stays on the first device: it words the steps so they hold on
 both, and where the flow differs on that device the case ends as one that needs a human, to be given a case of its own
 there. `omniqa write --project mobile` writes a case on that device alone, which its row must name. The project of a
@@ -1458,7 +1464,8 @@ click counts for nothing, since a click reads none) ends there: the executor is 
 whether anything is left to do, so it cannot go on into the next step or add an action nothing needs, and the recording
 is left alone. (A recording that ended in a wait is repeated with it: the executor is asked once more, and waits where the
 page is still working.) Where the product now needs one more action in that step, the next step meets the page as it was left and
-is healed there. A step that does not goes to the reviewer exactly as a replay miss does: test rot rewrites the
+is healed there. A step that does not goes to the reviewer exactly as a replay miss does (but for a new test's
+[first run on another device](#the-devices-of-a-test), which records it as that device's own): test rot rewrites the
 recording (under the test: `healed  step 2 on desktop after 3 model calls (test rot: …)` with `this run planned the step afresh
 and differs from the recording at action 1: …`), a behaviour change fails the test, unsure fails and asks for a human. The
 reviewer is shown each element by every locator that finds it (its role and name, its text, its css path) and, for each
@@ -1661,7 +1668,8 @@ A recording written before reactions were kept is filled in by the first run in 
 (`recorded  the reactions of step 1` under the test), and a persisting run commits it as it commits a first recording. The
 test run of `omniqa sync` is such a run: the first sync after the upgrade carries the recordings, though its deploy
 changed no test. A second project writes them only into a layer of its own; where it replays the default project's actions it is held to
-the reactions recorded there.
+the reactions recorded there, except on a new test's first run on it, where a step the page does not answer is recorded as
+that project's own ([the devices of a test](#the-devices-of-a-test)).
 
 What it does not see: a page that changes by itself (a carousel, a countdown) answers for a dead control, and a reaction
 the viewport does not show is recorded as `none` and never checked. A reaction recorded wrongly (on a product that was
@@ -1814,11 +1822,12 @@ Three tiers, each a project:
 `omniqa test --project mobile` one of them. The same
 `agent.do` steps replay from the recording: a project without actions of its own follows the
 first project's (the default layer) and, when those miss, heals behind the reviewer into its
-own `projects.<name>` layer of that step, so a desktop heal never touches mobile's actions and
+own `projects.<name>` layer of that step (the first run `omniqa write` makes of a new test there records them
+[without a reviewer](#the-devices-of-a-test)), so a desktop heal never touches mobile's actions and
 vice versa; an assert's evidence is shared until a project's differs. A step's first run on a
 project other than the first writes only that project's layer. A recorded element the phone
-hides (a link behind a menu) misses within `missTimeout` instead of waiting out the action's timeout: the heal records the
-phone's own way. Reports and errors name the
+hides (a link behind a menu) misses within `missTimeout` instead of waiting out the action's timeout: that first run, or a
+heal, records the phone's own way. Reports and errors name the
 project (`healed step 1 ("…") on mobile after 4 model calls`). `omniqa generate --project mobile`
 records first runs in that layer. A typo in a device name fails at config load with suggestions; `android` with a `device`
 or a `platform` is refused. `omniqa doctor` names each tier: what a descriptor emulates, Chrome's version on the Android

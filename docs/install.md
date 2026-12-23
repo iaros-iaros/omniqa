@@ -209,8 +209,8 @@ answers above do. A model that reads no images fails the first step, naming the 
 the pinned Chrome), `3` both. Each device is a project of `omniqa.config.ts`, every planned case runs on the devices
 answered, and with both the plan's page takes a device off a case (each device's name is a toggle under the case), a
 new test is run on each device before it is kept (the second replays the first one's recording, and a model is asked only
-where a step misses there) and the API tests still run once. With visual tests, the devices their pages are
-captured on are asked apart, after the pages.
+where a step does not fit there, which is recorded as that device's own) and the API tests still run once. With visual
+tests, the devices their pages are captured on are asked apart, after the pages.
 
 The documentation answer is the shop's README, relative to `~/shop-qa`; the planner reads it with the pages it crawls.
 The interview asks for no account: the plan stage finds the shop's in that README and asks before it adds it (4.4).
