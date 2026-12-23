@@ -1,6 +1,6 @@
 {
   "name": "@omniqa/core",
-  "version": "0.39.0",
+  "version": "0.40.0",
   "private": true,
   "description": "OmniQA core: model clients, agent, recordings, reviewer, knowledge, queue, git-host contracts",
   "license": "Apache-2.0",
