@@ -1316,6 +1316,10 @@ test("the verifier is told that the url and the title count as evidence", () => 
   assert.match(VERIFIER_SYSTEM, /element table[^.]*counts as visible evidence/);
 });
 
+test("the verifier is told to quote only what proves the claim, and nothing beside it that is another on the next run (a sent message was quoted with its clock time, so every later run asked the model again and wrote the recording anew)", () => {
+  assert.match(VERIFIER_SYSTEM, /\nQuote the fewest words that prove the claim, and leave out what stands beside them and is another on every run \(a clock time, a date, a counter, a name the product made up\): the evidence is looked for on the page again on the next run, and one word of it that is gone costs that run a look of yours\.\n/);
+});
+
 test("elementLine shows a link's target as a path on the same origin and in full elsewhere", () => {
   assert.equal(elementLine(el("e1", "link", "Posters", { href: "https://shop.test/categories/posters?x=1" }), "https://shop.test/"), 'e1 | link | Posters | href=/categories/posters?x=1');
   assert.equal(elementLine(el("e2", "link", "Blog", { href: "https://blog.example/" }), "https://shop.test/"), "e2 | link | Blog | href=https://blog.example/");
