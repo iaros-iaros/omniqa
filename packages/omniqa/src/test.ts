@@ -175,6 +175,9 @@ const filmedApi = (api: APIRequestContext, film: Filming["film"]): APIRequestCon
 /** The account a test's signUp signed up, by the test's info: what its admin steps act on. */
 const members = new WeakMap<TestInfo, { id?: string; email: string; username: string }>();
 
+/** What says which step of the test's agent runs, by the test's info: a timeout's message goes on with it. */
+const stepping = new WeakMap<TestInfo, () => string | undefined>();
+
 /** The throwaway accounts' teardowns in the report: a note each, never a failure. */
 function reportTeardowns(info: TestInfo, done: Teardown[]): void {
   for (const t of done) note(info, `omniqa: ${t.message}`);
@@ -532,6 +535,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       // The executor model reads the executor's and the verifier's screenshots: its cap sizes them.
       maxImageEdge: modelFor(omniqa.models, "executor").maxImageEdge,
     });
+    stepping.set(info, agent.running);
     if (device !== undefined) await device.open();
     s.cleanup(async () => {
       if (device !== undefined) {
@@ -600,8 +604,8 @@ export function fixtureNames(body: (...args: never[]) => unknown): string[] {
 
 // ---- the attempts loop: fresh fixtures per attempt, a deadline, the record for the parent ----
 
-/** The attempt's clock: `arm(ms)` (re)starts it, `race(p)` rejects what is racing when it runs out, `fail(err)` rejects it with an error of the test's that nothing awaited, `clear()` stops it. An `arm` after an expiry gives the next phase fresh time. */
-function createDeadline() {
+/** The attempt's clock: `arm(ms)` (re)starts it, `race(p)` rejects what is racing when it runs out, `fail(err)` rejects it with an error of the test's that nothing awaited, `clear()` stops it. An `arm` after an expiry gives the next phase fresh time. `step` says which step of the agent runs when it does, undefined where none. */
+function createDeadline(step: () => string | undefined) {
   let timer: NodeJS.Timeout | undefined;
   let waiting: ((err: unknown) => void)[] = [];
   const expire = (err: unknown): void => {
@@ -610,7 +614,11 @@ function createDeadline() {
   return {
     arm(ms: number): void {
       clearTimeout(timer);
-      if (ms > 0) timer = setTimeout(() => expire(new TestTimeout(`Test timeout of ${ms}ms exceeded.`)), ms);
+      if (ms <= 0) return;
+      timer = setTimeout(() => {
+        const at = step();
+        expire(new TestTimeout(`Test timeout of ${ms}ms exceeded${at === undefined ? "." : ` at ${at}`}`));
+      }, ms);
     },
     race<T>(work: Promise<T>): Promise<T> {
       return new Promise<T>((resolve, reject) => {
@@ -699,7 +707,7 @@ async function attempts(id: number, title: string, titlePath: string[], tags: st
     const info = createInfo(o, file, title, titlePath, tags, retry, repeat);
     live.set(info, (message) => tell({ type: "step", name: title, text: message }));
     const { scope, teardown } = createScope(info);
-    const deadline = createDeadline();
+    const deadline = createDeadline(() => stepping.get(info)?.());
     attempting = deadline;
     const started = Date.now();
     const timeout = uses.timeout ?? o.timeout;
@@ -733,7 +741,8 @@ async function attempts(id: number, title: string, titlePath: string[], tags: st
     }
     // The film of an attempt that failed ends on the page as it was left: taken now, while there is a page.
     if (error !== undefined && info.status !== "skipped" && info.status !== "passed") await filming.get(info)?.film.ended(errorText(error)).catch(() => undefined);
-    // The fixtures go while the status is known (a failure keeps its screenshot); closing the context settles a stuck action. A teardown that hangs gets a minute, then is reported.
+    // The fixtures go while the status is known (a failure keeps its screenshot); closing the context settles a stuck action. A teardown that hangs gets a minute, then is reported, and not as the step a timeout left behind.
+    stepping.delete(info);
     deadline.arm(60_000);
     let undone: unknown[];
     try {

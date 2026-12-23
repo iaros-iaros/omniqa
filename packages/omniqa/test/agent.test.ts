@@ -181,6 +181,31 @@ test("the wizard goes on once its picture is made", async ({ page, agent }) => {
 });
 `;
 
+/** Two tests that hang, one after its step and one in it: the model's third answer names a point beside the button, and its fourth never comes. */
+const HANGING_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+let asked = 0;
+test.use({ models: {
+  async complete(role, request) {
+    if (++asked === 4) return new Promise(() => {});
+    const answer = await models.complete(role, request);
+    return asked === 3 ? { ...answer, x: 1, y: 1 } : answer;
+  },
+} });
+
+test("hangs after its step", async ({ page, agent }) => {
+  await page.goto("/wizard");
+  await agent.do('click "Next"');
+  await new Promise(() => {});
+});
+
+test("hangs in its step", async ({ page, agent }) => {
+  await page.goto("/wizard");
+  await agent.do('click "Next"');
+});
+`;
+
 /** A chat that words its reply anew every time it is asked. */
 const CHAT = `<!doctype html><title>Chat</title>
 <main>
@@ -707,5 +732,21 @@ test("a step whose control is disabled while the page works waits for it, its re
   } finally {
     await rm(join(dir, "tests", "wizard.e2e.ts"), { force: true });
     await rm(join(dir, "tests", "__recordings__", "wizard.json"), { force: true });
+  }
+});
+
+test("a test whose time is up in a step says which step it was in, on which device, its model calls so far and what failed last there; one whose time is up outside a step says its time alone", async () => {
+  await writeFile(join(dir, "tests", "hanging.e2e.ts"), HANGING_SPEC);
+  try {
+    const r = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/hanging.e2e.ts");
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    const report = JSON.parse(await readFile(join(dir, "test-results", "omniqa-run.json"), "utf8")) as { suites: { specs: { title: string; tests: { results: { status: string; error?: { message: string } }[] }[] }[] }[] };
+    const [outside, inside] = report.suites.flatMap((suite) => suite.specs.flatMap((spec) => spec.tests.flatMap((t) => t.results.map((x) => [spec.title, x.status, x.error?.message ?? ""] as const))));
+    assert.deepEqual(outside, ["hangs after its step", "timedOut", "Error: Test timeout of 6000ms exceeded."]);
+    assert.deepEqual(inside?.slice(0, 2), ["hangs in its step", "timedOut"]);
+    assert.match(inside?.[2] ?? "", /^Error: Test timeout of 6000ms exceeded at step 1 \("click \\"Next\\""\) on desktop, 2 model calls into it; last error: point \(1, 1\) is not on e1 "Next": [^\n]+$/);
+  } finally {
+    await rm(join(dir, "tests", "hanging.e2e.ts"), { force: true });
+    await rm(join(dir, "tests", "__recordings__", "hanging.json"), { force: true });
   }
 });

@@ -1061,8 +1061,9 @@ a phone's menu), where the page does not answer an action as it did in the sessi
 takes another way. That device was never walked, so this is no change of the product and no heal reviewer is asked: the
 step is planned there and recorded as the device's own, beside the first device's actions, which stay as they are. The
 test's reviewer judges both, and later runs hold each device to its own. So a run fails on another device only where a
-step cannot be done there at all or a claim does not hold there. It goes back to the writer as its
-feedback (`first run failed on mobile`), whose session stays on the first device: it words the steps so they hold on
+step cannot be done there at all, or not in the test's time, or a claim does not hold there. It goes back to the writer
+as its feedback (`first run failed on mobile`, with what stopped the step there and why the first device's actions did
+not fit), whose session stays on the first device: it words the steps so they hold on
 both, and where the flow differs on that device the case ends as one that needs a human, to be given a case of its own
 there. `omniqa write --project mobile` writes a case on that device alone, which its row must name. The project of a
 native app is no part of this: a test meets it at `omniqa test`. A sync and the fixer run a case on the first of its
@@ -1584,7 +1585,10 @@ Summary
   line under the output says how many files are running and the step a test just finished, and the JSON report
   (`test-results/omniqa-run.json`) keeps every step's line.
 - **Under a failed test**: its error, the lines of its stack that are in the project's own files (the report keeps the
-  whole stack), and where its screenshot is. Under a skipped one: the reason.
+  whole stack), and where its screenshot is. A test whose time (`--timeout`) is up in a step says which step it was in and
+  how far that had got:
+  `Test timeout of 120000ms exceeded at step 1 ("open the menu") on mobile, 12 model calls into it; last error: …`.
+  Under a skipped one: the reason.
 - **Files** run side by side and print one after another: the first with a result prints as its tests end, a file that
   ended meanwhile prints whole when its turn comes. What a test itself printed (`console.log`) is under its file's name.
 - **The summary** lists each failed test with its reason, the flaky tests and what a call limit left unrun, then the

@@ -2116,6 +2116,48 @@ test("a step that cannot be done on a device fails its first run there with what
   await assert.rejects(dead.agent.do(STOCK), /^Error: step budget of 1 exhausted at step 1 \("show the widgets in stock"\) on mobile; last error: ref "e9" is not in the table; the default project's actions did not fit \(replay missed action 1: click text "In stock" changed nothing on the page; when recorded it changed what is on screen\)$/);
 });
 
+/** An answer that does not come: the step that waits for it still runs whenever a test looks. */
+const NEVER = new Promise<never>(() => undefined);
+
+/** What the agent says on the phone while its step is still planned: the first click was refused, and the model has not answered again. */
+async function whilePlanned(firstRun: boolean): Promise<string | undefined> {
+  const { engine } = bannerEngine(behindMenu(), 'the topmost element there is div "Logged in as demo@shop.test"');
+  const phone = await onPhone(desktopAbout, { pages: [], engine, firstRun, redact, script: { executor: [d("click", "e1", "", "because", { x: 40, y: 12 }), NEVER] } });
+  void phone.agent.do(ABOUT);
+  while (phone.roles().length < 2) await sleep(1);
+  return phone.agent.running();
+}
+
+test("while a step runs the agent says which and on which device, how many model calls into it, the executor's last error and why the default project's actions did not fit, as the step's own failure does: what a test whose time is up there says", async () => {
+  const at = 'step 1 ("open the About page") on mobile, 2 model calls into it; last error: point (40, 12) is not on e1 "Menu": the topmost element there is div "Logged in as [redacted]"';
+  assert.equal(await whilePlanned(true), `${at}; the default project's actions did not fit (replay missed action 1: no element named About)`);
+  assert.equal(await whilePlanned(false), at, "an ordinary run's step is held to that recording, and its failure speaks of no other device either");
+});
+
+test("of a step that runs the agent says its own calls and errors alone, from its first moment, and of an assert which one it is and its calls; before, between and after the steps no step runs", async () => {
+  /** What the agent says while its second step runs. Its first took three calls and had an error on the way. */
+  const second = async (run: (agent: Agent) => Promise<void>): Promise<string | undefined> => {
+    let stuck = false;
+    const { engine } = bannerEngine([cartPage, page([], "Cart: 1 item")]);
+    const script = { executor: [d("click", "e1", "", "because", { x: 40, y: 12 }), d("click", "e1", "", "because", { x: 150, y: 12 }), d("done"), NEVER] };
+    const { agent } = agentWith({ pages: [], engine: { ...engine, kinds: () => (stuck ? NEVER : Promise.resolve({ counts: {} })) }, script });
+    assert.equal(agent.running(), undefined);
+    await agent.do(INTENT);
+    assert.equal(agent.running(), undefined);
+    stuck = true;
+    void run(agent);
+    await sleep(1);
+    return agent.running();
+  };
+  assert.equal(await second((agent) => agent.do("open the checkout")), 'step 2 ("open the checkout"), 0 model calls into it', "the page is still counted, and nobody was asked yet");
+  assert.equal(await second((agent) => agent.assert(CLAIM)), 'step 2 ("the cart shows one item"), 1 model call into it');
+  const failing = agentWith({ pages: [cartPage], script: { executor: [d("blocked"), { holds: false, evidence: "", reasoning: "the cart is empty" }] } });
+  await assert.rejects(failing.agent.do(INTENT));
+  assert.equal(failing.agent.running(), undefined);
+  await assert.rejects(failing.agent.assert(CLAIM));
+  assert.equal(failing.agent.running(), undefined);
+});
+
 test("with replay off a device's first run plans the step as ever: a plan that repeats the default project's actions, each answered, writes nothing; one that differs, or whose action the page does not answer, is the device's own recording", async () => {
   const same = await onPhone(desktopAbout, { pages: [page([el("e1", "link", "About")], "Shop"), page([], "About us")], replay: false, script: { executor: [d("click", "e1")] } });
   await same.agent.do(ABOUT);

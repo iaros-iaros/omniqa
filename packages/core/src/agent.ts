@@ -705,19 +705,25 @@ function diff(before: Action[], after: Action[]): string[] {
   return [...old.slice(0, common).map((l) => `    ${l}`), ...old.slice(common).map((l) => `  - ${l}`), ...next.slice(common).map((l) => `  + ${l}`)];
 }
 
-/** The error of a step that did not finish, redacted like the lines the agent reports: a refusal quotes what the page shows (an account's email, say), and the error reaches the runner's output and CI logs. `misfit` is why the default project's actions did not do the step on this device. */
+/** What a step that did not get done ends its words with: the executor's last error, and why the default project's actions did not do it on this device (`misfit`). */
+const causes = (lastError: string | undefined, misfit: string | undefined): string => `${lastError === undefined ? "" : `; last error: ${lastError}`}${misfit === undefined ? "" : `; the default project's actions did not fit (${misfit})`}`;
+
+/** The error of a step that did not finish, redacted like the lines the agent reports: a refusal quotes what the page shows (an account's email, say), and the error reaches the runner's output and CI logs. */
 function failed(outcome: Outcome, at: string, redact: (text: string) => string, misfit?: string): Error {
-  return new Error(redact(`${outcome.status === "blocked" ? "blocked" : outcome.reason} at ${at}${outcome.status === "blocked" ? `: ${outcome.reason}` : ""}${outcome.lastError === undefined ? "" : `; last error: ${outcome.lastError}`}${misfit === undefined ? "" : `; the default project's actions did not fit (${misfit})`}`));
+  return new Error(redact(`${outcome.status === "blocked" ? "blocked" : outcome.reason} at ${at}${outcome.status === "blocked" ? `: ${outcome.reason}` : ""}${causes(outcome.lastError, misfit)}`));
 }
 
 /** A recorded action that no longer gets its reaction: thrown inside a step, and `do` makes it the step's failure. */
 class NoReaction extends Error {}
 
-export function createAgent(o: AgentOptions): Agent {
+/** `running()` is what a test whose time is up says of the step it was in: which, on which device, its model calls so far, and what its own failure would name as the cause. Undefined between steps. */
+export function createAgent(o: AgentOptions): Agent & { running(): string | undefined } {
   const { engine, store, title } = o;
   const where = (n: number, english: string) => `step ${n} (${JSON.stringify(english)})${o.project === undefined ? "" : ` on ${o.project}`}`;
   // Model calls are counted per step for the report lines, so a run log shows what each step cost and on which project.
   let calls = 0;
+  /** The step that runs; its plan says what failed last. */
+  let running: { at: string; lastError?: () => string | undefined; misfit?: string } | undefined;
   const models: Models = {
     async complete<T>(role: Role, request: ModelRequest): Promise<T> {
       calls++;
@@ -962,6 +968,7 @@ export function createAgent(o: AgentOptions): Agent {
     /** The recorded actions a fresh one is held to, in order, scrolls and waits aside: as a plan is compared with its recording. */
     const held = recorded.filter((a) => !PASSIVE.has(a.verb));
     let lastError: string | undefined;
+    if (running !== undefined) running.lastError = () => lastError;
     let knowledge: string[] | undefined;
     /** The actions of this plan the page answered, as the executor named them, with what the page did; and the ones it was asked about (below). */
     const answered = new Map<string, Exclude<Reaction, "none">>();
@@ -1160,7 +1167,6 @@ export function createAgent(o: AgentOptions): Agent {
   /** One `do` step: replay or plan, the reviewer where the recording no longer fits. */
   async function act(index: number, n: number, intent: string): Promise<void> {
     const key = stepKey(index, intent);
-    calls = 0;
     const entry = store.get(title, key);
     const recorded = entry !== undefined && "actions" in entry ? entry.actions : undefined;
     const borrowed = borrows(key);
@@ -1175,7 +1181,9 @@ export function createAgent(o: AgentOptions): Agent {
       if (!healOnMiss) {
         throw new Error(redact(`recording stale at ${where(n, intent)}: action ${miss.missAt + 1} ${describeAction(recorded[miss.missAt] as Action)} did not match (${miss.message}); ${howToExplore}`));
       }
-      return review(n, intent, key, recorded, await plan(intent, seen, recorded, borrowed, miss.before), `replay missed action ${miss.missAt + 1}: ${miss.message}`);
+      const missed = `replay missed action ${miss.missAt + 1}: ${miss.message}`;
+      if (borrowed && running !== undefined) running.misfit = missed;
+      return review(n, intent, key, recorded, await plan(intent, seen, recorded, borrowed, miss.before), missed);
     }
     if (!o.explore) throw new Error(`no recording for ${where(n, intent)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
     // Replay off: the executor plans the step afresh on every run, under the same deny and read-only gates; the recording stays the
@@ -1198,7 +1206,7 @@ export function createAgent(o: AgentOptions): Agent {
     onProduction(n, intent);
   }
 
-  return {
+  const steps: Agent = {
     async do(intent) {
       const index = step++;
       const n = index + 1;
@@ -1209,6 +1217,8 @@ export function createAgent(o: AgentOptions): Agent {
       // chat shows a moment later would count as the reply. So a recorded step that an assert will count from begins once the page
       // has its answers and stands still. One that is planned has a model to think first, and is counted until it acts.
       const counted = engine.kinds !== undefined && replayOn && store.get(title, stepKey(index, intent)) !== undefined && countedFrom(index);
+      calls = 0;
+      running = { at: where(n, intent) };
       try {
         await (counted ? rest(Date.now() + missTimeout, async () => (await engine.pending?.()) !== true) : count());
         await act(index, n, intent);
@@ -1218,6 +1228,7 @@ export function createAgent(o: AgentOptions): Agent {
         await remember("heals", `behavior-changed at step ${n} of ${title}`, [intent, err.message].join("\n"));
         throw new Error(redact(`behavior changed at ${where(n, intent)}: ${err.message}`));
       } finally {
+        running = undefined;
         // A step that only scrolled or waited, or found its goal reached, started nothing: what an assert counts from stays.
         if (starting) tally = older;
         starting = false;
@@ -1233,6 +1244,7 @@ export function createAgent(o: AgentOptions): Agent {
       const n = index + 1;
       const key = stepKey(index, claim);
       calls = 0;
+      running = { at: where(n, claim) };
       const entry = store.get(title, key);
       let snapshot = await engine.snapshot();
       const recorded = entry !== undefined && "evidence" in entry ? entry : undefined;
@@ -1374,5 +1386,17 @@ export function createAgent(o: AgentOptions): Agent {
       await remember("facts", question, `${a.answer}\n\nSources: ${a.sources.length === 0 ? "none" : a.sources.join("; ")}`);
       return a.answer;
     },
+  };
+  return {
+    ...steps,
+    // An assert has many ways out, and is over at each. Awaited: a `finally` on its promise would lose the test's own line from the stack of its error.
+    async assert(claim, options) {
+      try {
+        await steps.assert(claim, options);
+      } finally {
+        running = undefined;
+      }
+    },
+    running: () => (running === undefined ? undefined : redact(`${running.at}, ${cost()} into it${causes(running.lastError?.(), running.misfit)}`)),
   };
 }
