@@ -106,6 +106,7 @@ test("a result that is another one on every run is claimed as having come, never
   const anew = /\n- A result the product makes anew on every run [^\n]*/.exec(write)?.[0] ?? "";
   assert.match(anew, /\(a chat's reply, a generated text, a picture, a video\)[^\n]*right after the step that starts it, always with a `timeout`[^\n]*`a reply from the assistant appeared under the sent message`[^\n]*never what it holds/);
   assert.match(anew, /`appeared: 1 × div\.reply; gone: div\.typing`[^\n]*a later run waits for just that, with no model call[^\n]*Where the answer is a quote of the result, the page gave no block to count/);
+  assert.match(anew, /the page gave no block to count \(a picture drawn again in place\): [^\n]*A quote is also the answer where a `mail`, `admin` or `login_again` step stands between the step that starts the result and its assert[^\n]*such a step belongs before the step that starts the result/, "a fixture's step ends what an assert counts from");
   assert.doesNotMatch(write, /waits for the words this assert quoted/, "the way round it that came before");
   const review = await loadSkill("review-tests");
   const assertions = /\n- Assertions: [^\n]*/.exec(review)?.[0] ?? "";
