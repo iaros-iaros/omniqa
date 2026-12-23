@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readState } from "@omniqa/core";
+import { readState, stepKey } from "@omniqa/core";
 import { fakeGitHub, flat, gitIn, gitProject, linkOmniqa, pkgDir, runCli, runNotes, shopSite, withMarkers } from "./helpers.ts";
 
 const SHOP = `<!doctype html><title>Shop</title>
@@ -110,12 +110,12 @@ test("buyer can check out", async ({ page, agent }) => {
 });
 `;
 
-/** A page whose result takes eight seconds to come. */
-const SLOW = `<!doctype html><title>Studio</title>
+/** A page whose result takes `ms` to come. */
+const slow = (ms: number) => `<!doctype html><title>Studio</title>
 <main>
   <h1>Studio</h1>
   <p id="state">Working on it: 25%</p>
-  <script>setTimeout(() => { document.getElementById("state").textContent = "Your result is ready"; }, 8000);</script>
+  <script>setTimeout(() => { document.getElementById("state").textContent = "Your result is ready"; }, ${ms});</script>
 </main>`;
 const SLOW_SPEC = `import { test } from "omniqa/test";
 import { models } from "./fake-models.ts";
@@ -125,6 +125,17 @@ test.use({ models });
 test("the studio shows its result", async ({ page, agent }) => {
   await page.goto("/slow");
   await agent.assert("the result is ready", { timeout: 20_000 });
+});
+`;
+const SLOWER_SPEC = `import { test } from "omniqa/test";
+import { models } from "./fake-models.ts";
+
+test.use({ models });
+
+test("the studio shows its result", async ({ page, agent }) => {
+  await page.goto("/slower");
+  await agent.do("give the page a moment");
+  await agent.assert("the result is ready", { timeout: 15_000 });
 });
 `;
 
@@ -181,14 +192,14 @@ test("the wizard goes on once its picture is made", async ({ page, agent }) => {
 });
 `;
 
-/** Two tests that hang, one after its step and one in it: the model's third answer names a point beside the button, and its fourth never comes. */
+/** Three tests that hang, one after its step, one in it and one in an assert with a second of its own: the model's third answer names a point beside the button, and none comes after it. */
 const HANGING_SPEC = `import { test } from "omniqa/test";
 import { models } from "./fake-models.ts";
 
 let asked = 0;
 test.use({ models: {
   async complete(role, request) {
-    if (++asked === 4) return new Promise(() => {});
+    if (++asked >= 4) return new Promise(() => {});
     const answer = await models.complete(role, request);
     return asked === 3 ? { ...answer, x: 1, y: 1 } : answer;
   },
@@ -203,6 +214,11 @@ test("hangs after its step", async ({ page, agent }) => {
 test("hangs in its step", async ({ page, agent }) => {
   await page.goto("/wizard");
   await agent.do('click "Next"');
+});
+
+test("hangs in its assert", async ({ page, agent }) => {
+  await page.goto("/wizard");
+  await agent.assert("the gallery is open", { timeout: 1_000 });
 });
 `;
 
@@ -242,7 +258,7 @@ let dir: string;
 before(async () => {
   server = createServer(withMarkers((req, res) => {
     res.setHeader("content-type", "text/html");
-    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? SLOW : req.url === "/wizard" ? WIZARD : req.url === "/chat" ? chatHtml : (req.url === "/" ? once.shift() : undefined) ?? html);
+    res.end(req.url === "/nav" ? navHtml : req.url === "/slow" ? slow(8_000) : req.url === "/slower" ? slow(13_000) : req.url === "/wizard" ? WIZARD : req.url === "/chat" ? chatHtml : (req.url === "/" ? once.shift() : undefined) ?? html);
   }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -690,6 +706,24 @@ test("an assert with a timeout waits for a result the product is still making, a
   }
 });
 
+test("a wait inside an assert's own time does not end that time: on a phone's first run the desktop's evidence has five seconds of it after a recorded wait, and the test, which has six, still sees a result that takes thirteen", async () => {
+  const file = join(dir, "tests", "__recordings__", "slower.json");
+  const [intent, claim] = ["give the page a moment", "the result is ready"];
+  await writeFile(join(dir, "tests", "slower.e2e.ts"), SLOWER_SPEC);
+  // As the desktop recorded it: its page says so in words the phone's never shows.
+  const desktop = { [stepKey(0, intent)]: { intent, actions: [{ verb: "wait" }] }, [stepKey(1, claim)]: { claim, evidence: "Ready to open in the gallery" } };
+  await writeFile(file, JSON.stringify({ "the studio shows its result": desktop }));
+  try {
+    const first = await runCli(["test", "--reporter=list", "--env", "staging", "--project", "mobile", "--timeout=6000", "tests/slower.e2e.ts"], dir, { OMNIQA_FIRST_RUN: "1" });
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    const recorded = Object.values((JSON.parse(await readFile(file, "utf8")) as Record<string, Record<string, { evidence?: string; projects?: Record<string, unknown> }>>)["the studio shows its result"]!);
+    assert.deepEqual([recorded[1]?.evidence, recorded[1]?.projects], ["Ready to open in the gallery", { mobile: "Your result is ready" }]);
+  } finally {
+    await rm(join(dir, "tests", "slower.e2e.ts"), { force: true });
+    await rm(file, { force: true });
+  }
+});
+
 test("a result that is another one on every run (a chat's reply) is recorded by the fact that it came: a run with another reply passes with no model call, though the chat's greeting comes late, and a run without a reply fails", async () => {
   const file = join(dir, "tests", "__recordings__", "reply.json");
   await writeFile(join(dir, "tests", "reply.e2e.ts"), REPLY_SPEC);
@@ -735,16 +769,17 @@ test("a step whose control is disabled while the page works waits for it, its re
   }
 });
 
-test("a test whose time is up in a step says which step it was in, on which device, its model calls so far and what failed last there; one whose time is up outside a step says its time alone", async () => {
+test("a test whose time is up in a step says which step it was in, on which device, its model calls so far and what failed last there; one whose time is up outside a step says its time alone, and an assert's own time is on top of the test's", async () => {
   await writeFile(join(dir, "tests", "hanging.e2e.ts"), HANGING_SPEC);
   try {
     const r = await run("--env", "staging", "--project", "desktop", "--timeout=6000", "tests/hanging.e2e.ts");
     assert.equal(r.code, 1, r.stdout + r.stderr);
     const report = JSON.parse(await readFile(join(dir, "test-results", "omniqa-run.json"), "utf8")) as { suites: { specs: { title: string; tests: { results: { status: string; error?: { message: string } }[] }[] }[] }[] };
-    const [outside, inside] = report.suites.flatMap((suite) => suite.specs.flatMap((spec) => spec.tests.flatMap((t) => t.results.map((x) => [spec.title, x.status, x.error?.message ?? ""] as const))));
+    const [outside, inside, asserting] = report.suites.flatMap((suite) => suite.specs.flatMap((spec) => spec.tests.flatMap((t) => t.results.map((x) => [spec.title, x.status, x.error?.message ?? ""] as const))));
     assert.deepEqual(outside, ["hangs after its step", "timedOut", "Error: Test timeout of 6000ms exceeded."]);
     assert.deepEqual(inside?.slice(0, 2), ["hangs in its step", "timedOut"]);
     assert.match(inside?.[2] ?? "", /^Error: Test timeout of 6000ms exceeded at step 1 \("click \\"Next\\""\) on desktop, 2 model calls into it; last error: point \(1, 1\) is not on e1 "Next": [^\n]+$/);
+    assert.deepEqual(asserting, ["hangs in its assert", "timedOut", 'Error: Test timeout of 7000ms exceeded at step 1 ("the gallery is open") on desktop, 1 model call into it']);
   } finally {
     await rm(join(dir, "tests", "hanging.e2e.ts"), { force: true });
     await rm(join(dir, "tests", "__recordings__", "hanging.json"), { force: true });

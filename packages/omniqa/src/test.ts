@@ -259,17 +259,22 @@ async function openContext(s: Scope): Promise<ContextLike> {
 
 /**
  * A wait that is not the test's time (a letter on its way, a result an assert was given time for, a page that is still working):
- * the test's deadline is lifted past the `ms` the wait may take, and the test has its whole time again after.
+ * the test's deadline is lifted past the `ms` the wait may take, and the test has its whole time again after. A wait inside another
+ * (the agent takes some of its own within an assert's time) never shortens that one: the deadline is the later of the two ends, and
+ * the outer one's again once the inner wait is over.
  */
 async function offTheClock<T>(ms: number, work: () => Promise<T>): Promise<T> {
   const store = current.getStore();
   const timeout = uses.timeout ?? options().timeout;
   if (store === undefined || timeout === 0) return work();
-  store.deadline.arm(ms + timeout);
+  const { deadline, lifted = 0 } = store;
+  const until = Date.now() + ms;
+  if (until <= lifted) return work();
+  deadline.arm(ms + timeout);
   try {
-    return await work();
+    return await current.run({ ...store, lifted: until }, work);
   } finally {
-    store.deadline.arm(timeout);
+    deadline.arm(Math.max(lifted - Date.now(), 0) + timeout);
   }
 }
 
@@ -639,7 +644,8 @@ function createDeadline(step: () => string | undefined) {
   };
 }
 type Deadline = ReturnType<typeof createDeadline>;
-const current = new AsyncLocalStorage<{ info: TestInfo; deadline: Deadline }>();
+/** The test that runs; `lifted` is the end of the wait it is in, where that is not its time (`offTheClock`). */
+const current = new AsyncLocalStorage<{ info: TestInfo; deadline: Deadline; lifted?: number }>();
 /** The attempt that runs now (a file's tests run one at a time): what an error nothing awaited is the failure of. */
 let attempting: Deadline | undefined;
 if (run !== undefined) {
