@@ -300,7 +300,7 @@ test("init's commented device projects and apps example load once uncommented", 
 });
 
 /** The interview's answers with one repository; `deploy` answers the deploy-from question, asked only when the repository url names a host. */
-const ANSWERS = (repo: string, ...deploy: string[]) => ["Shop", "staging", "https://staging.test/", "dev", "y", "production", "https://p.test", "prod", "n", "", repo, "", ...deploy, "", "guide.md", "", "", "", "maybe", "e2e, api", "", "none", "4", "http://127.0.0.1:1/v1", "OMNIQA_TEST_KEY", "anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5 fast", "anthropic/claude-sonnet-5.5 medium", "anthropic/claude-opus-5.5", "", "", "", "data-class", "production signs in through Google only", "test accounts have no payment method", ""];
+const ANSWERS = (repo: string, ...deploy: string[]) => ["Shop", "staging", "https://staging.test/", "dev", "y", "production", "https://p.test", "prod", "n", "", repo, "", ...deploy, "", "guide.md", "", "", "", "maybe", "e2e, api", "", "none", "4", "http://127.0.0.1:1/v1", "OMNIQA_TEST_KEY", "anthropic/claude-sonnet-5.5", "anthropic/claude-sonnet-5.5 fast", "anthropic/claude-sonnet-5.5 medium", "anthropic/claude-opus-5.5", "", "", "", "production signs in through Google only", "test accounts have no payment method", ""];
 
 test("the interview writes every file from the answers, records the onboarding stage and stops at plan without the model key", async () => {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-init-"));
@@ -320,7 +320,8 @@ test("the interview writes every file from the answers, records the onboarding s
   assert.match(flat(r.stdout), /Native apps none, or platforms among [^›]*› \[none\] 6\/7 Models ─+ Model provider /, "no question about accounts: the plan stage looks for them in the repository and the documents first");
   assert.ok(flat(r.stdout).includes(`${KINDS_Q} › [1] ${KINDS_HINT} › [1] `), "a wrong answer is asked again; e2e, api means API tests with e2e");
   assert.match(flat(r.stdout), /executor each step of a test › \[anthropic\/claude-sonnet-5\.5\] ! please answer a model id and, optionally, an effort: none, low, medium, high, xhigh, max executor each step of a test › \[anthropic\/claude-sonnet-5\.5\] /, "an effort the API does not know is asked again, not dropped (another API suggests no executor: the default model shows)");
-  assert.match(flat(r.stdout), /7\/7 Last details ─+ Test id attribute › \[data-testid\] Anything else the agents should know\? A note on each line, Enter when done, e\.g\. production signs in through Google only\. Written to \.omniqa\/instructions\.md, which every model prompt carries\. › /, "the notes come last, after every predefined question");
+  assert.match(flat(r.stdout), /7\/7 Last details ─+ Anything else the agents should know\? A note on each line, Enter when done, e\.g\. production signs in through Google only\. Written to \.omniqa\/instructions\.md, which every model prompt carries\. › /, "the notes come last, after every predefined question");
+  assert.doesNotMatch(r.stdout, /test id/i, "no test id attribute is asked for: a recording keeps none");
   for (const f of EXPECTED) assert.ok(existsSync(join(dir, f)), `${f} should exist`);
   assert.equal(parseInstructions(await readFile(join(dir, ".omniqa", "instructions.md"), "utf8")), "production signs in through Google only\ntest accounts have no payment method", "the notes land outside the comment of instructions.md, where every model prompt reads them");
   const config = await loadConfig(dir);
@@ -328,7 +329,8 @@ test("the interview writes every file from the answers, records the onboarding s
   assert.deepEqual(config.models.executor, { provider: "openai-compatible", model: "anthropic/claude-sonnet-5.5", baseUrl: "http://127.0.0.1:1/v1", apiKeyEnv: "OMNIQA_TEST_KEY", effort: "medium" }, "the default model with an effort is still written");
   assert.deepEqual(config.models.reviewer, { provider: "openai-compatible", model: "anthropic/claude-opus-5.5", baseUrl: "http://127.0.0.1:1/v1", apiKeyEnv: "OMNIQA_TEST_KEY" });
   assert.equal(config.models.writer, undefined);
-  assert.deepEqual([config.scope.api, config.testIdAttribute, config.projects.map((p) => p.name)], [true, "data-class", ["desktop"]]);
+  assert.deepEqual([config.scope.api, config.projects.map((p) => p.name)], [true, ["desktop"]]);
+  assert.doesNotMatch(await readFile(join(dir, "omniqa.config.ts"), "utf8"), /testId/, "the config init writes names no test id attribute");
   const product = await loadProduct(dir, {});
   assert.deepEqual(product.environments.staging, { url: "https://staging.test/", tier: "dev", replay: { desktop: true }, noReplay: [], explore: true, mutations: true, deny: [], cookies: [], localStorage: [], api: { mode: "request" } });
   assert.deepEqual(product.environments.production, { url: "https://p.test", tier: "prod", replay: { desktop: true }, noReplay: [], explore: true, mutations: false, deny: [], cookies: [], localStorage: [], api: { mode: "page" } }, "read-only, and exploring like every environment the interview writes");
@@ -740,6 +742,15 @@ test("on GitLab the interview asks the runners' tags after the CI: none unless o
   const github = await runCliWith(["init"], gh, ["", "", "http://127.0.0.1:9000"], keys);
   assert.equal(github.code, 1, github.stdout + github.stderr);
   assert.doesNotMatch(github.stdout, /Runner tags/);
+});
+
+test("the answers hold no test id attribute and the config init writes names none; answers an earlier version stored with one are still ones init goes on from", () => {
+  const a = defaultsFrom("/tmp/shop", { url: "https://staging.test" });
+  assert.equal("testId" in a, false);
+  assert.doesNotMatch(render(a)["omniqa.config.ts"] as string, /testId/);
+  const stored = JSON.parse(JSON.stringify(a)) as Record<string, unknown>;
+  assert.deepEqual(storedAnswers(stored), stored);
+  assert.deepEqual(storedAnswers({ ...stored, testId: "data-qa" })?.name, "shop", "an earlier version's answers");
 });
 
 test("the answers a project keeps hold its runners' tags, and ones written into the file by hand that are no tag are left out", () => {
@@ -1346,7 +1357,7 @@ test("an interview that takes visual tests writes the pages file it chose, lists
   // From the kinds to the native apps: visual tests, the e2e tests on both devices, the pages a list, the visual tests on the phone, in Docker.
   answers.splice(answers.indexOf("maybe"), 3, "3", "both", "2", "mobile", "2");
   // The visual roles follow the other roles: Enter keeps the judge's own models, another answer is a model of the provider above.
-  answers.splice(answers.indexOf("data-class"), 0, "", "", "moonshotai/kimi-k3.1-pro low");
+  answers.splice(answers.indexOf("production signs in through Google only"), 0, "", "", "moonshotai/kimi-k3.1-pro low");
   const r = await runCliWith(["init"], dir, answers, { SLACK_WEBHOOK_URL: "" });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(flat(r.stdout), /visual the judge of a changed page › \[~deepseek\/deepseek-flash-latest low\] visualProber checks what the judge says › \[~deepseek\/deepseek-flash-latest none\] visualConfirmer confirms what the prober saw › \[~moonshotai\/kimi-latest low\] /);

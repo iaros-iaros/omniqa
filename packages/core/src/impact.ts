@@ -14,7 +14,7 @@ export interface Evidence {
   row: string;
 }
 
-/** The map sections whose rows carry evidence; the others (Overview, Stack, Directory layout, Components, Test ids, Ingest, Dissection) describe the tree, not a fact. */
+/** The map sections whose rows carry evidence; the others (Overview, Stack, Directory layout, Components, Ingest, Dissection, and the Test ids of a map an earlier version wrote) describe the tree, not a fact. */
 const FACT_SECTIONS = new Set(["Routes", "API endpoints", "Models", "Auth", "Flags", "Integrations", "Config", "Pipeline", "Tests"]);
 const EVIDENCE = /\(([^():\s]+\.[A-Za-z0-9]+)(?::(\d+))?\)/;
 

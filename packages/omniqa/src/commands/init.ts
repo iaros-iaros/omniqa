@@ -65,7 +65,6 @@ export interface Answers {
   baseUrl?: string;
   keyEnv: string;
   models: { default: ModelAnswer } & Partial<Record<Exclude<Role, "default">, ModelAnswer>>;
-  testId: string;
   /** The CI file: a GitHub Actions workflow, a GitLab CI job with an including .gitlab-ci.yml, or none. */
   ci: Ci;
   /** The tags of the GitLab runners that take this project's jobs, written on every job a runner takes. Absent: none, and in answers of before the question. */
@@ -363,7 +362,6 @@ const USAGE = `omniqa init [folder] [options]
   --base-url <url>     API base URL for openai-compatible (default: https://openrouter.ai/api/v1; OpenAI's is https://api.openai.com/v1)
   --key-env <NAME>     Name of the env var holding the model key, not the key (default: ANTHROPIC_API_KEY; OPENROUTER_API_KEY at
                        OpenRouter's url, OPENAI_API_KEY at any other)
-  --test-id <attr>     Test id attribute (default: data-testid)
   --ci <ci>            github: .github/workflows/omniqa.yml; gitlab: .omniqa/ci/gitlab-ci.yml and a .gitlab-ci.yml that includes it; none.
                        That file starts a file per tier, with a job per test type: omniqa-dev.yml and omniqa-prod.yml beside it
                        on GitHub, .omniqa/ci/dev.yml and prod.yml on GitLab
@@ -385,7 +383,7 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /** The flags that answer the interview: read where it is asked or taken as answered (--yes), never by an init that resumes at a later stage. */
-const ANSWER_FLAGS = ["name", "url", "prod-url", "provider", "model", "base-url", "key-env", "test-id", "ci", "runner-tags", "pages", "repo", "deploy-from"];
+const ANSWER_FLAGS = ["name", "url", "prod-url", "provider", "model", "base-url", "key-env", "ci", "runner-tags", "pages", "repo", "deploy-from"];
 
 /** The answers state.json keeps, when they are ones the interview can offer again: what it reads of them is there and of its kind. */
 export function storedAnswers(v: unknown): Answers | undefined {
@@ -393,7 +391,7 @@ export function storedAnswers(v: unknown): Answers | undefined {
   const strings = (x: unknown): boolean => Array.isArray(x) && x.every((item) => typeof item === "string");
   const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
   const ok =
-    record(a) && typeof a.name === "string" && typeof a.provider === "string" && typeof a.keyEnv === "string" && typeof a.testId === "string" && typeof a.ci === "string" &&
+    record(a) && typeof a.name === "string" && typeof a.provider === "string" && typeof a.keyEnv === "string" && typeof a.ci === "string" &&
     Array.isArray(a.environments) && a.environments.length > 0 && a.environments.every((e) => record(e) && typeof e.name === "string" && typeof e.url === "string") &&
     strings(a.repos) && (a.testRepos === undefined || strings(a.testRepos)) && strings(a.docs) && strings(a.notes) && record(a.apps) &&
     Array.isArray(a.accounts) && a.accounts.every((acc) => record(acc) && typeof acc.name === "string" && typeof acc.role === "string" && record(acc.fields)) &&
@@ -429,7 +427,7 @@ export function defaultsFrom(cwd: string, flags: Record<string, string | undefin
   if (flags["prod-url"] !== undefined) environments.push({ name: "production", url: flags["prod-url"], tier: "prod", explore: true, mutations: true });
   // the suggested executor, reviewer and efforts go with the suggested model only; another API suggests none, so --yes needs --model there
   const models: Answers["models"] = choice.models !== undefined && (!flags.model || flags.model === choice.models.default.model) ? { ...choice.models } : { default: { model: flags.model ?? "" } };
-  const a: Answers = { name: flags.name ?? basename(cwd), environments, repos, docs: [], api: false, devices: ["desktop"], apps: {}, accounts: [], provider, keyEnv, models, testId: flags["test-id"] ?? "data-testid", ci, pages: false, notes: [] };
+  const a: Answers = { name: flags.name ?? basename(cwd), environments, repos, docs: [], api: false, devices: ["desktop"], apps: {}, accounts: [], provider, keyEnv, models, ci, pages: false, notes: [] };
   if (baseUrl !== undefined) a.baseUrl = baseUrl;
   if (runnerTags.length > 0) a.runnerTags = runnerTags;
   if (changelog !== undefined) {
@@ -651,10 +649,9 @@ export async function interview(reader: LineReader, d: Answers, o: { remote?: st
     }
   }
   next("Last details");
-  const testId = await ask({ title: "Test id attribute" }, d.testId);
   // Nothing opens a link in a note: said as it is typed, with where a repository or a page is read.
   const notes = await list({ title: "Anything else the agents should know?", help: "A note on each line, Enter when done, e.g. production signs in through Google only. Written to .omniqa/instructions.md, which every model prompt carries." }, d.notes, async (answer) => (/https?:\/\//i.test(answer) ? { say: `Notes are not opened, so the agents read this link as text. List a repository under repos: or test_repos:, or a page under docs:, in ${PRODUCT_FILE}: omniqa plan reads them.`, take: true } : undefined));
-  const a: Answers = { name, environments, repos, docs, api, devices, apps, accounts, provider, keyEnv, models, testId, ci, pages, notes };
+  const a: Answers = { name, environments, repos, docs, api, devices, apps, accounts, provider, keyEnv, models, ci, pages, notes };
   if (visual !== undefined) a.visual = visual;
   if (runnerTags.length > 0) a.runnerTags = runnerTags;
   if (testRepos.length > 0) a.testRepos = testRepos;
@@ -1206,7 +1203,6 @@ export default defineConfig({
     default: ${modelLine(a, a.models.default)},
     // Roles left out use default. A cheaper executor saves the most on first runs; the reviewer is the quality gate:
 ${roleLines}${visualLines}  },
-  testIdAttribute: ${JSON.stringify(a.testId)},
   projects: [
     ${off("desktop")}${WEB_PROJECTS.desktop},
     ${off("mobile")}${WEB_PROJECTS.mobile},   // any vendored device descriptor (omniqa doctor names it); every device but Firefox's two is emulated on the pinned Chrome, iPhones included
@@ -1456,7 +1452,6 @@ export async function init(args: string[], cwd: string): Promise<number> {
         model: { type: "string" },
         "base-url": { type: "string" },
         "key-env": { type: "string" },
-        "test-id": { type: "string" },
         ci: { type: "string" },
         "runner-tags": { type: "string" },
         pages: { type: "boolean" },

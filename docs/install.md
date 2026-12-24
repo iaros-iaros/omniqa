@@ -188,7 +188,6 @@ with the answer Enter takes in brackets (the url has none, it is asked until one
 | `executor` `[~deepseek/deepseek-flash-latest high]` | Enter |
 | `reviewer` `[anthropic/claude-opus-5.5 high]` | Enter |
 | `writer`, `analyst`, `chat` | Enter, Enter, Enter |
-| `Test id attribute` `[data-testid]` | Enter |
 | `Anything else the agents should know?` | Enter |
 
 Each role's line says what the role does and shows the model and the effort Enter writes. Through OpenRouter that is Kimi K3.1
