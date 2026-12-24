@@ -493,12 +493,14 @@ export interface CaseResult {
   detail?: string;
   /** The error of the run in which the test failed, kept when the fixer's reasoning takes `detail`. */
   failure?: string;
+  /** The run kept steps of an earlier version's recording by what a user sees of their elements: the test's recording changed, and the test did not. */
+  converted?: true;
 }
 
 const OUTCOME_WORDS: Record<Outcome, string> = { pass: "pass", healed: "healed", "behaviour-changed": "behaviour changed", unsure: "unsure", failed: "failed", fixed: "fixed", regression: "regression", "needs-human": "needs a human", skipped: "skipped", "not-run": "not run" };
-/** Each test of a JSON report by its title: pass, healed (a heal or re-verify line), behaviour changed, unsure or failed, with the first line that says why and its model calls. */
-export function classifyRun(report: JsonReport): Map<string, { outcome: Outcome; detail?: string; calls: number }> {
-  const out = new Map<string, { outcome: Outcome; detail?: string; calls: number }>();
+/** Each test of a JSON report by its title: pass, healed (a heal or re-verify line), behaviour changed, unsure or failed, with the first line that says why, its model calls, and whether the run converted steps of an earlier version's recording. */
+export function classifyRun(report: JsonReport): Map<string, { outcome: Outcome; detail?: string; calls: number; converted?: true }> {
+  const out = new Map<string, { outcome: Outcome; detail?: string; calls: number; converted?: true }>();
   const visit = (suite: { specs?: { title: string; tests?: ReportTest[] }[]; suites?: unknown[] }) => {
     for (const spec of suite.specs ?? []) {
       const t = spec.tests?.[0];
@@ -507,11 +509,12 @@ export function classifyRun(report: JsonReport): Map<string, { outcome: Outcome;
       const heal = annotations.find((d) => /^omniqa: (healed|re-verified) /.test(d))?.split("\n")[0];
       const calls = t === undefined ? 0 : testModelCalls(t);
       const status = results.at(-1)?.status;
-      if (status === "passed") out.set(spec.title, { outcome: heal === undefined ? "pass" : "healed", ...(heal === undefined ? {} : { detail: heal }), calls });
+      const converted = annotations.some((d) => d.startsWith("omniqa: converted ")) ? { converted: true as const } : {};
+      if (status === "passed") out.set(spec.title, { outcome: heal === undefined ? "pass" : "healed", ...(heal === undefined ? {} : { detail: heal }), calls, ...converted });
       else if (status === "skipped") out.set(spec.title, { outcome: "not-run", detail: "skipped by the test file (test.fixme or test.skip)", calls });
       else {
         const error = ((results.find((r) => r.error?.message !== undefined)?.error?.message ?? "failed").split("\n")[0] as string).replace(/^Error: /, "");
-        out.set(spec.title, { outcome: /behavior changed at step/.test(error) ? "behaviour-changed" : /needs human review at step/.test(error) ? "unsure" : "failed", detail: error, calls });
+        out.set(spec.title, { outcome: /behavior changed at step/.test(error) ? "behaviour-changed" : /needs human review at step/.test(error) ? "unsure" : "failed", detail: error, calls, ...converted });
       }
     }
     for (const child of suite.suites ?? []) visit(child as typeof suite);
@@ -622,10 +625,13 @@ export async function runCases(ctx: SyncContext, impact: Impact, run: SyncRun, s
     for (const s of g.selected) {
       const title = `${s.case.id}: ${s.case.title}`;
       const got = classified.get(title) ?? { outcome: "failed" as Outcome, detail: `no test titled ${JSON.stringify(title)} ran`, calls: 0 };
-      cases.push({ id: s.case.id, title: s.case.title, file: s.case.file as string, ...(s.case.tags === undefined ? {} : { tags: s.case.tags }), outcome: got.outcome, ...(got.detail === undefined ? {} : { detail: got.detail }), ...(FAILED.has(got.outcome) && got.detail !== undefined ? { failure: got.detail } : {}) });
+      cases.push({ id: s.case.id, title: s.case.title, file: s.case.file as string, ...(s.case.tags === undefined ? {} : { tags: s.case.tags }), outcome: got.outcome, ...(got.detail === undefined ? {} : { detail: got.detail }), ...(FAILED.has(got.outcome) && got.detail !== undefined ? { failure: got.detail } : {}), ...(got.converted ? { converted: true as const } : {}) });
       ctx.out(`  ${s.case.id}: ${OUTCOME_WORDS[got.outcome]}${got.detail === undefined ? "" : ` — ${got.detail}`}`);
       if (FAILED.has(got.outcome)) failed.push({ selected: s, detail: got.detail ?? OUTCOME_WORDS[got.outcome], where: g.where, project });
     }
+    // Why a sync whose tests all passed has recordings to commit: said once, with a count.
+    const kept = g.selected.filter((s) => classified.get(`${s.case.id}: ${s.case.title}`)?.converted).length;
+    if (kept > 0) ctx.out(`  converted: the earlier recordings of ${plural(kept, "case")}, each element kept by what a user sees of it; no model was asked`);
     for (const line of result.summary?.productionSteps ?? []) ctx.out(`  ${line}`);
     into.productionSteps = (into.productionSteps ?? 0) + (result.summary?.productionSteps ?? []).length;
     // ponytail: one page, of the last environment and project a test failed on; a sync that fails on two of them at once needs the reports merged.
@@ -817,10 +823,12 @@ export function renderSyncSummary(o: SyncOutcome, opts: SummaryOptions = {}): st
   const healed = among(o.cases, ["healed"]);
   const fixed = among(o.cases, ["fixed"]);
   const skipped = among(o.cases, ["skipped"]);
+  const converted = o.cases.filter((c) => c.converted);
   const k = o.knowledge;
   const learned = k === undefined ? [] : [k.maps > 0 ? plural(k.maps, "repository map") : "", k.pages.length > 0 ? plural(k.pages.length, "page") : "", k.scheme === "revised" ? "the scheme" : ""].filter((part) => part !== "");
   const changed = [
     ...(healed.length === 0 ? [] : [`- Keeps the healed steps of ${ids(healed)}`]),
+    ...(converted.length === 0 ? [] : [`- Keeps the recordings of ${converted.length > 5 ? plural(converted.length, "test") : ids(converted)} by what a user sees of each element, with no css path and no test id: an earlier version recorded them by locators`]),
     ...(fixed.length === 0 ? [] : [`- Keeps the rewritten ${fixed.length === 1 ? "test" : "tests"} of ${fixed.map((c) => `\`${c.id}\`${c.file === undefined ? "" : ` (\`${c.file}\`)`}`).join(", ")}`]),
     ...(skipped.length === 0 ? [] : [`- Marks ${ids(skipped)} skipped in the plan`]),
     ...(o.planned.length === 0 ? [] : [`- Adds ${plural(o.planned.length, "proposed case")} to the plan, written once ${o.planned.length === 1 ? "it is" : "they are"} chosen`]),

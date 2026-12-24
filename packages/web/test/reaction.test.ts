@@ -24,12 +24,7 @@ const KEY = stepKey(0, INTENT);
 const shop = (href: string) => `<!doctype html><title>Shop</title>
 <main><a${href}>Contact us</a><div style="height:3000px"></div>
 <form id="contact"><label>Email <input name="email"></label><button>Send</button></form></main>`;
-const click = (reaction?: Action["reaction"]): Action => ({
-  verb: "click",
-  targets: [{ kind: "role", role: "link", name: "Contact us" }, { kind: "text", value: "Contact us" }],
-  fingerprint: { tag: "a", text: "Contact us" },
-  ...(reaction === undefined ? {} : { reaction }),
-});
+const click = (reaction?: Action["reaction"]): Action => ({ verb: "click", seen: { role: "link", name: "Contact us" }, ...(reaction === undefined ? {} : { reaction }) });
 
 /** A cached run of the one step on a fresh page that shows `html`, from a recording of `recorded`: a model that is asked fails the run. */
 async function run(html: string, recorded: Action | Action[], actionTimeout?: number) {
@@ -52,9 +47,11 @@ async function run(html: string, recorded: Action | Action[], actionTimeout?: nu
   return { data, reports };
 }
 
-test("a link recorded with its href replays while it works, and fails its step once the href is gone: the click finds the link by its text and changes nothing", async () => {
+test("a link recorded with where it led replays while it works, and fails its step once it leads nowhere: the click finds the link by its words and changes nothing; one that is no link any more is not found", async () => {
   assert.deepEqual((await run(shop(' href="#contact"'), click("address"))).reports, []);
-  await assert.rejects(run(shop(""), click("address")), /^Error: behavior changed at step 1 \("click the Contact us link"\): click role link "Contact us" changed nothing on the page; when recorded it changed the page's address$/);
+  await assert.rejects(run(shop(' href="javascript:void(0)"'), click("address")), /^Error: behavior changed at step 1 \("click the Contact us link"\): click link "Contact us" changed nothing on the page; when recorded it changed the page's address$/);
+  // Without its href it is words of the page, which nobody would click.
+  await assert.rejects(run(shop(""), click("address")), /^Error: recording stale at step 1 \("click the Contact us link"\): action 1 click link "Contact us" did not match \(no link reads "Contact us"\); /);
 });
 
 test("a recording written before reactions were kept gets the one its first passing run saw", async () => {
@@ -71,13 +68,13 @@ const state = document.getElementById("state"), on = document.getElementById("on
 document.getElementById("next").onclick = () => { state.textContent = "Making your picture"; setTimeout(() => { state.textContent = "Your picture is ready"; on.disabled = false; }, 4000); };
 ${dead ? "" : 'on.onclick = () => { state.textContent = "The gallery is open"; };'}
 </script></main>`;
-const press = (name: string): Action => ({ verb: "click", targets: [{ kind: "role", role: "button", name }], fingerprint: { tag: "button", text: name }, reaction: "screen" });
+const press = (name: string): Action => ({ verb: "click", seen: { role: "button", name }, reaction: "screen" });
 
 test("a control that is disabled while the page works is clicked once it is enabled, where the recording waited there: without the wait it has the time any control has, and a click on it that does nothing still fails the step", async () => {
   // Two seconds for an action: less than the page works for, and enough for a click on a slow machine.
   assert.deepEqual((await run(wizard(), [press("Next"), { verb: "wait" }, press("Continue")], 2_000)).reports, []);
   await assert.rejects(run(wizard(), [press("Next"), press("Continue")], 2_000), /^TimeoutError: locator\.click: Timeout 2000ms exceeded\. element is not enabled/);
-  await assert.rejects(run(wizard(true), [press("Next"), { verb: "wait" }, press("Continue")], 2_000), /^Error: behavior changed at step 1 \([^)]*\): click role button "Continue" changed nothing on the page; when recorded it changed what is on screen$/);
+  await assert.rejects(run(wizard(true), [press("Next"), { verb: "wait" }, press("Continue")], 2_000), /^Error: behavior changed at step 1 \([^)]*\): click button "Continue" changed nothing on the page; when recorded it changed what is on screen$/);
 });
 
 test("a click whose request is answered after the miss timeout is waited for; where the answer changes nothing the step fails once it is there", async (t) => {
@@ -88,7 +85,7 @@ test("a click whose request is answered after the miss timeout is waited for; wh
 <button onclick="fetch('http://127.0.0.1:${(server.address() as AddressInfo).port}/save').then(() => { ${answered} })">Save</button></main>`;
   assert.deepEqual((await run(form("state.textContent = 'Saved'"), press("Save"))).reports, []);
   const started = performance.now();
-  await assert.rejects(run(form(""), press("Save")), /^Error: behavior changed at step 1 \([^)]*\): click role button "Save" changed nothing on the page; when recorded it changed what is on screen$/);
+  await assert.rejects(run(form(""), press("Save")), /^Error: behavior changed at step 1 \([^)]*\): click button "Save" changed nothing on the page; when recorded it changed what is on screen$/);
   const took = performance.now() - started;
   assert.ok(took >= 2_000 && took < 20_000, `${took} ms`);
 });
@@ -104,9 +101,9 @@ test("an action whose document is answered after the action's own time is made o
   const slow = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const sent = { ...press("Export"), reaction: "address" } as Action;
   assert.deepEqual((await run(`<!doctype html><title>Shop</title><form action="${slow}/form" method="post"><button>Export</button></form>`, sent, 1_500)).reports, []);
-  const link: Action = { verb: "click", targets: [{ kind: "role", role: "link", name: "Export" }], fingerprint: { tag: "a", text: "Export" }, reaction: "address" };
+  const link: Action = { verb: "click", seen: { role: "link", name: "Export" }, reaction: "address" };
   assert.deepEqual((await run(`<!doctype html><title>Shop</title><a href="${slow}/link">Export</a>`, link, 1_500)).reports, []);
-  const enter: Action = { verb: "press", value: "Enter", targets: [{ kind: "label", value: "Month" }], fingerprint: { tag: "input", text: "Month" }, reaction: "address" };
+  const enter: Action = { verb: "press", value: "Enter", seen: { role: "textbox", name: "Month" }, reaction: "address" };
   assert.deepEqual((await run(`<!doctype html><title>Shop</title><form action="${slow}/enter" method="post"><label>Month <input name="month"></label></form>`, enter, 1_500)).reports, []);
   assert.deepEqual(asked.splice(0), ["POST /form", "GET /link", "POST /enter"], "asked for once each");
   const covered = `<!doctype html><title>Shop</title><button>Export</button><div class="cover" style="position:fixed;inset:0"></div>

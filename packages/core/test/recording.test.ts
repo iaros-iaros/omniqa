@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appearedText, describeAction, describeEvidence, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, openRecording, readAppeared, recordingPath, stepKey, type Action, type DoEntry } from "../src/recording.ts";
+import { appearedText, converted, convertedAt, describeAction, describeEvidence, describeSeen, elementName, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, onElement, openRecording, readAppeared, recordingPath, samePlace, sameSeen, stepKey, type Action, type DoEntry, type Seen } from "../src/recording.ts";
 
 test("stepKey is the step index plus a stable short hash of the English", () => {
   const key = stepKey(0, "add to cart");
@@ -248,4 +248,107 @@ test("a store says what is recorded at a step's place, whatever the step's words
   assert.deepEqual(desktop.at?.("t", 1), [{ claim: "it came", evidence: "Hello" }, { claim: "it is here", evidence: "Hey" }], "a reworded step leaves its old entry beside the new one");
   assert.deepEqual(mobile.at?.("t", 1), [{ claim: "it came", evidence: "Hi" }, { claim: "it is here", evidence: "Hey" }], "as the project reads them");
   assert.deepEqual([desktop.at?.("t", 0), desktop.at?.("t", 2), desktop.at?.("another", 0)], [[add], [], []]);
+});
+
+// An element as a user sees it (`Seen`): what a recording keeps of one in place of locators.
+const PAY: Seen = { role: "button", name: "Pay now", under: "Checkout", in: "main", after: "textbox Card number", before: "link Back" };
+const REMOVE: Seen = { role: "button", name: "Remove", under: "Team", in: "table", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true, beside: [{ words: "Grace Hopper", apart: 1 }] }, item: { nth: 2, of: 3, lists: 1, row: 2, after: "", before: "", under: "Team", in: "table" } };
+const SEND: Seen = { role: "button", name: "", in: "form", after: "textbox Message", before: "link Help", bare: { gap: 2, run: 2, nth: 2, of: 2, icon: "1f", alike: 1 } };
+const FIRST: Seen = { role: "link", name: "Apollo", under: "Projects", in: "main", after: "", before: "link Gemini", item: { nth: 1, of: 2, lists: 1, row: 1, after: "", before: "link Mercury", under: "Projects", in: "main" } };
+
+test("an action is said in a user's words: the element's role and words, the words beside one of several, its number among them, its neighbour where it has no words, its place where it is kept by that", () => {
+  assert.equal(describeAction({ verb: "click", seen: PAY }), 'click button "Pay now"');
+  assert.equal(describeAction({ verb: "click", seen: REMOVE }), 'click button "Remove" beside "Grace Hopper"');
+  assert.equal(describeAction({ verb: "click", seen: { role: "button", name: "Add", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3 } } }), 'click the 2nd of 3 buttons "Add"');
+  assert.equal(describeAction({ verb: "click", seen: SEND }), 'click button without words after textbox "Message"');
+  assert.equal(describeAction({ verb: "click", seen: { ...SEND, after: "" } }), 'click button without words before link "Help"');
+  assert.equal(describeAction({ verb: "click", seen: { ...FIRST, by: "place" } }), 'click link "Apollo", item 1 of its list under "Projects"');
+  assert.equal(describeAction({ verb: "click", seen: { ...FIRST, name: "", by: "item" } }), 'click link without words, item 1 of its list under "Projects"');
+  assert.equal(describeAction({ verb: "fill", seen: { role: "textbox", type: "input:email", name: "Email" }, value: "ada@example.com" }), 'fill textbox "Email" = "ada@example.com"');
+  // For a reader that has to tell it from a look-alike: where it stands, too.
+  assert.equal(describeSeen(PAY, true), 'button "Pay now" (under "Checkout", in main)');
+  assert.equal(describeSeen(FIRST, true), 'link "Apollo" (item 1 of its list, under "Projects", in main)');
+  assert.equal(describeSeen({ ...FIRST, by: "place" }, true), 'link "Apollo", item 1 of its list (under "Projects", in main)');
+  assert.deepEqual([elementName({ verb: "click", seen: PAY }), elementName({ verb: "click", seen: SEND }), elementName({ verb: "press", value: "Enter" }), elementName({ verb: "click", targets: [{ kind: "css", value: "a" }, { kind: "text", value: "Cart" }] })], ["Pay now", undefined, undefined, "Cart"]);
+  assert.deepEqual([onElement({ verb: "click", seen: SEND }), onElement({ verb: "click", targets: [] }), onElement({ verb: "scroll", value: "down" })], [true, true, false]);
+});
+
+const redactAda = (text: string): string => text.replaceAll("ada@example.com", "[redacted]").replaceAll("Ada Lovelace", "[redacted]");
+
+test("what is kept of an element has a gap wherever an account value stood: in its words, in the heading and the neighbours, in the words beside it, of which one that was the value alone is left out", () => {
+  const account: Seen = { role: "link", name: "Signed in as ada@example.com", under: "Hello, Ada Lovelace", in: 'navigation "ada@example.com"', after: "link ada@example.com", before: "button Sign out", item: { nth: 1, of: 2, lists: 1, row: 1, after: "link ada@example.com", before: "", under: "Hello, Ada Lovelace" } };
+  assert.deepEqual(gapped({ verb: "click", seen: account }, redactAda).seen, { role: "link", name: "Signed in as [redacted]", under: "Hello, [redacted]", in: 'navigation "[redacted]"', after: "link [redacted]", before: "button Sign out", item: { nth: 1, of: 2, lists: 1, row: 1, after: "link [redacted]", before: "", under: "Hello, [redacted]" } });
+  const row: Seen = { role: "button", name: "Edit", twin: { nth: 1, of: 2, near: 1, nearOf: 2, shows: "words", alike: 2, beside: [{ words: "Ada Lovelace", apart: 1 }, { words: "Admin since 2019", apart: 0 }] } };
+  assert.deepEqual(gapped({ verb: "click", seen: row }, redactAda).seen?.twin?.beside, [{ words: "Admin since 2019", apart: 0 }]);
+  const alone: Seen = { role: "button", name: "Edit", twin: { nth: 1, of: 2, near: 1, nearOf: 2, shows: "words", alike: 2, beside: [{ words: "Ada Lovelace", apart: 1 }] } };
+  assert.equal("beside" in (gapped({ verb: "click", seen: alone }, redactAda).seen?.twin ?? {}), false);
+  // An element whose words are the value alone keeps the gap: where it stands still tells it apart. Kept twice, it is the same.
+  // An iframe on the way is named by words of the page too; one of an earlier version's recording is a css path and stays.
+  assert.deepEqual(gapped({ verb: "click", seen: alone, frame: [{ name: "Account of Ada Lovelace", nth: 1, of: 2 }, "iframe.pay"] }, redactAda).frame, [{ name: "Account of [redacted]", nth: 1, of: 2 }, "iframe.pay"]);
+  const whole = gapped({ verb: "click", seen: { role: "link", name: "ada@example.com", in: "banner" } }, redactAda);
+  assert.deepEqual(whole.seen, { role: "link", name: "[redacted]", in: "banner" });
+  assert.deepEqual(gapped(whole, redactAda), whole);
+});
+
+test("two descriptions are one element where they are the same, or where each is alone in its words and they read the same; one of several is the same only as a lookup on the page says", () => {
+  assert.equal(sameSeen(PAY, structuredClone(PAY)), true);
+  // The page changed around it: another heading, other neighbours. Its words are still its own.
+  assert.equal(sameSeen(PAY, { role: "button", name: "pay  now".replace("  ", " "), under: "Your order", in: "main", after: "link Help", before: "" }), true);
+  assert.equal(sameSeen({ ...PAY, name: "Pay [redacted]" }, { ...PAY, name: "Pay 80 EUR" }), true);
+  assert.equal(sameSeen(PAY, { ...PAY, name: "Complete purchase" }), false);
+  assert.equal(sameSeen(PAY, { ...PAY, role: "link" }), false);
+  assert.equal(sameSeen(PAY, { ...PAY, type: "div" }), false);
+  // One of three that read the same, and another of them.
+  assert.equal(sameSeen(REMOVE, { ...REMOVE, twin: { ...REMOVE.twin!, nth: 3, beside: [{ words: "Alan Turing", apart: 1 }] } }), false);
+  assert.equal(sameSeen(REMOVE, structuredClone(REMOVE)), true);
+  // By its place it is whatever stands there: never the same as one named by its words.
+  assert.equal(sameSeen({ ...FIRST, by: "place" }, FIRST), false);
+});
+
+test("an element stands where a recorded one stood, whatever the two read: the same item of the same list, else the same neighbours, else the same one of as many alike; never another kind of control or another part of the page", () => {
+  // A list's new first item, where the recorded one was the first.
+  const newest: Seen = { role: "link", name: "Skylab", under: "Projects", in: "main", after: "", before: "link Apollo", item: { nth: 1, of: 3, lists: 1, row: 1, after: "", before: "link Mercury", under: "Projects", in: "main" } };
+  assert.equal(samePlace(FIRST, newest), true);
+  assert.equal(samePlace(FIRST, { ...newest, item: { ...newest.item!, nth: 2 } }), false);
+  // Two lists under the heading: the one between the same two named controls.
+  const second = { ...newest, item: { ...newest.item!, lists: 2 } };
+  assert.equal(samePlace({ ...FIRST, item: { ...FIRST.item!, lists: 2 } }, second), true);
+  assert.equal(samePlace({ ...FIRST, item: { ...FIRST.item!, lists: 2 } }, { ...second, item: { ...second.item!, before: "link Vostok" } }), false);
+  // A button under new words between the same neighbours.
+  assert.equal(samePlace(PAY, { ...PAY, name: "Complete purchase" }), true);
+  assert.equal(samePlace(PAY, { ...PAY, name: "Complete purchase", before: "link Help" }), false);
+  assert.equal(samePlace(PAY, { ...PAY, name: "Complete purchase", under: "Your account" }), false);
+  assert.equal(samePlace(PAY, { ...PAY, role: "link" }), false);
+  // Nothing but its words differs: the only control of its page, then and now. With another heading over it, nothing says where it stood.
+  assert.equal(samePlace({ role: "button", name: "Go", after: "", before: "" }, { role: "button", name: "Start", after: "", before: "" }), true);
+  assert.equal(samePlace({ role: "button", name: "Go", after: "", before: "" }, { role: "button", name: "Start", under: "Tour", after: "", before: "" }), false);
+  // All of several renamed alike: the same one of as many, beside the same words.
+  const add: Seen = { role: "button", name: "Add", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, beside: [{ words: "Desk lamp", apart: -1 }] } };
+  assert.equal(samePlace(add, { ...add, name: "Add to basket" }), true);
+  assert.equal(samePlace(add, { ...add, name: "Add to basket", twin: { ...add.twin!, beside: [{ words: "Floor lamp", apart: -1 }] } }), false);
+  assert.equal(samePlace(add, { ...add, name: "Add to basket", twin: { ...add.twin!, of: 4 } }), false);
+});
+
+test("an action of an earlier version's recording is kept by what a user sees of its element: the locators, the fingerprint and the css of its frames go, whatever else it holds stays", () => {
+  const old: Action = { verb: "fill", targets: [{ kind: "testid", value: "card" }, { kind: "label", value: "Card number" }, { kind: "css", value: "body > form > input:nth-child(2)" }], fingerprint: { tag: "input", text: "Card number", attrs: { type: "text" } }, frame: ["body > iframe:nth-child(3)"], value: "4242", sends: ["Enter"], reaction: "screen" };
+  const card: Seen = { role: "textbox", name: "Card number", in: "form" };
+  assert.deepEqual(converted(old, card, [{ name: "Payment", nth: 1, of: 1 }]), { verb: "fill", seen: card, frame: [{ name: "Payment", nth: 1, of: 1 }], value: "4242", sends: ["Enter"], reaction: "screen" });
+  assert.deepEqual(converted({ verb: "click", targets: [{ kind: "css", value: "body > button" }], fingerprint: { tag: "button", text: "" } }, SEND, []), { verb: "click", seen: SEND });
+  // Where a plan acted on the element the old locators find: the same words (one of them, capitals aside, around a gap) make it the same action.
+  assert.deepEqual(convertedAt(old, { ...card, name: "card number" }, []).seen, { ...card, name: "card number" });
+  assert.deepEqual(convertedAt({ verb: "click", targets: [{ kind: "role", role: "link", name: "Signed in as [redacted]" }] }, { role: "link", name: "Signed in as ada@example.com" }, []).seen?.name, "Signed in as ada@example.com");
+  assert.deepEqual(convertedAt({ verb: "click", targets: [{ kind: "css", value: "body > button" }], fingerprint: { tag: "button", text: "" } }, SEND, []).seen, SEND);
+  // Other words at the recorded place: the recorded action keeps its own, so the two are the same place and not the same action.
+  const renamed = convertedAt({ verb: "click", targets: [{ kind: "role", role: "button", name: "Pay now" }, { kind: "css", value: "body > main > button" }], fingerprint: { tag: "button", text: "Pay now" } }, { ...PAY, name: "Complete purchase" }, []);
+  assert.deepEqual(renamed.seen, PAY);
+  assert.deepEqual([sameSeen(renamed.seen as Seen, { ...PAY, name: "Complete purchase" }), samePlace(renamed.seen as Seen, { ...PAY, name: "Complete purchase" })], [false, true]);
+});
+
+test("a recording keeps what a user sees of an element through a write and a read, beside steps an earlier version wrote by their locators", async () => {
+  const file = await sidecar({ t: { "0:aaaaaaaa": { intent: "open the cart", actions: [{ verb: "click", targets: [{ kind: "role", role: "link", name: "Cart" }, { kind: "css", value: "body > nav > a" }], fingerprint: { tag: "a", text: "Cart" } }] } } });
+  const store = await openRecording(file);
+  await store.set("t", "1:bbbbbbbb", { intent: "pay", actions: [{ verb: "click", seen: PAY, frame: [{ name: "Payment", nth: 1, of: 1 }], reaction: "address" }] });
+  const again = await openRecording(file);
+  assert.deepEqual((again.get("t", "1:bbbbbbbb") as DoEntry).actions, [{ verb: "click", seen: PAY, frame: [{ name: "Payment", nth: 1, of: 1 }], reaction: "address" }]);
+  assert.deepEqual((again.get("t", "0:aaaaaaaa") as DoEntry).actions[0]?.targets?.[1], { kind: "css", value: "body > nav > a" });
 });

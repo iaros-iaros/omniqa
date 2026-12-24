@@ -7,7 +7,60 @@ import { isDeepStrictEqual } from "node:util";
 export type Verb = "navigate" | "click" | "fill" | "select" | "check" | "press" | "upload" | "scroll" | "wait";
 export const VERBS: Verb[] = ["navigate", "click", "fill", "select", "check", "press", "upload", "scroll", "wait"];
 
-/** Ranked locator candidates, best first. Replay accepts the first unique match whose fingerprint holds. */
+/**
+ * An element as a user sees it, which a replay finds it by: its role and its words, and where it stands. No css selector, no test
+ * id, no id and no class name is in it: those change with a page's markup, and what a user goes by does not. An engine writes
+ * it when a step is recorded and reads it on the page as it is (the web engine's `getBySeen`): every rule of that lookup finds
+ * exactly one element or refuses, and a refusal is a replay's miss.
+ */
+export type Seen = {
+  /** What it is to a user: `button`, `link`, `textbox`…, or `clickable` for a plain element the page shows the hand cursor on. */
+  role: string;
+  /** Its kind of control where its role does not say it: its tag, an input's with its type (`input:email`). */
+  type?: string;
+  /** Its words: what it shows or is named by. Empty for a control that shows none (an icon). */
+  name: string;
+  /** The words of the heading it stands under. */
+  under?: string;
+  /** The part of the page it is in, as assistive technology names it: `dialog "Choose media"`, `navigation`. */
+  in?: string;
+  /** The named controls before and after it in reading order, each as `role name`: kept of a control that is alone in its words, or has none. */
+  after?: string;
+  before?: string;
+  /** Where others read the same: what tells it from them. */
+  twin?: {
+    /** Which of them on the page it is, and how many they are. */
+    nth: number;
+    of: number;
+    /** The same among those under its heading and in its part of the page. */
+    near: number;
+    nearOf: number;
+    /** Whether it shows words, a picture or both, and how many of them show the same. */
+    shows: "words" | "picture" | "both";
+    alike: number;
+    /** It stands in a list with another of them. */
+    listed?: true;
+    /** The words beside it tell it from those near it only, not from all of them. */
+    scoped?: true;
+    /** The words beside it that none of the others has, and how many controls stand between each and it: 0 and up where the words come first, -1 and down where it does. */
+    beside?: { words: string; apart: number }[];
+  };
+  /** A control without words: which of its role after the named one before it and how many stand between the two named ones, which of all without words on the page, and a digest of its picture with how many show the same. */
+  bare?: { gap: number; run: number; nth: number; of: number; icon?: string; alike?: number };
+  /** The item of the list it is in: which item of how many, how many lists stood where that one stands, which control of its role in the item, and where the list stands (the heading and the part it is under, the named controls before and after it). */
+  item?: { nth: number; of: number; lists: number; row: number; after: string; before: string; under?: string; in?: string };
+  /**
+   * What a lookup goes by in place of its words. `item`: the control that reads as it did in its item of its list, kept of one of
+   * many that nothing they show tells apart. `place`: the one at its place in its list, whatever stands there reads, for a step
+   * that names a place.
+   */
+  by?: "place" | "item";
+};
+
+/** An iframe on the way to an element: what assistive technology names it, and which of its document's frames it is. */
+export type SeenFrame = { name: string; nth: number; of: number };
+
+/** How a recording of an earlier version named an element: ranked locator candidates, best first, of which a replay takes the first unique match whose fingerprint holds. Read, never written. */
 export type Target =
   | { kind: "testid"; value: string }
   | { kind: "role"; role: string; name: string }
@@ -28,10 +81,16 @@ export type Reaction = "address" | "screen" | "none";
 
 export interface Action {
   verb: Verb;
+  /** What a user sees of the element the action is on. */
+  seen?: Seen;
+  /**
+   * An earlier version's recording of the element, in place of `seen`: locator candidates and what the element looked like. The
+   * run that finds the element by them once more keeps what a user sees of it instead (`converted`).
+   */
   targets?: Target[];
   fingerprint?: Fingerprint;
-  /** CSS of each same-origin iframe host from the top document down to the element's frame. */
-  frame?: string[];
+  /** Each iframe from the top document down to the element's frame; an earlier version's recording has the css of each. */
+  frame?: (SeenFrame | string)[];
   /** Text to fill, option label, key, url, scroll direction or upload path. */
   value?: string;
   /** A press of Enter in a form's field: what sent the form (its button's words, its address), which the deny list judges a replay by. */
@@ -123,6 +182,9 @@ export function gapped(action: Action, redact: (text: string) => string): Action
     const kept = redact(text);
     return kept !== text && kept.split(GAP).join("").trim() === "" ? undefined : kept;
   };
+  // An iframe's name is words of the page too (a title that greets the account).
+  const frame = action.frame?.map((host) => (typeof host === "string" ? host : { ...host, name: redact(host.name) }));
+  if (action.seen !== undefined) return { ...action, seen: gappedSeen(action.seen, redact, words), ...(frame === undefined ? {} : { frame }) };
   const targets = action.targets?.flatMap((t): Target[] => {
     if (t.kind === "testid" || t.kind === "css") return redact(t.value) === t.value ? [t] : [];
     const kept = words(t.kind === "role" ? t.name : t.value);
@@ -131,6 +193,97 @@ export function gapped(action: Action, redact: (text: string) => string): Action
   const was = action.fingerprint;
   const fingerprint = was === undefined ? undefined : { ...was, text: redact(was.text), ...(was.attrs === undefined ? {} : { attrs: Object.fromEntries(Object.entries(was.attrs).map(([name, value]) => [name, redact(value)])) }) };
   return { ...action, ...(targets === undefined ? {} : { targets }), ...(fingerprint === undefined ? {} : { fingerprint }) };
+}
+
+/**
+ * What a user sees of an element as a recording keeps it: every word of it redacted. Its own words stay where nothing but the gap is
+ * left (where it stands still tells it apart); words beside it of which nothing is left would stand beside any element, and go.
+ */
+function gappedSeen(seen: Seen, redact: (text: string) => string, words: (text: string) => string | undefined): Seen {
+  const kept = <T extends object>(part: T, keys: (keyof T)[]): T => ({ ...part, ...Object.fromEntries(keys.flatMap((key) => (typeof part[key] === "string" ? [[key, redact(part[key])]] : []))) });
+  const next = kept(seen, ["name", "under", "in", "after", "before"]);
+  if (seen.item !== undefined) next.item = kept(seen.item, ["after", "before", "under", "in"]);
+  if (seen.twin?.beside !== undefined) {
+    const beside = seen.twin.beside.flatMap((b) => (words(b.words) === undefined ? [] : [{ ...b, words: words(b.words) as string }]));
+    const { beside: _, ...twin } = seen.twin;
+    next.twin = beside.length === 0 ? twin : { ...twin, beside };
+  }
+  return next;
+}
+
+/**
+ * Whether an element described now is the one a recording describes, as far as the two descriptions say it with no page to ask:
+ * they are the same, or each is alone in its words and they read the same (the first rule of a lookup). Any other pair is one
+ * element only where a lookup on the page says so (`Engine.finds`).
+ */
+export function sameSeen(recorded: Seen, now: Seen): boolean {
+  if (isDeepStrictEqual(recorded, now)) return true;
+  const alone = (seen: Seen): boolean => seen.name !== "" && seen.twin === undefined && seen.by === undefined;
+  return alone(recorded) && alone(now) && recorded.role === now.role && recorded.type === now.type && matchesAround(recorded.name.toLowerCase(), now.name.toLowerCase());
+}
+
+/** The same words, capitals aside and around a gap, or none on both sides. */
+const sameWords = (a: string | undefined, b: string | undefined): boolean => (a === undefined || b === undefined ? a === b : matchesAround(a.toLowerCase(), b.toLowerCase()));
+
+/**
+ * Whether an element described now stands where a recorded one stood, whatever the two read: nothing but their words differs; or
+ * it is the same kind of control under the same heading and in the same part of the page, and the same item of the same list,
+ * else between the same named neighbours, else the same one of as many that read alike. What the css path of an earlier
+ * version's recording said of a control whose words changed, by what a user sees: the step did what the recorded action did,
+ * and a reviewer is told that the words alone differ.
+ */
+export function samePlace(recorded: Seen, now: Seen): boolean {
+  if (isDeepStrictEqual({ ...recorded, name: "" }, { ...now, name: "" })) return true;
+  if (recorded.role !== now.role || recorded.type !== now.type || !sameWords(recorded.under, now.under) || !sameWords(recorded.in, now.in)) return false;
+  const [a, b] = [recorded.item, now.item];
+  // The only list under its heading then and now, or the list between the same two named controls.
+  if (a !== undefined && b !== undefined) return a.nth === b.nth && a.row === b.row && sameWords(a.under, b.under) && sameWords(a.in, b.in) && ((a.lists === 1 && b.lists === 1) || (sameWords(a.after, b.after) && sameWords(a.before, b.before)));
+  if (recorded.after !== undefined && now.after !== undefined) return `${recorded.after}${recorded.before ?? ""}` !== "" && sameWords(recorded.after, now.after) && sameWords(recorded.before, now.before);
+  const [t, u] = [recorded.twin, now.twin];
+  return t !== undefined && u !== undefined && t.nth === u.nth && t.of === u.of && isDeepStrictEqual(t.beside, u.beside);
+}
+
+/** The words an earlier version's recording kept of its element: each candidate's, and its fingerprint's. */
+const wordsOf = (action: Action): string[] => [...(action.targets ?? []).flatMap((t) => (t.kind === "role" ? [t.name] : t.kind === "css" || t.kind === "testid" ? [] : [t.value])), action.fingerprint?.text ?? ""].filter((text) => text !== "");
+
+/**
+ * An action of an earlier version's recording as this one keeps it, where a plan acted on the element its locators find
+ * (`Engine.finds`, which asks for the place alone): `seen` is what the engine kept of that element. Where it reads none of the
+ * words the recording kept of it, it is the recorded place under other words: the recorded action is kept with its own, and the
+ * two are the same place and not the same action, which is a reviewer's to judge, as it was by the fingerprint.
+ */
+export function convertedAt(action: Action, seen: Seen, frame: SeenFrame[]): Action {
+  const words = wordsOf(action);
+  const reads = words.length === 0 ? seen.name === "" : words.some((text) => matchesAround(normalizeText(text).toLowerCase(), normalizeText(seen.name).toLowerCase()));
+  return converted(action, reads ? seen : { ...seen, name: words[0] ?? "" }, frame);
+}
+
+/** `2nd`, `3rd`, `11th`. */
+const ordinal = (n: number): string => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
+
+/** A neighbour as a description keeps it (`role name`), with its name quoted. */
+const neighbour = (kept: string): string => {
+  const at = kept.indexOf(" ");
+  return at === -1 ? kept : `${kept.slice(0, at)} ${JSON.stringify(kept.slice(at + 1))}`;
+};
+
+/**
+ * An element in a user's words: `button "Pay now"`, `button "Remove" beside "Grace Hopper"`, `the 2nd of 3 buttons "Add"`, `button
+ * without words after textbox "Message"`, `link "Apollo", item 1 of its list under "Projects"`. `where` adds the heading it is
+ * under, the part of the page it is in and its place in a list, for a reader that has to tell it from a look-alike.
+ */
+export function describeSeen(seen: Seen, where = false): string {
+  const base = seen.name === "" ? `${seen.role} without words` : `${seen.role} ${JSON.stringify(seen.name)}`;
+  const listed = seen.item === undefined || seen.by !== undefined ? "" : `item ${seen.item.nth} of its list`;
+  const place = !where ? "" : [listed, seen.under === undefined ? "" : `under ${JSON.stringify(seen.under)}`, seen.in === undefined ? "" : `in ${seen.in}`].filter((part) => part !== "").join(", ");
+  const told = (): string => {
+    if (seen.by !== undefined && seen.item !== undefined) return `${base}, item ${seen.item.nth} of its list${seen.item.under === undefined || where ? "" : ` under ${JSON.stringify(seen.item.under)}`}`;
+    if (seen.twin?.beside !== undefined) return `${base} beside ${seen.twin.beside.map((b) => JSON.stringify(b.words)).join(" and ")}`;
+    if (seen.twin !== undefined) return `the ${ordinal(seen.twin.nth)} of ${seen.twin.of} ${seen.name === "" ? base : `${seen.role}s ${JSON.stringify(seen.name)}`}`;
+    if (seen.bare !== undefined) return `${base}${seen.after !== undefined && seen.after !== "" ? ` after ${neighbour(seen.after)}` : seen.before !== undefined && seen.before !== "" ? ` before ${neighbour(seen.before)}` : ""}`;
+    return base;
+  };
+  return `${told()}${place === "" ? "" : ` (${place})`}`;
 }
 
 /** True when the current element still looks like the recorded one: its tag, its text and the recorded attributes, each around the gaps a recording keeps. */
@@ -149,12 +302,27 @@ export function describeTarget(target: Target): string {
   return target.kind === "role" ? `role ${target.role} ${JSON.stringify(target.name)}` : `${target.kind} ${JSON.stringify(target.value)}`;
 }
 
-/** One line per action, used in heal diffs and error messages. */
 /** A recorded element's name, for a caption: the words of its best candidate that has some. */
 export const targetName = (targets: Target[]): string | undefined => targets.map((t) => (t.kind === "role" ? t.name : t.kind === "css" || t.kind === "testid" ? "" : t.value)).find((name) => name !== "");
 
+/** The words of an action's element, for a caption: what a user sees it named by; undefined for an action without an element and for an element without words. */
+export const elementName = (action: Action): string | undefined => (action.seen !== undefined ? (action.seen.name === "" ? undefined : action.seen.name) : targetName(action.targets ?? []));
+
+/** Whether the action is on an element: a click, a fill; not a scroll, a wait or a key sent to the page. */
+export const onElement = (action: Action): boolean => action.seen !== undefined || action.targets !== undefined;
+
+/**
+ * An action of an earlier version's recording as this one keeps it: what a user sees of its element (`seen`, and the frames on the
+ * way to it) in place of the locator candidates, the fingerprint and the css of its frames. Whatever else it holds stays.
+ */
+export function converted(action: Action, seen: Seen, frame: SeenFrame[]): Action {
+  const { targets: _targets, fingerprint: _fingerprint, frame: _frame, verb, ...rest } = action;
+  return { verb, seen, ...(frame.length === 0 ? {} : { frame }), ...rest };
+}
+
+/** One line per action, used in heal diffs and error messages. */
 export function describeAction(action: Action): string {
-  const target = action.targets === undefined ? "" : action.targets.length === 0 ? " (no targets)" : ` ${describeTarget(action.targets[0] as Target)}`;
+  const target = action.seen !== undefined ? ` ${describeSeen(action.seen)}` : action.targets === undefined ? "" : action.targets.length === 0 ? " (no targets)" : ` ${describeTarget(action.targets[0] as Target)}`;
   const value = action.value === undefined ? "" : ` = ${JSON.stringify(action.value)}`;
   return `${action.verb}${target}${value}`;
 }

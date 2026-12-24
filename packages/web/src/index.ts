@@ -1,7 +1,7 @@
 export const engine = "web" as const;
 export { takeSnapshot } from "./snapshot.ts";
 export type { WebSnapshot, WebSnapshotElement } from "./snapshot.ts";
-export { locatorFor, frameRoot, describeElement, resolveTarget, cssPathOf, fingerprintOf } from "./locators.ts";
+export { locatorFor, frameRoot, hostLocator, describeElement, describeFrame, resolveSeen, resolveTarget, fingerprintOf } from "./locators.ts";
 export type { LocatorRoot } from "./locators.ts";
 export { createWebEngine } from "./engine.ts";
 export type { WebEngineOptions } from "./engine.ts";

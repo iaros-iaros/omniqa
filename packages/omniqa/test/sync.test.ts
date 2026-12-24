@@ -114,9 +114,9 @@ test("omniqa sync is in the usage and has its own help", async () => {
 // ---- the tests stage: impacted cases run, heal, are fixed, skipped or planned ----
 
 const pc = (title: string, routes: string[], status: "written" | "planned" = "written") => ({ title, type: "e2e" as const, priority: "P1" as const, tier: "dev", tags: [], mutating: true, preconditions: "", knowledge: ["crawl/home.md › Page"], routes, status });
-const click = (label: string) => ({ verb: "click", targets: [{ kind: "role", role: "button", name: label }], fingerprint: { tag: "button", text: label } });
+const click = (label: string) => ({ verb: "click", seen: { role: "button", name: label } });
 
-test("the impacted written cases run on the dev tier: a renamed candidate heals as test rot, a behaviour change goes to the fixer, a vanished route is proposed as skipped and the plan pass proposes a case for the route the change added", async () => {
+test("the impacted written cases run on the dev tier: a renamed button heals as test rot, a behaviour change goes to the fixer, a vanished route is proposed as skipped and the plan pass proposes a case for the route the change added", async () => {
   const { buildPlan, writePlan, parsePlan, readState: state } = await import("@omniqa/core");
   const { renderE2eTest, upsertTest } = await import("../src/writer.ts");
   const plan = buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [pc("A guest adds a widget to the cart", ["/"]), pc("A guest opens the shop", ["/"], "planned"), pc("A guest reads about", ["/about"]), pc("A guest checks out", ["/"]), pc("A guest logs in", ["/login"], "planned")] }] }, { product: "Shop", date: "2026-10-22" });
@@ -158,8 +158,8 @@ test("the impacted written cases run on the dev tier: a renamed candidate heals 
   assert.ok(!models.lastPrompt("planner").includes("The change is live on"), "a sync without an environment leaves the tiers to the planner");
   assert.match(models.lastPrompt("planner"), /\nHandlers added: none\nWhat the tests found on this change \([^\n]+\):\n- shop-4 A guest checks out: fixed — [^\n]+\nKnowledge files /, "the planner is told which failed test was rewritten to follow the change, and of no test that passed or healed");
   assert.match(out, /\ntests: ran 3: passed 1, healed 1, fixed 1, regressions 0, needs a human 0, failed 0; skipped 1, planned 1; \d+ model calls\n/);
-  const recording = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "shop.json"), "utf8")) as Record<string, Record<string, { actions?: { targets: { name: string }[] }[]; intent?: string }>>;
-  assert.equal(Object.values(recording["shop-1: A guest adds a widget to the cart"]!)[0]!.actions![0]!.targets[0]!.name, "Add to cart", "the heal restored the candidate");
+  const recording = JSON.parse(await readFile(join(dir, "tests", "__recordings__", "shop.json"), "utf8")) as Record<string, Record<string, { actions?: { seen: { name: string } }[]; intent?: string }>>;
+  assert.equal(Object.values(recording["shop-1: A guest adds a widget to the cart"]!)[0]!.actions![0]!.seen.name, "Add to cart", "the heal recorded the button as it reads now");
   assert.deepEqual(Object.values(recording["shop-4: A guest checks out"]!).map((e) => e.intent).filter((x) => x !== undefined), ['click "Add to cart"'], "the fixed step was recorded on the re-run");
   assert.match(await readFile(join(dir, "tests", "shop.e2e.ts"), "utf8"), /test\("shop-4: A guest checks out"[^\n]*\n  await page\.goto\("\/"\);\n  await agent\.do\("click \\"Add to cart\\""\);/);
   const planAfter = parsePlan(await readFile(join(dir, "tests", "plan.md"), "utf8"));
@@ -254,9 +254,9 @@ test("on a protected branch a sync that changed a test opens a pull request from
 test("the run is outside the budget: a budget of one lets the heal through and the planner's one call; omniqa status shows the last sync", async () => {
   await gitIn(dir, "checkout", "-q", "-f", "feature");
   const recordingFile = join(dir, "tests", "__recordings__", "shop.json");
-  const recorded = JSON.parse(await readFile(recordingFile, "utf8")) as Record<string, Record<string, { actions?: { targets: { name?: string }[] }[] }>>;
+  const recorded = JSON.parse(await readFile(recordingFile, "utf8")) as Record<string, Record<string, { actions?: { seen: { role: string; name: string } }[] }>>;
   const first = Object.values(recorded["shop-1: A guest adds a widget to the cart"]!).find((e) => e.actions !== undefined)!;
-  first.actions![0]!.targets = [{ kind: "role", role: "button", name: "Add to basket" } as { name?: string }];
+  first.actions![0]!.seen = { role: "button", name: "Add to basket" };
   await writeFile(recordingFile, `${JSON.stringify(recorded, null, 2)}\n`);
   models.script("planner", [{ cases: [{ suite: "shop", suiteTitle: "", title: "A guest opens my gifts", type: "e2e", priority: "P2", tier: "dev", tags: ["@shop"], mutating: false, preconditions: "", knowledge: [`repos/${name}/map.md › Routes`], routes: ["/gifts/mine"] }] }]);
   const c6 = await gitIn(repo, "rev-parse", "HEAD");

@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { buildPlan, readState, writePlan } from "@omniqa/core";
-import { annotations, dotenv, environmentTier, healedTests, parseTestArgs, runBody, runEnv, runLines, runReport, summarizeRun } from "../src/commands/test.ts";
+import { annotations, dotenv, environmentTier, healLines, healedTests, parseTestArgs, runBody, runEnv, runLines, runReport, summarizeRun } from "../src/commands/test.ts";
 import { persistTitle } from "../src/commands/write.ts";
 import { linkOmniqa, runCli } from "./helpers.ts";
 
@@ -402,6 +402,8 @@ test("healedTests reads the tests that healed out of the report: each with its h
   ] }]);
 });
 
+const convertedLine = (n: number) => `omniqa: converted step ${n} ("x") on desktop: its elements are kept by what a user sees of them`;
+
 test("summarizeRun reads counts, files, projects, failures, heal lines and model calls from the JSON report", () => {
   const report = { stats: { duration: 1234.5, expected: 1, unexpected: 1, flaky: 0, skipped: 0 }, suites: [{ specs: [
     { title: "ok", file: "a.e2e.ts", ok: true, tests: [{ projectName: "desktop", results: [{ status: "passed" }], annotations: [{ type: "omniqa", description: "omniqa: recorded step 1 (\"x\"): 3 model calls" }, { type: "omniqa", description: "omniqa: healed step 2 (\"y\") on desktop after 4 model calls (test rot: new label)" }] }] },
@@ -415,6 +417,10 @@ test("summarizeRun reads counts, files, projects, failures, heal lines and model
   assert.equal(runReport(run, "opened https://host/pr/1 from omniqa/x into main"), "### omniqa test: 1 passed, 1 failed, 0 flaky, 0 skipped in 1.2 s\n\n| failed | why |\n|---|---|\n| b.e2e.ts › bad | boom |\n\nHeals:\n\n- omniqa: healed step 2 (\"y\") on desktop after 4 model calls (test rot: new label)\n\nPersisted: opened https://host/pr/1 from omniqa/x into main\n");
   assert.equal(runBody(run, 'omniqa: healed step 2 ("y") on desktop after 4 model calls (test rot: new label)'), "omniqa test: 1 passed, 1 failed, 0 flaky, 0 skipped in 1.2 s\nfailed: b.e2e.ts › bad: boom\n\nomniqa: healed step 2 (\"y\") on desktop after 4 model calls (test rot: new label)", "the body leads with the outcome, the heal lines follow");
   assert.equal(runBody(undefined, ""), "first-run recordings");
+  // The steps a run converted from an earlier version's recordings are one line of a commit's message, however many they are, after what healed.
+  const said = "omniqa: converted 3 steps of earlier recordings: each element was found once more by its recorded locators and is kept by what a user sees of it (its role, its words, where it stands), with no css path and no test id. No model was asked.";
+  assert.deepEqual(healLines(`${convertedLine(1)}\nomniqa: healed step 2 ("y") on desktop after 4 model calls (test rot: new label)\n  - click button "Pay"\n  + click button "Pay now"\n${convertedLine(3)}\n${convertedLine(4)}\n`), { heals: `omniqa: healed step 2 ("y") on desktop after 4 model calls (test rot: new label)\n  - click button "Pay"\n  + click button "Pay now"\n${said}`, converted: 3 });
+  assert.deepEqual([healLines(`${convertedLine(1)}\n`).heals, healLines(""), healLines('omniqa: explored on production (live): step 1 "x"\n')], [said.replace("3 steps", "1 step"), { heals: "", converted: 0 }, { heals: 'omniqa: explored on production (live): step 1 "x"', converted: 0 }]);
   assert.equal(runBody({ ...run, failed: 0, failures: [] }, ""), "omniqa test: 1 passed, 0 failed, 0 flaky, 0 skipped in 1.2 s");
   const line = 'omniqa: explored on production (live): step 1 "x"';
   const live = summarizeRun({ stats: { duration: 10, expected: 1, unexpected: 0, flaky: 0, skipped: 0 }, suites: [{ specs: [{ title: "ok", file: "a.e2e.ts", ok: true, tests: [{ projectName: "desktop", results: [{ status: "passed" }], annotations: [{ type: "omniqa", description: "omniqa: recorded step 1 (\"x\"): 3 model calls" }, { type: "omniqa", description: line }] }] }] }] }, { at: "2026-10-23T10:00:00.000Z", environment: "live", exitCode: 0 });

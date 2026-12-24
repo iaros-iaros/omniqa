@@ -1,0 +1,5 @@
+---
+"omniqa": minor
+---
+
+On the web, a recorded step keeps its element by what a user sees of it: its role, its words, the words beside it where others read the same, the heading it stands under, its place in a list. No css selector, no test id, no id and no class name is recorded any more, so a wrapper more around a button, other class names, a new banner above it or rows in another order no longer break a replay or cost a heal. A control without words is kept by the picture it shows and by the named controls beside it; one of many that show the same picture, by its place in its list. A replay that does not find its element says why in those terms (`no button reads "Pay now"`, `3 read "Remove", one when recorded`), and the reviewer of a heal is told where a control under new words stands where the recorded one stood. Recordings an earlier version made load as they are: the first run that replays a step finds its element once more by the recorded locators and writes the step back the new way, with no model asked (`converted  steps 1 to 4` under the test, committed as `test: convert 3 recordings` where a run persists). Native apps record as before.

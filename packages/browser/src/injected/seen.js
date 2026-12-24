@@ -1,0 +1,565 @@
+// OmniQA's own in-page code: an element described by what a user sees of it, and found again by that description.
+// What is kept of an element is its role, its words and where it stands: the heading it is under, the part of the page it is in,
+// the words beside it, its place among the ones alike. No css selector, no test id, no id and no class name is read or kept.
+// A lookup has no score: each rule finds exactly one element or refuses, and a refusal says why.
+// Runs inside the vendored bundle (injected.ts), in a scope of its own: the bundle sees `seen` alone.
+/* oxlint-disable unicorn/consistent-function-scoping -- one closure on purpose: the bundle's files share a scope, where a second `visible` or `norm` would stand in for the first */
+
+export const seen = (() => {
+  const ROLES = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemradio', 'option', 'gridcell', 'combobox', 'textbox', 'searchbox', 'spinbutton'];
+  // What is a control, and what a control is named by, are the rules of the element table an executor reads (the web engine's
+  // snapshot script), with one difference: a field is never named by what it holds, which is another text on every run.
+  // ponytail: the rules are written here and there; one reader for both once the table's names may change with it.
+  const SELECTOR = 'a[href],button,input,textarea,select,summary,[contenteditable="true"],' + ROLES.map((r) => '[role="' + r + '"]').join(',');
+  const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"],legend,caption';
+  const LANDMARK = { DIALOG: 'dialog', NAV: 'navigation', MAIN: 'main', ASIDE: 'complementary', FORM: 'form', HEADER: 'banner', FOOTER: 'contentinfo', TABLE: 'table', MENU: 'menu' };
+  const LROLES = ['dialog', 'alertdialog', 'navigation', 'main', 'complementary', 'form', 'banner', 'contentinfo', 'search', 'region', 'menu', 'menubar', 'toolbar', 'tablist', 'tabpanel', 'listbox', 'table', 'grid', 'tree'];
+  /** The tag a role's control usually is: a description says its kind of control only where it is another. */
+  const USUAL = { button: 'button', link: 'a', combobox: 'select', textbox: 'input:text', searchbox: 'input:search', checkbox: 'input:checkbox', radio: 'input:radio', spinbutton: 'input:number', file: 'input:file' };
+  /** What a recording keeps where an account's value stood in an element's words (core's GAP). */
+  const GAP = '[redacted]';
+  const MAX_WORDS = 80;
+  /** How a control without words is found where nothing it shows and nothing beside it tells it from the others: by its number among them. */
+  const WEAK = 'its place among those without words';
+
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  /** Words as they are compared: whatever their capitals (a style sheet prints "Choose action" as "CHOOSE ACTION"). */
+  const K = (s) => (s === undefined ? undefined : s.toLowerCase());
+  /** Whether what the page says now is what was recorded: the same words whatever their capitals, around the gaps a recording keeps. */
+  const sameWords = (was, now) => {
+    if (was === undefined || now === undefined) return was === now;
+    if (!was.includes(GAP)) return K(was) === K(now);
+    return new RegExp('^' + was.split(GAP).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$', 'is').test(now);
+  };
+  const visible = (e) => !e.closest('[aria-hidden="true"],[inert]') && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const sized = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const byId = (e, id) => { const root = e.getRootNode(); return typeof root.getElementById === 'function' ? root.getElementById(id) : null; };
+  /** The labels of the document's controls, read once a look: `control.labels` walks the document for every control that asks. */
+  let labelled = null;
+  const labelsOf = (e) => (labelled && e.getRootNode() === document ? labelled.get(e) || [] : [...(e.labels || [])]);
+  const nameOf = (e, met = new Set()) => {
+    if (!e || met.has(e)) return '';
+    met.add(e);
+    const referenced = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => nameOf(byId(e, id), met)).filter(Boolean).join(' ');
+    return referenced || e.getAttribute('aria-label') ||
+      labelsOf(e).map((l) => nameOf(l, met)).filter(Boolean).join(' ') ||
+      (['button', 'submit', 'reset'].includes(e.type) ? e.value : '') || e.getAttribute('alt') ||
+      (e.matches('input,textarea,select') || e.isContentEditable ? '' : [...e.childNodes].map((n) => (n.nodeType === 3 ? n.textContent : n.nodeType === 1 && n.getAttribute('aria-hidden') !== 'true' ? nameOf(n, met) : '')).join(' ').trim()) ||
+      e.getAttribute('title') || e.getAttribute('placeholder') || e.getAttribute('aria-placeholder') || '';
+  };
+  const roleOf = (e) => {
+    const explicit = e.getAttribute('role');
+    if (ROLES.includes(explicit)) return explicit;
+    if (e.tagName === 'BUTTON' || e.tagName === 'SUMMARY') return 'button';
+    if (e.tagName === 'A') return 'link';
+    if (e.tagName === 'SELECT') return 'combobox';
+    if (e.tagName === 'TEXTAREA' || e.isContentEditable) return 'textbox';
+    if (e.tagName === 'INPUT') {
+      if (['checkbox', 'radio', 'file'].includes(e.type)) return e.type;
+      if (['button', 'submit', 'reset', 'image'].includes(e.type)) return 'button';
+      if (e.type === 'search') return 'searchbox';
+      if (e.type === 'number') return 'spinbutton';
+      if (['text', 'email', 'url', 'tel'].includes(e.type)) return 'textbox';
+    }
+    return null;
+  };
+  /** What kind of control it is to a user: a text field, a password field, a drop-down. The tag, and an input's type. */
+  const typeOf = (e) => (e.tagName === 'INPUT' ? 'input:' + e.type : e.tagName.toLowerCase());
+  const hand = (e) => getComputedStyle(e).cursor === 'pointer';
+  /** What a control shows: words, a picture, or both. A product's picture and its title are two links that read the same (the picture by its alternative text). */
+  const showsOf = (e) => { const words = norm(e.innerText) !== ''; const picture = !!e.querySelector('img,svg,canvas,video,picture'); return picture && words ? 'both' : picture ? 'picture' : 'words'; };
+
+  /**
+   * Every control of the document in reading order, whatever the window shows of it now: the rows of the element table, and those
+   * out of sight. A plain element the page shows the hand cursor on is a row too (`clickable`, by its words). A description and
+   * its lookup read the same rows: how many stand between an element and the words beside it is counted in them.
+   */
+  function rows() {
+    const out = [];
+    if (!document.body) return out;
+    labelled = new Map();
+    for (const l of document.querySelectorAll('label')) { const c = l.control; if (c) { const a = labelled.get(c); if (a) a.push(l); else labelled.set(c, [l]); } }
+    const visit = (e, control, pointing) => {
+      if (e.matches('script,style,noscript,template')) return;
+      if (e.matches(SELECTOR)) {
+        if (!['password', 'hidden'].includes(e.type) && visible(e) && sized(e)) {
+          const r = roleOf(e);
+          if (r && !(r === 'gridcell' && e.querySelector('button,[role="button"]'))) out.push({ el: e, role: r, name: norm(nameOf(e)).slice(0, MAX_WORDS).trim() });
+        }
+        control = true;
+      } else if (!control) {
+        const inherited = pointing;
+        pointing = hand(e);
+        if (pointing && !inherited && visible(e) && sized(e) && !(e.tagName === 'LABEL' && e.control && visible(e.control))) {
+          const words = norm((e.innerText || '').trim() || nameOf(e)).slice(0, MAX_WORDS).trim();
+          if (words) out.push({ el: e, role: 'clickable', name: words });
+        }
+      }
+      if (e.shadowRoot) for (const c of e.shadowRoot.children) visit(c, control, pointing);
+      for (const c of e.children) visit(c, control, pointing);
+    };
+    for (const c of document.body.children) visit(c, false, hand(document.body));
+    labelled = null;
+    return out;
+  }
+
+  /** `b` comes after `a` in reading order (inside of it counts). */
+  const follows = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  /** What one look at the page shares between its questions: where each row stands, the headings in reading order, what was asked before. */
+  function contextOf(all) {
+    const index = new Map();
+    all.forEach((r, i) => index.set(r.el, i));
+    return { all, index, heads: null, under: new Map(), within: new Map(), icon: new Map(), holds: new Map(), lists: new Map() };
+  }
+  /** How many of the rows come before a node in reading order. */
+  function before(ctx, node) {
+    let lo = 0, hi = ctx.all.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (follows(ctx.all[mid].el, node)) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+  /** How many of the rows come before the end of a block in reading order: the ones before it and the ones in it. */
+  function ended(ctx, node) {
+    let lo = 0, hi = ctx.all.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; const r = ctx.all[mid].el; if (follows(r, node) || node.contains(r)) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+  /** The words of the heading it stands under: the last heading before it in reading order that it is not a part of. */
+  function under(el, ctx) {
+    if (ctx.under.has(el)) return ctx.under.get(el);
+    let u;
+    if (el.getRootNode() !== document) {
+      // ponytail: inside a shadow root, the headings of that root alone, block by block; the headings of the document around it if a product's components need them.
+      for (let a = el.parentElement; a && u === undefined; a = a.parentElement) {
+        let last = null;
+        for (const h of a.querySelectorAll(HEADINGS)) {
+          if (h.contains(el) || el.contains(h)) continue;
+          if (!follows(h, el)) break;
+          if (visible(h) && norm(h.innerText)) last = h;
+        }
+        if (last) u = norm(last.innerText).slice(0, MAX_WORDS);
+      }
+    } else {
+      if (!ctx.heads) ctx.heads = [...document.querySelectorAll(HEADINGS)].filter((h) => visible(h) && norm(h.innerText));
+      let lo = 0, hi = ctx.heads.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (follows(ctx.heads[mid], el)) lo = mid + 1; else hi = mid; }
+      let k = lo - 1;
+      while (k >= 0 && ctx.heads[k].contains(el)) k--;
+      if (k >= 0) u = norm(ctx.heads[k].innerText).slice(0, MAX_WORDS);
+    }
+    ctx.under.set(el, u);
+    return u;
+  }
+  /** Two parts of the page are one where they are of one kind and their names agree; a name that one of them lacks is no difference (a redesign drops a navigation's label). */
+  const samePart = (was, now) => {
+    if (was === now) return true;
+    if (was === undefined || now === undefined) return false;
+    const [ra, ...la] = was.split(' '), [rb, ...lb] = now.split(' ');
+    return ra === rb && (la.length === 0 || lb.length === 0 || sameWords(la.join(' '), lb.join(' ')));
+  };
+  /** The part of the page it is in, as assistive technology names it: `dialog "Choose media"`, `navigation`. */
+  function within(el, ctx) {
+    if (ctx.within.has(el)) return ctx.within.get(el);
+    let found;
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      const explicit = a.getAttribute('role');
+      const role = LROLES.includes(explicit) ? explicit : LANDMARK[a.tagName];
+      if (!role) continue;
+      if ((role === 'banner' || role === 'contentinfo') && a.parentElement.closest('article,section,main,aside,nav')) continue;
+      const label = norm(a.getAttribute('aria-label') || (a.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map((id) => (byId(a, id) || {}).innerText || '').join(' '));
+      found = label ? role + ' ' + JSON.stringify(label.slice(0, MAX_WORDS)) : role;
+      break;
+    }
+    ctx.within.set(el, found);
+    return found;
+  }
+  /**
+   * The card around one of several alike: the largest block that holds it and none of the others. The others are in reading order,
+   * so a block that holds any of them holds the one before it or the one after it.
+   */
+  function cardOf(el, prev, next) {
+    let card = el;
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      if ((prev && a.contains(prev)) || (next && a.contains(next))) break;
+      card = a;
+    }
+    return card;
+  }
+  const cardAt = (list, k) => cardOf(list[k].el, list[k - 1] && list[k - 1].el, list[k + 1] && list[k + 1].el);
+  /**
+   * The block whose words tell one of several alike from the others: its card, and no more than its own item of the list it stands
+   * in. Where another of them has left a list, the card of the one that stayed grows over the rows of the list: its own row does not.
+   */
+  function boxAt(ctx, list, k, role, roleEls, listed) {
+    const card = cardAt(list, k);
+    // The list it shares with another of them. Where it shares none now and did when recorded (`listed`: the other one has left),
+    // the nearest one it is an item of.
+    const li = listIn(ctx, list[k].el, role, roleEls, K(list[k].name), list.map((t) => t.el)) || (listed ? listIn(ctx, list[k].el, role, roleEls, '', []) : null);
+    const item = li && li.items[li.index];
+    return item && card !== item && card.contains(item) ? item : card;
+  }
+  /** What a card says beside the element itself, run by run, each with the node that says it; a picture by its alternative text. */
+  function runNodes(card, el) {
+    const out = [];
+    const w = document.createTreeWalker(card, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (el.contains(n)) continue;
+      if (n.nodeType === 1) { if (n.tagName === 'IMG' && norm(n.alt) && visible(n)) out.push({ t: norm(n.alt).slice(0, MAX_WORDS), node: n }); continue; }
+      const t = norm(n.textContent);
+      if (t && n.parentElement && !n.parentElement.closest('script,style') && visible(n.parentElement)) out.push({ t: t.slice(0, MAX_WORDS), node: n });
+    }
+    return out;
+  }
+  /**
+   * How many rows stand between some words and the element, in reading order: 0 and up where the words come first, -1 and down
+   * where the element does. "Ada Lovelace [Edit] [Remove]": one stands between the name and its Remove. Where Ada's Remove is gone,
+   * three stand between her name and the next row's.
+   */
+  function apartOf(ctx, node, el) {
+    const i = ctx.index.get(el), lb = before(ctx, node);
+    const first = follows(node, el);
+    let k = 0;
+    if (first) { for (let j = lb; j < i; j++) { const r = ctx.all[j].el; if (!r.contains(el) && !r.contains(node)) k++; } }
+    else for (let j = i + 1; j < lb; j++) { const r = ctx.all[j].el; if (!el.contains(r) && !r.contains(node)) k++; }
+    return first ? k : -1 - k;
+  }
+  /** Every block that holds one of some elements, the elements included. */
+  function holdsOf(ctx, key, els) {
+    let set = ctx.holds.get(key);
+    if (!set) {
+      set = new Set();
+      for (const e of els) for (let a = e; a && !set.has(a); a = a.parentElement) set.add(a);
+      ctx.holds.set(key, set);
+    }
+    return set;
+  }
+  /**
+   * The list it is one of: the nearest block several of whose children hold a row of its role each, and, where others on the page
+   * read as it does, one of them in another child. The two buttons of a table's cell are no list of the rows: the next Remove is a
+   * row away. What holds a row of the role is marked once a look, and a block's items are counted once.
+   */
+  function listIn(ctx, el, role, roleEls, twinKey, twinEls) {
+    const holds = holdsOf(ctx, 'role ' + role, roleEls);
+    const twins = twinEls.length > 1 ? holdsOf(ctx, 'twin ' + role + ' ' + twinKey, twinEls) : null;
+    for (let c = el, p = c.parentElement; p; c = p, p = p.parentElement) {
+      let per = ctx.lists.get(p);
+      if (!per) ctx.lists.set(p, (per = new Map()));
+      const key = role + ' ' + c.tagName;
+      let entry = per.get(key);
+      if (!entry) {
+        const items = [...p.children].filter((x) => x.tagName === c.tagName && holds.has(x));
+        entry = { items, at: new Map(items.map((x, i) => [x, i])) };
+        per.set(key, entry);
+      }
+      if (entry.items.length >= 2 && (!twins || entry.items.some((x) => x !== c && twins.has(x)))) return { parent: p, items: entry.items, index: entry.at.get(c) };
+      if (p === document.body) break;
+    }
+    return null;
+  }
+  /** The elements of the rows that read as one does, by what they read. */
+  function twinsBy(same) {
+    const by = new Map();
+    for (const r of same) if (r.name !== '') { const k = K(r.name); const g = by.get(k); if (g) g.push(r.el); else by.set(k, [r.el]); }
+    return by;
+  }
+  /** The lists the rows of one role stand in, in reading order: each with the heading it is under, the part of the page it is in and the named rows before its first item and after its last. */
+  function listsOf(ctx, same, role) {
+    const roleEls = same.map((r) => r.el);
+    const by = twinsBy(same);
+    const met = new Map();
+    for (const r of same) {
+      const li = listIn(ctx, r.el, role, roleEls, K(r.name), r.name === '' ? [] : by.get(K(r.name)));
+      if (!li || met.has(li.items)) continue;
+      let j = before(ctx, li.items[0]) - 1;
+      while (j >= 0 && ctx.all[j].name === '') j--;
+      let k = ended(ctx, li.items[li.items.length - 1]);
+      while (k < ctx.all.length && ctx.all[k].name === '') k++;
+      met.set(li.items, { parent: li.parent, items: li.items, under: under(li.parent, ctx), in: within(li.parent, ctx), after: j >= 0 ? ctx.all[j].role + ' ' + ctx.all[j].name : '', before: k < ctx.all.length ? ctx.all[k].role + ' ' + ctx.all[k].name : '' });
+    }
+    return [...met.values()];
+  }
+  const digest = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+  /**
+   * What its picture is, for a control without a word: the drawing of an svg, the glyph of an icon font, a picture's file.
+   * ponytail: a digest of what draws the picture stands in for a look at its pixels; a file renamed by a build is another picture
+   * to it, and the control is then found by the ones beside it.
+   */
+  function iconOf(el, ctx) {
+    if (ctx.icon.has(el)) return ctx.icon.get(el);
+    const parts = [];
+    const shapes = (s) => [...s.querySelectorAll('path,circle,rect,line,polyline,polygon,ellipse,use')].map((p) => p.tagName + ':' + (p.getAttribute('d') || p.getAttribute('href') || p.getAttribute('xlink:href') || ['cx', 'cy', 'r', 'x', 'y', 'width', 'height', 'points', 'x1', 'y1', 'x2', 'y2'].map((a) => p.getAttribute(a) || '').join(','))).join('|');
+    for (const s of el.matches('svg') ? [el] : el.querySelectorAll('svg')) parts.push(shapes(s));
+    for (const i of el.matches('img') ? [el] : el.querySelectorAll('img')) parts.push('img:' + (i.currentSrc || i.src || '').split('/').pop().split('?')[0]);
+    for (const c of [el, ...el.querySelectorAll('i,span')]) {
+      for (const pseudo of ['::before', '::after']) {
+        const g = getComputedStyle(c, pseudo).content;
+        if (g && g !== 'none' && g !== 'normal' && g !== '""') parts.push('glyph:' + g);
+      }
+    }
+    const bg = getComputedStyle(el).backgroundImage;
+    if (bg && bg !== 'none') parts.push('bg:' + bg);
+    const text = norm(el.textContent);
+    if (text) parts.push('text:' + text);
+    const icon = parts.length ? digest(parts.join('||')) : '';
+    ctx.icon.set(el, icon);
+    return icon;
+  }
+  /** A row by its neighbours in reading order: the named row before it, which wordless one of its role after that, the named row after, how many wordless ones of its role in between. */
+  function anchorsOf(all, i) {
+    const me = all[i];
+    let j = i - 1, gap = 1;
+    for (; j >= 0 && all[j].name === ''; j--) if (all[j].role === me.role) gap++;
+    let k = i + 1, tail = 0;
+    for (; k < all.length && all[k].name === ''; k++) if (all[k].role === me.role) tail++;
+    return { after: j >= 0 ? all[j].role + ' ' + all[j].name : '', gap, before: k < all.length ? all[k].role + ' ' + all[k].name : '', run: gap + tail };
+  }
+
+  /**
+   * The description of the row `i` of a look: its words, what tells it from others that read the same, and the item of the list
+   * it is in, where it is in one. `place`: that item is what a lookup goes by, and there is no description where it is in no list.
+   */
+  function describeAt(ctx, i, place) {
+    const all = ctx.all;
+    const me = all[i], el = me.el;
+    const same = all.filter((r) => r.role === me.role);
+    const d = { role: me.role };
+    const type = typeOf(el);
+    if (type !== USUAL[me.role]) d.type = type;
+    d.name = me.name;
+    const u = under(el, ctx), w = within(el, ctx);
+    if (u !== undefined) d.under = u;
+    if (w !== undefined) d.in = w;
+    const near = anchorsOf(all, i);
+    const roleEls = same.map((r) => r.el);
+    const twins = me.name === '' ? [] : same.filter((r) => K(r.name) === K(me.name));
+    const own = listIn(ctx, el, me.role, roleEls, K(me.name), twins.map((t) => t.el));
+    if (me.name === '') {
+      d.after = near.after;
+      d.before = near.before;
+      const wordless = same.filter((r) => r.name === '');
+      d.bare = { gap: near.gap, run: near.run, nth: wordless.indexOf(me) + 1, of: wordless.length };
+      const icon = iconOf(el, ctx);
+      if (icon) { d.bare.icon = icon; d.bare.alike = wordless.filter((r) => iconOf(r.el, ctx) === icon).length; }
+    } else if (twins.length === 1) {
+      d.after = near.after;
+      d.before = near.before;
+    } else {
+      const ti = twins.indexOf(me);
+      const scoped = twins.filter((t) => K(under(t.el, ctx)) === K(u) && samePart(within(t.el, ctx), w));
+      const shows = showsOf(el);
+      const t = (d.twin = { nth: ti + 1, of: twins.length, near: scoped.indexOf(me) + 1, nearOf: scoped.length, shows, alike: twins.filter((x) => showsOf(x.el) === shows).length });
+      if (own) t.listed = true;
+      // The words that tell it from all the others that read the same; else from those under its heading and in its part of the
+      // page: two tables of the same people have an "edit" beside "Smith" each.
+      const others = new Set(), nearby = new Set();
+      const there = new Set(scoped);
+      twins.forEach((x, k) => { if (x !== me) for (const run of runNodes(boxAt(ctx, twins, k, me.role, roleEls), x.el)) { others.add(K(run.t)); if (there.has(x)) nearby.add(K(run.t)); } });
+      const mine = runNodes(boxAt(ctx, twins, ti, me.role, roleEls), el);
+      // Of the words that tell it apart, three at most: the two that stand nearest to it (a link in a text has a card as large as
+      // a chapter) and the first of its card (its title; the nearest may be the day's news). Names before numbers: words that hold
+      // a letter and no digit where there are such, a bare number ("3.", a row's rank) only where there is nothing else.
+      const pick = (set) => {
+        const telling = mine.filter((x) => !set.has(K(x.t))).slice(0, 200).map((r, at) => ({ t: r.t, apart: apartOf(ctx, r.node, el), at }));
+        const grade = (words) => (!/\p{L}/u.test(words) ? 2 : /\d/.test(words) ? 1 : 0);
+        const best = Math.min(...telling.map((r) => grade(r.t)));
+        const pool = telling.filter((r) => grade(r.t) === best);
+        const far = (r) => (r.apart >= 0 ? r.apart : -1 - r.apart);
+        const byNear = pool.toSorted((x, y) => far(x) - far(y) || x.at - y.at);
+        const out = [];
+        for (const r of [...byNear.slice(0, 2), ...pool.slice(0, 1)]) if (!out.some((q) => K(q.words) === K(r.t))) out.push({ words: r.t, apart: r.apart });
+        return out;
+      };
+      let b = pick(others);
+      if (b.length === 0 && scoped.length < twins.length) { b = pick(nearby); if (b.length > 0) t.scoped = true; }
+      if (b.length > 0) t.beside = b;
+    }
+    const lists = own ? listsOf(ctx, same, me.role) : [];
+    const mine = own && lists.find((l) => l.items === own.items);
+    if (!mine) return place ? null : d;
+    const item = own.items[own.index];
+    const inside = same.filter((r) => item === r.el || item.contains(r.el));
+    d.item = { nth: own.index + 1, of: own.items.length, lists: lists.filter((l) => K(l.under) === K(mine.under) && l.in === mine.in).length, row: inside.findIndex((r) => r.el === el) + 1, after: mine.after, before: mine.before };
+    if (mine.under !== undefined) d.item.under = mine.under;
+    if (mine.in !== undefined) d.item.in = mine.in;
+    if (place) d.by = 'place';
+    return d;
+  }
+
+  /**
+   * What is kept of an element when a step is recorded; null for an element that is no control of the page as a user sees it.
+   * `o.by === "place"`: the step's words name a place (the first, the last), so the item of its list is what a lookup goes by,
+   * whatever stands there reads, and null where it is in none. Left to itself, an element is found by its words, and by the item
+   * it is in (`by: "item"`) only where its words do not find it again on the page as it is and its item does: one of many controls
+   * without a word that look the same. The item of its list is kept either way: it says where an element stood once its words
+   * have changed.
+   * `o.around`: an element that is no control itself is the control around it (the words inside a card, which an earlier
+   * version's recording kept in the card's place), and there is no description where what would be kept does not find that
+   * control on the page as it is.
+   */
+  function describe(el, o = {}) {
+    const all = rows();
+    const ctx = contextOf(all);
+    // Up through slots and out of shadow roots, as a click goes.
+    if (o.around) while (el && !ctx.index.has(el)) el = el.assignedSlot || el.parentElement || (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
+    const i = el ? ctx.index.get(el) : undefined;
+    if (i === undefined) return null;
+    const made = () => {
+      if (o.by === 'place') return describeAt(ctx, i, true);
+      const d = describeAt(ctx, i, false);
+      const own = find(d);
+      // Found by what it shows or by what stands beside it; one that only its number finds is kept by its item where it is in a list.
+      if (!d.item || (own.el === el && own.how !== WEAK)) return d;
+      const placed = { ...d, by: 'item' };
+      return find(placed).el === el ? placed : d;
+    };
+    const d = made();
+    return d && o.around && find(d).el !== el ? null : d;
+  }
+
+  /**
+   * The one element a description means on the page as it is (`el`, and `how` it was found), or `why` there is none. A
+   * description `by: "place"` names the item at its place of the same list, whatever stands there reads; one `by: "item"` the
+   * control in that item that reads as it did, or has no words as it had none: a picture that has become "Delete" is another
+   * control, and its words are what a deny list is asked.
+   */
+  function find(d) {
+    const all = rows();
+    const ctx = contextOf(all);
+    const at = (r) => ctx.index.get(r.el);
+    const type = d.type === undefined ? USUAL[d.role] : d.type;
+    const same = all.filter((r) => r.role === d.role && typeOf(r.el) === type);
+    const hit = (r, how) => ({ el: r.el, how });
+    const miss = (why) => ({ el: null, why });
+    if (d.by === 'place' || d.by === 'item') {
+      if (!d.item) return miss('no place was recorded');
+      // The kind of control is asked of what stands there, not of the list: a form's fields are a list of several kinds.
+      const ofRole = all.filter((r) => r.role === d.role);
+      const fit = listsOf(ctx, ofRole, d.role).filter((l) => sameWords(d.item.under, l.under) && sameWords(d.item.in, l.in));
+      const anchored = fit.filter((l) => sameWords(d.item.after, l.after) && sameWords(d.item.before, l.before));
+      // The only list under its heading, as it was when recorded; or the one that stands between the same two named rows. Its number
+      // among several is no proof, and one neighbour is none either: sections change places.
+      const list = fit.length === 1 && d.item.lists === 1 ? fit[0] : anchored.length === 1 ? anchored[0] : null;
+      if (!list) return miss(fit.length + ' lists where its list was, ' + d.item.lists + ' when recorded');
+      const item = list.items[d.item.nth - 1];
+      if (!item) return miss('its list has ' + list.items.length + ' items, and it was item ' + d.item.nth);
+      const inside = ofRole.filter((r) => item === r.el || item.contains(r.el));
+      const named = inside.filter((r) => sameWords(d.name, r.name));
+      const [r, how] = inside.length === 1 ? [inside[0], 'its place'] : d.name !== '' && named.length === 1 ? [named[0], 'its place, then its words'] : [inside[d.item.row - 1], 'its place, then its place in the item'];
+      if (!r) return miss(inside.length + ' of its kind in the item at its place');
+      if (d.by === 'place' || sameWords(d.name, r.name)) return hit(r, how);
+      return miss('the ' + d.role + ' at its place reads ' + JSON.stringify(r.name) + ', and it ' + (d.name === '' ? 'had no words' : 'read ' + JSON.stringify(d.name)));
+    }
+    const here = (r) => sameWords(d.under, under(r.el, ctx)) && samePart(d.in, within(r.el, ctx));
+    const between = (r, strict) => { const a = anchorsOf(all, at(r)); return sameWords(d.after, a.after) && (!d.bare || a.gap === d.bare.gap) && (!strict || (sameWords(d.before, a.before) && (!d.bare || a.run === d.bare.run))); };
+    if (d.name !== '') {
+      const T = same.filter((r) => sameWords(d.name, r.name));
+      if (T.length === 0) return miss('no ' + d.role + ' reads ' + JSON.stringify(d.name));
+      const t = d.twin;
+      if (!t) {
+        if (T.length === 1) return hit(T[0], 'its words');
+        const S = T.filter(here);
+        if (S.length === 1) return hit(S[0], 'its words, where it was');
+        const A = (S.length > 1 ? S : T).filter((r) => between(r, true));
+        return A.length === 1 ? hit(A[0], 'its words, between the same neighbours') : miss(T.length + ' read ' + JSON.stringify(d.name) + ', one when recorded');
+      }
+      if (T.length === 1) return miss('one reads ' + JSON.stringify(d.name) + ', ' + t.of + ' when recorded');
+      // The only one of them that was a picture (or the only one in words), where there is still one such.
+      if (t.alike === 1) { const P = T.filter((r) => showsOf(r.el) === t.shows); if (P.length === 1) return hit(P[0], 'its words, and what it shows'); }
+      if (t.beside) {
+        // The words must stand about as near as they stood: two controls more or fewer between them at most (a new button in its row),
+        // and none where fewer read the same than when recorded: one is gone, and the card of another may have grown over its words.
+        const fewer = t.scoped ? T.filter(here).length < t.nearOf : T.length < t.of;
+        const slack = fewer ? 0 : 2;
+        const roleEls = all.filter((r) => r.role === d.role).map((r) => r.el);
+        const boxes = T.map((r, k) => (!t.scoped || here(r) ? runNodes(boxAt(ctx, T, k, d.role, roleEls, !!t.listed), r.el) : []));
+        // Each of the kept words in turn: the one of them all that has it beside it. Two words that point at two of them are no answer.
+        const told = new Set();
+        let said = 0;
+        for (const w of t.beside) {
+          const B = T.filter((r, k) => boxes[k].some((run) => sameWords(w.words, run.t) && Math.abs(apartOf(ctx, run.node, r.el) - w.apart) <= slack));
+          if (B.length === 1) told.add(B[0]);
+          said += B.length;
+        }
+        if (told.size === 1) return hit([...told][0], 'the words beside it');
+        if (told.size > 1) return miss('the words beside it stand beside ' + told.size + ' that read ' + JSON.stringify(d.name));
+        // None of its words stands beside any of them now (the row's own content changed): the only one under its heading and in its
+        // part of the page, where it was the only one there when recorded.
+        const O = T.filter(here);
+        if (said === 0 && t.nearOf === 1 && O.length === 1) return hit(O[0], 'its words, the only one where it was');
+        // The words that told it from the others are gone, or stand beside several: its place alone would be a guess.
+        return miss(said === 0 ? 'none that reads ' + JSON.stringify(d.name) + ' has ' + JSON.stringify(t.beside[0].words) + ' beside it' : said + ' that read ' + JSON.stringify(d.name) + ' have ' + JSON.stringify(t.beside[0].words) + ' beside them');
+      }
+      const S = T.filter(here);
+      if (t.nearOf > 0 && S.length === t.nearOf) return hit(S[t.near - 1], 'its place among the same');
+      // Its number on the whole page only where all of them stood in one place: where they stood in several, one has changed places.
+      if (t.nearOf === t.of && T.length === t.of) return hit(T[t.nth - 1], 'its place among the same on the page');
+      return miss(T.length + ' read ' + JSON.stringify(d.name) + ', ' + t.of + ' when recorded');
+    }
+    const b = d.bare || { gap: 1, run: 1, nth: 1, of: 1 };
+    const N = same.filter((r) => r.name === '');
+    if (N.length === 0) return miss('no ' + d.role + ' without words');
+    if (b.icon) {
+      const I = N.filter((r) => iconOf(r.el, ctx) === b.icon);
+      if (I.length === 1 && b.alike === 1) return hit(I[0], 'its picture');
+      if (I.length > 0 && I.length === b.alike) {
+        const A = I.filter((r) => between(r, false));
+        if (A.length === 1) return hit(A[0], 'its picture and its neighbours');
+        // Several of its picture after the same named control: the one that also has the same one after it; else its number among
+        // those without words, while they are as many as they were. A description finds its own element on the page it was made on.
+        const S = A.filter((r) => between(r, true));
+        if (S.length === 1) return hit(S[0], 'its picture, between the same neighbours');
+        return N.length === b.of && I.includes(N[b.nth - 1]) ? hit(N[b.nth - 1], WEAK) : miss(I.length + ' without words show its picture');
+      }
+      if (I.length > 0) {
+        // More or fewer of its picture than when recorded: the one that stands exactly where it stood, if one does.
+        const A = I.filter((r) => between(r, true));
+        return A.length === 1 ? hit(A[0], 'its picture, between the same neighbours') : miss(I.length + ' without words show its picture, ' + b.alike + ' when recorded');
+      }
+      // Its picture is no longer on the page: the control that stands exactly where it stood (a play button that shows pause now).
+      const A = N.filter((r) => between(r, true));
+      return A.length === 1 && N.length === b.of ? hit(A[0], 'its neighbours') : miss('no ' + d.role + ' without words shows its picture');
+    }
+    const A = N.filter((r) => between(r, true));
+    if (A.length === 1) return hit(A[0], 'its neighbours');
+    if (N.length === b.of) return hit(N[b.nth - 1], WEAK);
+    return miss(N.length + ' without words, ' + b.of + ' when recorded');
+  }
+
+  /** The frames a document shows, in reading order, through open shadow roots. */
+  function frames() {
+    const out = [];
+    const walk = (root) => { for (const e of root.querySelectorAll('*')) { if (e.tagName === 'IFRAME' && visible(e) && sized(e)) out.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
+    walk(document);
+    return out;
+  }
+  const frameName = (e) => norm(e.getAttribute('aria-label') || e.getAttribute('title')).slice(0, MAX_WORDS);
+  /**
+   * An iframe as a recording keeps it: what it is named for assistive technology, and which of the document's frames it is.
+   * ponytail: a frame without a name of its own is its number among the frames, while they are as many; what it shows (its
+   * heading, its first control) if a product's frames move.
+   */
+  function describeFrame(el) {
+    const all = frames();
+    const i = all.indexOf(el);
+    return i === -1 ? null : { name: frameName(el), nth: i + 1, of: all.length };
+  }
+  function findFrame(d) {
+    const all = frames();
+    if (d.name !== '') {
+      const N = all.filter((e) => sameWords(d.name, frameName(e)));
+      if (N.length === 1) return { el: N[0], how: 'its name' };
+      if (N.length === 0) return { el: null, why: 'no frame is named ' + JSON.stringify(d.name) };
+    }
+    // Several of its name, or it has none: its number among the frames, while they are as many.
+    if (all.length !== d.of) return { el: null, why: all.length + ' frames, ' + d.of + ' when recorded' };
+    const el = all[d.nth - 1];
+    return sameWords(d.name, frameName(el)) ? { el, how: 'its place among the frames' } : { el: null, why: 'the frame at its place is not named ' + JSON.stringify(d.name) };
+  }
+
+  // An element kept for a locator of its own (`FrameBase.held`): the document's, and gone with it.
+  const kept = new Map();
+  let last = 0;
+  const hold = (el) => { kept.set(++last, new WeakRef(el)); return last; };
+  const held = (id) => { const el = kept.get(id) && kept.get(id).deref(); return el && el.isConnected ? el : null; };
+
+  return { rows, describe, find, describeFrame, findFrame, hold, held };
+})();

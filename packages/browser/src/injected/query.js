@@ -105,7 +105,9 @@ function queryCss(root, selector) {
 
 /**
  * The elements a chain of locator steps resolves to under `root` (a document or an element): `css`, `role`, `label`,
- * `placeholder`, `testid`, `text` and `nth`, each applied to every element of the previous step, duplicates dropped.
+ * `placeholder`, `testid`, `text` and `nth`, each applied to every element of the previous step, duplicates dropped; `seen`,
+ * the one element (or iframe) a description of what a user sees means on the page as it is (seen.js); `held`, an element
+ * kept for a locator of its own.
  */
 export function query(root, steps) {
   const cache = new Map();
@@ -149,6 +151,17 @@ export function query(root, steps) {
           if (s.nodeType === 1) consider(s);
           for (const el of queryDeep(s, '*')) consider(el);
         }
+        break;
+      }
+      case 'seen': {
+        // One look at the document, whatever the scope: the element it finds counts where the scope holds it.
+        const found = step.frame === true ? seen.findFrame(step.seen).el : seen.find(step.seen).el;
+        next = found === null ? [] : scopes.some((s) => s.nodeType === 9 || s.contains(found)) ? [found] : [];
+        break;
+      }
+      case 'held': {
+        const el = seen.held(step.id);
+        next = el === null ? [] : [el];
         break;
       }
       case 'nth': {

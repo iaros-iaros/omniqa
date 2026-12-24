@@ -4,9 +4,10 @@
  * parameters are bivariant, so it does not pin their types). They were the seam of the Playwright adapter, which is gone, and
  * stay as the engine's contract and the fixtures' public types. What the types cannot say and the engine relies on:
  * click, fill, press, check, uncheck, selectOption and setInputFiles wait for the element to be actionable (count and
- * getAttribute do not); setDefaultTimeout bounds every locator action and navigation of the context; ariaSnapshot's first
- * line is what locators.ts reads, and the driver answers only that line.
+ * getAttribute do not); setDefaultTimeout bounds every locator action and navigation of the context; `seen` answers what
+ * @omniqa/core's `Seen` says of an element, and `getBySeen` finds exactly one element or none.
  */
+import type { Seen, SeenFrame } from "@omniqa/core";
 import type { Browser as CdpBrowser, BrowserContext as CdpContext, ConsoleMessage as CdpConsoleMessage, ContextOptions, Cookie, FirefoxBrowser, FirefoxContext, FirefoxFrame, FirefoxJSHandle, FirefoxPage, Frame as CdpFrame, FrameLocator as CdpFrameLocator, JSHandle as CdpJSHandle, Locator as CdpLocator, Page as CdpPage, Request as CdpRequest, Response as CdpResponse, StorageState } from "@omniqa/browser";
 
 export interface JSHandleLike {
@@ -20,15 +21,21 @@ export interface ElementHandleLike extends JSHandleLike {
   contentFrame(): Promise<FrameLike | null>;
 }
 
-/** What a page, a frame, a frame locator and a locator all offer: the six ways the engine finds an element. */
+/**
+ * What a page, a frame, a frame locator and a locator all offer. The engine finds an element by what a user sees of it
+ * (`getBySeen`, and a frame on the way by `getFrameBySeen` and `frameLocator`); the six other ways are what an earlier version
+ * recorded, and what a person writes in a hook or a fixture.
+ */
 export interface QueryRoot {
+  getBySeen(seen: Seen): LocatorLike;
+  getFrameBySeen(frame: SeenFrame): LocatorLike;
   locator(selector: string): LocatorLike;
   getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean }): LocatorLike;
   getByTestId(testId: string): LocatorLike;
   getByLabel(text: string | RegExp, options?: { exact?: boolean }): LocatorLike;
   getByPlaceholder(text: string | RegExp, options?: { exact?: boolean }): LocatorLike;
   getByText(text: string | RegExp, options?: { exact?: boolean }): LocatorLike;
-  frameLocator(selector: string): FrameLocatorLike;
+  frameLocator(frame: string | SeenFrame): FrameLocatorLike;
 }
 
 /** `before` runs once the element is there and takes the action, right before the action, and again where it is tried again. */
@@ -44,7 +51,12 @@ export interface LocatorLike extends QueryRoot {
   /** Whether the one element is visible; false when none matches, no waiting. */
   isVisible(): Promise<boolean>;
   allInnerTexts(): Promise<string[]>;
-  ariaSnapshot(): Promise<string>;
+  /** What is kept of the one element (a `Seen`); null for one that is no control a user sees, and with `by: "place"` for one in no list. `around`: of the control around an element that is none itself, and null where what would be kept does not find it. */
+  seen(options?: { by?: "place"; around?: boolean; timeout?: number }): Promise<object | null>;
+  /** What is kept of the one iframe; null for one the page does not show. */
+  seenFrame(options?: { timeout?: number }): Promise<SeenFrame | null>;
+  /** Why the locator finds no one element now, in words; null where it finds one. Not waited for. */
+  missing(): Promise<string | null>;
   boundingBox(options?: { timeout?: number }): Promise<{ x: number; y: number; width: number; height: number } | null>;
   waitFor(options?: { state?: "attached" | "detached" | "visible" | "hidden"; timeout?: number }): Promise<void>;
   getAttribute(name: string, options?: { timeout?: number }): Promise<string | null>;
@@ -68,6 +80,8 @@ export interface FrameLike extends QueryRoot {
   readonly documentId: string;
   evaluate<R>(fn: (arg: any) => R, arg?: unknown): Promise<R>;
   evaluateHandle(fn: (arg: any) => unknown, arg?: unknown): Promise<JSHandleLike>;
+  /** A locator on the very element `fn(arg)` answers in the frame now, for as long as its document lasts; null where it answers none. */
+  held(fn: (arg: any) => Element | null | undefined, arg?: unknown): Promise<LocatorLike | null>;
   url(): string;
 }
 

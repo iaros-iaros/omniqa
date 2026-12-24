@@ -21,7 +21,7 @@ let models: FakeModelServer;
 let project: string;
 const env = { ...cleanEnv, OPENAI_API_KEY: "fake" };
 const planOnDisk = async (): Promise<Plan> => parsePlan(await readFile(join(project, "tests", "plan.md"), "utf8"));
-const recordings = async () => JSON.parse(await readFile(join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), "utf8")) as Record<string, Record<string, { intent?: string; claim?: string; evidence?: string; actions?: { targets?: { kind: string; name?: string }[] }[] }>>;
+const recordings = async () => JSON.parse(await readFile(join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), "utf8")) as Record<string, Record<string, { intent?: string; claim?: string; evidence?: string; actions?: { seen?: { name?: string } }[] }>>;
 
 before(async () => {
   site = await shopSite();
@@ -46,7 +46,7 @@ export default defineConfig({ models: { default: { provider: "openai-compatible"
   await mkdir(join(project, "tests", "dev", "e2e"), { recursive: true });
   // shop-1 carries a tag a hand gave it: a test the fixer writes again keeps the tags its file has.
   await writeFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), (source as string).replace('test("shop-1: A guest checks out a widget", ', 'test("shop-1: A guest checks out a widget", { tag: ["@mine"] }, '));
-  const entry = (id: string) => [`${id}: ${plan.suites[0]!.cases.find((c) => c.id === id)!.title}`, { "0:00000000": { intent: 'click "Checkout"', actions: [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Checkout" }] }] } }];
+  const entry = (id: string) => [`${id}: ${plan.suites[0]!.cases.find((c) => c.id === id)!.title}`, { "0:00000000": { intent: 'click "Checkout"', actions: [{ verb: "click", seen: { role: "button", name: "Checkout" } }] } }];
   await mkdir(join(project, "tests", "__recordings__", "dev", "e2e"), { recursive: true });
   await writeFile(join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), `${JSON.stringify(Object.fromEntries(["shop-1", "shop-2", "shop-3", "shop-4", "shop-5"].map(entry)), null, 2)}\n`);
 });
@@ -111,9 +111,9 @@ test("an intended change: the fixer rewrites the affected step, re-runs the test
   const rec = (await recordings())["shop-1: A guest checks out a widget"]!;
   const entries = Object.values(rec);
   assert.deepEqual(entries.map((e) => e.intent ?? e.claim), ['click "Add to cart"', "the cart shows one item"], "the old step's recording is gone, the new step and the assert were recorded on the re-run");
-  assert.equal(entries[0]!.actions![0]!.targets![0]!.name, "Add to cart");
+  assert.equal(entries[0]!.actions![0]!.seen!.name, "Add to cart");
   assert.match(models.lastPrompt("fix-test"), /^Case shop-1 of suite shop[\s\S]*\nSteps of the test \(tests\/dev\/e2e\/shop\.e2e\.ts\):\n- goto "\/"\n- do "click \\"Checkout\\""\n- assert "the cart shows one item"\n- expectTitle "Shop"\nFailure: behavior changed at step 1[\s\S]*\nChange set: manual on shop \(aaaaaaa\.\.bbbbbbb\): 1 commit, 1 file — feat\(cart\): rename Checkout to Add to cart on purpose\n  bbbbbbb feat\(cart\): rename Checkout to Add to cart on purpose\n  files: src\/cart\.tsx \(modified\)\nHunks of the mapped files:\n--- src\/cart\.tsx\n@@ -1 \+1 @@\n-<button>Checkout<\/button>\n\+<button>Add to cart<\/button>\n\nKnowledge sections the sync rewrote:\nrepos\/shop\/map\.md › Routes: the cart page keeps its route$/);
-  assert.match(models.lastPrompt("review-tests"), /\nThe product change the test was rewritten for:\nmanual on shop \(aaaaaaa\.\.bbbbbbb\)[\s\S]*\nRecorded steps \(tests\/__recordings__\/dev\/e2e\/shop\.json\):\n1\. do "click \\"Add to cart\\"": click role button "Add to cart"\n2\. assert "the cart shows one item": evidence "Cart: 1 item"$/);
+  assert.match(models.lastPrompt("review-tests"), /\nThe product change the test was rewritten for:\nmanual on shop \(aaaaaaa\.\.bbbbbbb\)[\s\S]*\nRecorded steps \(tests\/__recordings__\/dev\/e2e\/shop\.json\):\n1\. do "click \\"Add to cart\\"": click button "Add to cart"\n2\. assert "the cart shows one item": evidence "Cart: 1 item"$/);
   assert.equal((await planOnDisk()).suites[0]!.cases[0]!.status, "written");
 });
 

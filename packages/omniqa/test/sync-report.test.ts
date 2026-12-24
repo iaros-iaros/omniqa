@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ChangeSet, PlanCase, SyncSummary } from "@omniqa/core";
 import { jobUrl } from "../src/jobs.ts";
-import { notifyText, renderSyncReport, renderSyncSummary, type CaseResult, type SyncOutcome } from "../src/sync.ts";
+import { classifyRun, notifyText, renderSyncReport, renderSyncSummary, type CaseResult, type SyncOutcome } from "../src/sync.ts";
 
 const changeSet: ChangeSet = { host: "github", repo: "o/shop", kind: "push", before: "a".repeat(40), after: "b".repeat(40), title: "feat(cart): a new checkout", url: "https://github.com/o/shop/compare/aaa...bbb", files: [{ path: "src/cart.tsx", status: "modified" }], commits: [{ sha: "b".repeat(40), title: "feat(cart): a new checkout" }] } as ChangeSet;
 
@@ -53,6 +53,10 @@ test("the summary's other endings: all passed, a test rewritten, a human needed,
   const pass = cases.filter((c) => c.outcome === "pass");
   assert.match(renderSyncSummary(outcome({ cases: pass, knowledge: undefined })), /^## ✅ 2 tests passed on live after shop `bbbbbbb`\n[\s\S]*\| ✅ Passed \|\n\|:-:\|\n\| 2 \|\n\n<details>/);
   assert.ok(!renderSyncSummary(outcome({ cases: pass, knowledge: undefined })).includes("### What the sync changed"), "a sync that changed nothing has no such section");
+  // A run that kept an earlier version's recordings by what a user sees changed them, though every test passed: the request that carries them says so, six tests or more as a count.
+  const kept = pass.map((c) => ({ ...c, converted: true as const }));
+  assert.match(renderSyncSummary(outcome({ cases: kept, knowledge: undefined }), { request: "pull request" }), new RegExp(`\\n### What merging does\\n\\n- Keeps the recordings of ${kept.map((c) => `\`${c.id}\``).join(", ")} by what a user sees of each element, with no css path and no test id: an earlier version recorded them by locators\\n`));
+  assert.match(renderSyncSummary(outcome({ cases: [1, 2, 3, 4, 5, 6].map((n) => ({ ...kept[0]!, id: `shop-${n}` })), knowledge: undefined })), /\n### What the sync changed\n\n- Keeps the recordings of 6 tests by what a user sees of each element/);
   const mixed: CaseResult[] = [
     ...pass,
     { id: "shop-6", title: "A guest pays", file: "tests/shop.e2e.ts", outcome: "fixed", failure: `behavior changed at ${step}: the flow is gone`, detail: `behavior changed at ${step}: the flow is gone` },
@@ -116,4 +120,17 @@ test("the page of the CI job a sync runs in, where its log, its summary and its 
   assert.equal(jobUrl({ GITHUB_ACTIONS: "true", GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/qa", GITHUB_RUN_ID: "7" }), "https://github.com/o/qa/actions/runs/7");
   assert.equal(jobUrl({ GITLAB_CI: "true", CI_JOB_URL: "https://gitlab.com/o/qa/-/jobs/9" }), "https://gitlab.com/o/qa/-/jobs/9");
   assert.equal(jobUrl({}), undefined);
+});
+
+const spec = (title: string, status: string, annotations: { type: string; description: string }[], message?: string) => ({ title, tests: [{ results: [{ status, ...(message === undefined ? {} : { error: { message } }) }], annotations }] });
+
+test("classifyRun reads of each test whether its run converted steps of an earlier version's recording, beside how it ended: a test that passed and one that failed further on alike", () => {
+  const kept = { type: "omniqa", description: 'omniqa: converted step 1 ("x") on desktop: its elements are kept by what a user sees of them' };
+  const report = { suites: [{ specs: [spec("a", "passed", [kept]), spec("b", "passed", []), spec("c", "failed", [kept], 'Error: behavior changed at step 2 ("y") on desktop: gone'), spec("d", "passed", [kept, { type: "omniqa", description: 'omniqa: healed step 2 ("y") on desktop after 2 model calls (test rot: renamed)\n  - click button "Pay"' }])] }] };
+  assert.deepEqual([...classifyRun(report as never)], [
+    ["a", { outcome: "pass", calls: 0, converted: true }],
+    ["b", { outcome: "pass", calls: 0 }],
+    ["c", { outcome: "behaviour-changed", detail: 'behavior changed at step 2 ("y") on desktop: gone', calls: 0, converted: true }],
+    ["d", { outcome: "healed", detail: 'omniqa: healed step 2 ("y") on desktop after 2 model calls (test rot: renamed)', calls: 2, converted: true }],
+  ]);
 });

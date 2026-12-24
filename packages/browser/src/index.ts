@@ -28,4 +28,4 @@ export { BidiConnection } from "./bidi/connection.ts";
 export { startFirefox } from "./bidi/launch.ts";
 export type { FirefoxLaunchOptions, LaunchedFirefox } from "./bidi/launch.ts";
 export { Browser as FirefoxBrowser, BrowserContext as FirefoxContext, checkFirefoxOptions, ElementHandle as FirefoxElementHandle, Frame as FirefoxFrame, JSHandle as FirefoxJSHandle, launchFirefox, Page as FirefoxPage } from "./bidi/page.ts";
-export type { ElementState, Step } from "./locator.ts";
+export type { ElementState, Seen, SeenFrame, Step } from "./locator.ts";

@@ -705,7 +705,7 @@ test("omniqa write writes a case: the writer walks the flow in a session, write_
   const lines = await transcriptLines();
   assert.match(String(lines.find((l) => l.tool === "write_test")!.result), /^test written: tests\/dev\/e2e\/shop\.e2e\.ts \(4 steps, 2 recorded\)$/);
   assert.match(String(lines.find((l) => l.kind === "review")!.draft !== undefined ? "ok" : ""), /ok/);
-  assert.match(models.lastPrompt("review-tests"), /^Case shop-1 of suite shop \(Shop; suite tiers dev\): A guest adds a widget to the cart\ntype e2e; priority P0; tiers dev; mutating; preconditions: none; knowledge: crawl\/home\.md › Page; routes: \/\nEnvironments: staging [^\n]+ \(dev, mutations on, explore on\); prod [^\n]+ \(prod, read-only, explore off\)\nAccounts of product\.yaml: free\nKnowledge the case cites \(at most 4096 characters a section, 8192 in all\):\ncrawl\/home\.md › Page:\n- route: \/\n- url: http:[^\n]+\n- title: Shop\nTest \(tests\/dev\/e2e\/shop\.e2e\.ts\):\ntest\("shop-1: [\s\S]*\nFirst run on staging \(desktop\): passed in [\d.]+ s, 0 model calls\nRecorded steps \(tests\/__recordings__\/dev\/e2e\/shop\.json\):\n1\. do "click \\"Add to cart\\"": click role button "Add to cart"\n2\. assert "the cart shows one item": evidence "Cart: 1 item"$/);
+  assert.match(models.lastPrompt("review-tests"), /^Case shop-1 of suite shop \(Shop; suite tiers dev\): A guest adds a widget to the cart\ntype e2e; priority P0; tiers dev; mutating; preconditions: none; knowledge: crawl\/home\.md › Page; routes: \/\nEnvironments: staging [^\n]+ \(dev, mutations on, explore on\); prod [^\n]+ \(prod, read-only, explore off\)\nAccounts of product\.yaml: free\nKnowledge the case cites \(at most 4096 characters a section, 8192 in all\):\ncrawl\/home\.md › Page:\n- route: \/\n- url: http:[^\n]+\n- title: Shop\nTest \(tests\/dev\/e2e\/shop\.e2e\.ts\):\ntest\("shop-1: [\s\S]*\nFirst run on staging \(desktop\): passed in [\d.]+ s, 0 model calls\nRecorded steps \(tests\/__recordings__\/dev\/e2e\/shop\.json\):\n1\. do "click \\"Add to cart\\"": click button "Add to cart"\n2\. assert "the cart shows one item": evidence "Cart: 1 item"$/);
   assert.match(models.lastPrompt("write-tests"), /\nKnowledge: crawl\/home\.md › Page\. Routes: [^\n]+\nAccounts of product\.yaml: free\.\n/, "the writer is told which accounts a login step and open_session can name");
   assert.equal(accountsLine({ accounts: {} }), "Accounts of product.yaml: none", "a product without accounts says so, to the writer and to the reviewer");
   const calls = models.calls.length;
@@ -1477,7 +1477,7 @@ test("the writer's session bounds a looping executor at 8 actions per step, so o
   const from = models.calls.length;
   const r = await writeGivingUp(["--case", "shop-3"]);
   // The second of the same click is held back once, so seven of the eight answers were clicks the page took.
-  assert.match(String((await transcriptLines()).find((l) => l.tool === "do")!.error), /^do failed: step budget of 8 exhausted at step 1 \("add a widget twelve times"\) on desktop\nThe step failed after these actions, which stay done on the page and are not recorded:\n(\d\. click role button "Add to cart"\n){7}Page: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  assert.match(String((await transcriptLines()).find((l) => l.tool === "do")!.error), /^do failed: step budget of 8 exhausted at step 1 \("add a widget twelve times"\) on desktop\nThe step failed after these actions, which stay done on the page and are not recorded:\n(\d\. click button "Add to cart"\n){7}Page: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
   assert.equal(count("executor", from), 8);
   // A writer that ends without a test says why in its own words; the step that failed last is named beside them.
   assert.match(r.stdout, /\nshop-3: needs a human: the writer finished without writing a test \(done\): gave up; its last failed step: step budget of 8 exhausted at step 1 \("add a widget twelve times"\) on desktop \(no test, /);
@@ -1500,7 +1500,7 @@ test("a step the product did not take is the writer's to read and no end of its 
   assert.deepEqual(errors.filter((l) => l.tool !== "do").map((l) => l.error), [...Array.from({ length: 2 }, () => 'assert failed: assertion failed at step 4 ("a price filter is offered") on desktop: nothing on the page mentions it'), ...Array.from({ length: 2 }, () => "login_again failed: the session signed no account up: open_session with signUp first")].map((e, i) => e.replace("step 4", `step ${i + 4}`)));
   const failed = errors.filter((l) => l.tool === "do").map((l) => String(l.error));
   assert.equal(failed.length, 3);
-  assert.match(failed[0]!, /^do failed: blocked at step 1 \("check out"\) on desktop: there is no Checkout on the page\nThe step failed after these actions, which stay done on the page and are not recorded:\n1\. click role button "Add to cart"\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  assert.match(failed[0]!, /^do failed: blocked at step 1 \("check out"\) on desktop: there is no Checkout on the page\nThe step failed after these actions, which stay done on the page and are not recorded:\n1\. click button "Add to cart"\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
   // An action that failed in the browser may have come to nothing after it acted (a click whose page did not settle): the page is not said to be as it was.
   assert.match(failed[1]!, /^do failed: blocked at step 2 \("fill x into the button"\) on desktop: the button takes no text\nThe step completed no action; one it tried failed and may still have acted: read the page before the next step\.\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
   assert.match(failed[2]!, /^do failed: blocked at step 3 \("click \\"Nonexistent\\""\) on desktop: nothing on the page matches Nonexistent\nThe step failed before any action: the page is as it was\.\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
@@ -2359,17 +2359,17 @@ test("a step the phone does another way is recorded there by the case's first ru
   assert.deepEqual(facts.slice(facts.indexOf("Recorded steps (tests/__recordings__/dev/e2e/shop.json):") + 1), [
     '1. assert "the cart shows 0 items": evidence "Cart: 0 items"',
     '2. assert "the page offers About or a menu": evidence "About"',
-    '3. do "click \\"About\\"": click role link "About"',
+    '3. do "click \\"About\\"": click link "About"',
     '4. assert "the page says About us": evidence "About us"',
     "Steps that mobile recorded its own way on its first run:",
     '2. assert "the page offers About or a menu": evidence "Menu"',
-    '3. do "click \\"About\\"": click role button "Menu"; click role link "About"',
+    '3. do "click \\"About\\"": click button "Menu"; click link "About"',
   ], "each under the number it has in the walked list, and a step the phone did as walked is not said again");
   const notes = await runNotes(own, join("test-results", "omniqa-write-shop-1-mobile.json"));
-  assert.match(notes[1]!, /^omniqa: recorded step 3 \("click \\"About\\""\) on mobile: its own actions, the default project's did not fit \(replay missed action 1: no candidate matched: [^\n]*matched a hidden element[^\n]*\): 3 model calls$/);
+  assert.match(notes[1]!, /^omniqa: recorded step 3 \("click \\"About\\""\) on mobile: its own actions, the default project's did not fit \(replay missed action 1: no link reads "About"\): 3 model calls$/);
   const recording = JSON.parse(await readFile(join(own, "tests", "__recordings__", "dev", "e2e", "shop.json"), "utf8")) as Record<string, Record<string, { actions?: Action[]; projects?: Record<string, Action[]> }>>;
   const [, , step, claim] = Object.values(recording["shop-1: A guest reaches the about page"] ?? {});
-  assert.deepEqual([step?.actions, step?.projects?.mobile].map((actions) => actions?.map((a) => a.fingerprint?.text)), [["About"], ["Menu", "About"]]);
+  assert.deepEqual([step?.actions, step?.projects?.mobile].map((actions) => actions?.map((a) => a.seen?.name)), [["About"], ["Menu", "About"]]);
   assert.equal(claim?.projects, undefined, "the assert's evidence fits both and is kept once");
   const calls = models.calls.length;
   const run = await runCli(["test", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
@@ -2410,11 +2410,11 @@ check.onclick = () => {
   assert.equal(written.code, 0, written.stdout + written.stderr);
   const facts = models.lastPrompt("review-tests").split("\n");
   assert.deepEqual(facts.slice(facts.indexOf("Recorded steps (tests/__recordings__/dev/e2e/shop.json):") + 1), [
-    '1. do "click \\"In stock\\"": click role button "In stock"',
-    '2. do "click \\"Check delivery\\"": click role button "Check delivery"',
+    '1. do "click \\"In stock\\"": click button "In stock"',
+    '2. do "click \\"Check delivery\\"": click button "Check delivery"',
     '3. assert "the delivery date is shown": evidence appeared: 1 × div.date',
     "Steps that mobile recorded its own way on its first run:",
-    '1. do "click \\"In stock\\"": click role button "In stock" (changed nothing on the page)',
+    '1. do "click \\"In stock\\"": click button "In stock" (changed nothing on the page)',
     '3. assert "the delivery date is shown": evidence "Arrives on Sunday"',
   ]);
   const calls = models.calls.length;

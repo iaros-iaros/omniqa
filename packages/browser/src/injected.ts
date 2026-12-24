@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 
 /** In dependency order: the content tokenizer and the whitespace helpers before roleUtils, selectorUtils and queryRole after. */
-const ORDER = ["cssContent.js", "stringUtils.js", "domUtils.js", "roleUtils.js", "selectorUtils.js", "roleSelectorEngine.js", "query.js", "guard.js", "actionability.js"];
-/** What the driver calls: Playwright's functions, OmniQA's query.js and the ported actionability.js. */
-const API = ["getAriaRole", "getElementAccessibleName", "getElementAccessibleNameText", "getElementAccessibleDescription", "isElementHiddenForAria", "isElementIgnoredForAria", "beginAriaCaches", "endAriaCaches", "beginDOMCaches", "endDOMCaches", "cacheNormalizedWhitespaces", "normalizeWhiteSpace", "isElementVisible", "isElementStyleVisibilityVisible", "getElementComputedStyle", "elementText", "elementMatchesText", "getElementLabels", "queryRole", "getAriaDisabled", "getAriaChecked", "getCheckedAllowMixed", "getAriaLevel", "getAriaSelected", "getAriaExpanded", "getAriaPressed", "getReadonly", "receivesPointerEvents", "getCSSContent", "setGlobalOptions", "query", "retarget", "elementState", "fill", "selectOptions", "focusNode", "checkElementStates", "checkElementIsStable", "previewNode", "expectHitTarget", "setupHitTargetInterceptor", "ariaLine"];
+const ORDER = ["cssContent.js", "stringUtils.js", "domUtils.js", "roleUtils.js", "selectorUtils.js", "roleSelectorEngine.js", "seen.js", "query.js", "guard.js", "actionability.js"];
+/** What the driver calls: Playwright's functions, OmniQA's query.js and seen.js (an element by what a user sees of it) and the ported actionability.js. */
+const API = ["getAriaRole", "getElementAccessibleName", "getElementAccessibleNameText", "getElementAccessibleDescription", "isElementHiddenForAria", "isElementIgnoredForAria", "beginAriaCaches", "endAriaCaches", "beginDOMCaches", "endDOMCaches", "cacheNormalizedWhitespaces", "normalizeWhiteSpace", "isElementVisible", "isElementStyleVisibilityVisible", "getElementComputedStyle", "elementText", "elementMatchesText", "getElementLabels", "queryRole", "getAriaDisabled", "getAriaChecked", "getCheckedAllowMixed", "getAriaLevel", "getAriaSelected", "getAriaExpanded", "getAriaPressed", "getReadonly", "receivesPointerEvents", "getCSSContent", "setGlobalOptions", "seen", "query", "retarget", "elementState", "fill", "selectOptions", "focusNode", "checkElementStates", "checkElementIsStable", "previewNode", "expectHitTarget", "setupHitTargetInterceptor", "ariaLine"];
 
 let cached: string | undefined;
 

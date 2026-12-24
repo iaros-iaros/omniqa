@@ -8,7 +8,7 @@ import { coverageText } from "./commands/coverage.ts";
 import { collectStatus, planStateText, renderRun, renderStatus, schemeStateText, syncLine } from "./commands/status.ts";
 import { endpointGroups } from "./knowledge.ts";
 import { reviewPage, type ReviewPage } from "./commands/plan-review.ts";
-import { HEAL_LOG, reason, RUN_REPORT, type JsonReport } from "./commands/test.ts";
+import { HEAL_LOG, healLines, reason, RUN_REPORT, type JsonReport } from "./commands/test.ts";
 import { loadSkill } from "./skills.ts";
 import { readVisualFiles, tryVisual, writeVisual } from "./visual.ts";
 
@@ -167,7 +167,7 @@ export async function createQaAgent(o: QaOptions): Promise<QaAgent> {
       }
     }
     // The heal log is the last omniqa test's: a run that wrote another report (a sync's, the writer's) made none of it.
-    const heals = own(RUN_REPORT) && run.report === RUN_REPORT ? (await readFile(join(o.cwd, HEAL_LOG), "utf8").catch(() => "")).trim() : "";
+    const heals = own(RUN_REPORT) && run.report === RUN_REPORT ? healLines(await readFile(join(o.cwd, HEAL_LOG), "utf8").catch(() => "")).heals : "";
     if (heals !== "") lines.push("Heal log:", heals);
     return lines.join("\n");
   }

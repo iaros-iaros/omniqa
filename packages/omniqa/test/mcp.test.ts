@@ -198,7 +198,7 @@ test("a browser session authors a test: do and assert record, a failed step stay
   assert.match(opened, /^opened staging \(http:\/\/127\.0\.0\.1:\d+\) on desktop as a guest; title "guest can add to cart"; explore on; deny: \/about\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
   assert.equal(await c.fails("omniqa_open"), "a browser session is already open; call omniqa_close first");
   const did = await c.text("omniqa_do", { intent: 'click "Add to cart"' });
-  assert.match(did, /^omniqa: recorded step 1 \("click \\"Add to cart\\""\) on desktop: 2 model calls\n1\. click role button "Add to cart"\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  assert.match(did, /^omniqa: recorded step 1 \("click \\"Add to cart\\""\) on desktop: 2 model calls\n1\. click button "Add to cart"\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
   assert.equal(await c.fails("omniqa_do", { intent: 'click "Nonexistent"' }), 'blocked at step 2 ("click \\"Nonexistent\\"") on desktop: nothing on the page matches Nonexistent');
   // An assert that was given time for a slow result keeps it in the spec.
   assert.equal(await c.text("omniqa_assert", { claim: "the cart shows one item", timeout: 2_000 }), 'omniqa: verified step 3 ("the cart shows one item") on desktop: "Cart: 1 item" (1 model call)\nholds: "Cart: 1 item"');

@@ -8,7 +8,7 @@ import type { Act, Agent, Picture } from "@omniqa/core";
  */
 
 /** A step as the agent reports it: `omniqa: planned step 2 ("click \"Add\"") on desktop: 2 model calls`. The verb, the number, the step's words. */
-export const STEP = /^omniqa: (planned|verified|re-verified|healed|recorded the reactions of|recorded) step (\d+) \("((?:[^"\\]|\\.)*)"\)/;
+export const STEP = /^omniqa: (planned|verified|re-verified|healed|recorded the reactions of|recorded|converted) step (\d+) \("((?:[^"\\]|\\.)*)"\)/;
 
 export interface Frame {
   /** The step the frame is of; none for the page as a test ended outside its steps. */
@@ -154,8 +154,8 @@ export function createFilm(o: FilmOptions): {
     agent: (agent) => ({ do: step("do", (words) => agent.do(words)), assert: (claim, options) => step("assert", (words) => agent.assert(words, options))(claim), ask: (question) => agent.ask(question) }),
     noted(message) {
       const verb = STEP.exec(message)?.[1];
-      // A step whose recording only gained its reactions was still replayed.
-      if (running !== undefined && verb !== undefined && verb !== "recorded the reactions of") running.how = verb;
+      // A step whose recording only gained its reactions, or was converted from an earlier version's, was still replayed.
+      if (running !== undefined && verb !== undefined && verb !== "recorded the reactions of" && verb !== "converted") running.how = verb;
     },
     console: (type, text) => keep(lines, { type, text: o.redact(text) }, CONSOLE),
     network: (method, url, status, failure) => keep(network, { method, url: o.redact(url), ...(status === undefined ? {} : { status }), ...(failure === undefined ? {} : { failure: o.redact(failure) }) }, NETWORK),

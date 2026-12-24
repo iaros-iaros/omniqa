@@ -5,7 +5,7 @@ import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
 import { productForModels } from "./product.ts";
-import { appearedText, describeAction, describeEvidence, describeTarget, fingerprintHolds, gapped, normalizeText, readAppeared, sameTarget, stepKey, targetName, VERBS, type Action, type Appeared, type Reaction, type RecordingStore, type Target, type Verb } from "./recording.ts";
+import { appearedText, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, fingerprintHolds, gapped, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, stepKey, targetName, VERBS, type Action, type Appeared, type Reaction, type RecordingStore, type Seen, type SeenFrame, type Verb } from "./recording.ts";
 
 /** One row of the numbered element table the executor sees. */
 export interface SnapshotElement {
@@ -194,15 +194,16 @@ export interface Engine {
   snapshot(): Promise<Snapshot>;
   /** The screen as the user sees it, scaled down so that its long edge is at most `maxEdge` pixels. The agent asks again with a shorter edge while the image's base64 is over MAX_SCREENSHOT_BYTES, so each call sizes the image, and its scale, to the edge it is given. */
   screenshot(maxEdge: number): Promise<Screenshot>;
-  /** Execute a decision against the element it names and return the action to record, with locator candidates. Its x and y arrive in page units (the agent has divided the model's point by the screenshot's scale); a point that does not land on the element throws PointRefused before anything runs, the point given back at the last screenshot's scale, so perform must follow the screenshot the decision was planned on. */
+  /** Execute a decision against the element it names and return the action to record, with what a user sees of that element (`Action.seen`). Its x and y arrive in page units (the agent has divided the model's point by the screenshot's scale); a point that does not land on the element throws PointRefused before anything runs, the point given back at the last screenshot's scale, so perform must follow the screenshot the decision was planned on. */
   perform(decision: Decision, snapshot: Snapshot): Promise<Action>;
   /**
    * Re-execute a recorded action. Throws ReplayMiss when it cannot find the element. `before` is called when the action lands: once
    * its element is there and takes it, right before anything is done to it, and again where the action is tried again. An assert
    * counts from the page as it is then: what came while the engine waited for the element is none of the action's doing. With an
-   * engine that does not call it, an assert counts from the page the step began on.
+   * engine that does not call it, an assert counts from the page the step began on. An action of an earlier version's recording,
+   * found by its locator candidates, is answered as this version keeps it (`converted`): the agent writes it in the old one's place.
    */
-  replay(action: Action, before?: () => Promise<unknown>): Promise<void>;
+  replay(action: Action, before?: () => Promise<unknown>): Promise<Action | void>;
   /**
    * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action whose
    * recording waited for the page. Throws ReplayMiss when the element has not come by then; one that is still disabled is left
@@ -210,11 +211,12 @@ export interface Engine {
    */
   ready?(action: Action, ms: number): Promise<void>;
   /**
-   * For each recorded action, in order, the `ref` of the row of `snapshot` its recorded locators find on the page as it is, whatever
-   * that row's words are today: undefined for an action without targets, where no candidate finds one element, and where that element
-   * is no row of this snapshot. Asked before each decision of a step that has a recording: the table has no css path, so an executor
-   * shown one could only guess which row it is. A hint: an engine that cannot say fails no step. One without it (a native app) is
-   * not asked, and the executor is shown the recording alone.
+   * For each recorded action, in order, the `ref` of the row of `snapshot` its element is on the page as it is, as a replay would
+   * find it: undefined for an action without an element, where the lookup finds none, and where that element is no row of this
+   * snapshot. Asked before each decision of a step that has a recording: an executor shown the recording alone could only guess
+   * which row a line means, and an action on that row is the recorded one, which no comparison of two descriptions can say of
+   * one among several alike. A hint: an engine that cannot say fails no step. One without it (a native app) is not asked, and the
+   * executor is shown the recording alone.
    */
   finds?(actions: Action[], snapshot: Snapshot): Promise<(string | undefined)[]>;
   /** Whether a request the page made since the last action has no answer yet: the page is still working on it. An engine without it (a native app's requests are not seen) is not asked. */
@@ -336,8 +338,8 @@ export const REVIEWER_SYSTEM = `You review a self-healing end-to-end test. A rec
 "test-rot": the product still offers the same behavior; only labels, structure or locators changed, and the new actions achieve the step's intent. The new recording replaces the old one.
 "behavior-changed": the intended behavior is gone or works differently; the test must fail so a human looks at the product.
 "unsure": the evidence does not settle it; the test fails and asks for a human.
-Each action names its element by every locator that finds it (its role and name, its text, its css path from the page's body), and a line under the re-planned actions says whether a recorded locator still finds an element the re-plan acted on.
-An element the re-plan acted on is the recorded one only where the evidence shows it: a recorded locator that still finds it, or knowledge that says so. A control that only resembles the recorded one, under other words in another place of the page, is another control: where the control the step names is gone and the re-plan reached the step's goal through another, the product lost a control, which is "behavior-changed" however alike the two are. Say what the evidence shows, and never that an element was renamed, moved or removed unless it shows that.
+Each action names its element as a user sees it: its role and its words, what tells it from others that read the same (the words beside it, its place among them, its place in a list), the heading it stands under and the part of the page it is in. A recording of an earlier version, and one of a native app, names it by the locators that found it. A line under the re-planned actions says whether an element the re-plan acted on is the one a recorded action names, as a lookup on the page found it, or stands where that one stood under other words.
+An element the re-plan acted on is the recorded one only where the evidence shows it: that line, or knowledge that says so. A control that only resembles the recorded one, under other words in another place of the page, is another control: where the control the step names is gone and the re-plan reached the step's goal through another, the product lost a control, which is "behavior-changed" however alike the two are. Say what the evidence shows, and never that an element was renamed, moved or removed unless it shows that.
 Be conservative: a step that no longer completes, or completes something different, is not test rot. Answer as JSON with the verdict and a two-sentence reasoning.`;
 
 export const VERIFIER_SYSTEM = `You verify a claim about the current web page for an end-to-end test. You see a screenshot of the page as it is on screen, the page's url and title, its interactive elements and its visible text; the url and title count as visible evidence, so a claim about the page's address or about which page is shown is proven by them. The element table counts as visible evidence too: a textbox's value, a checkbox's state, a link's target and an element's label are what the page shows, not hidden metadata. The screenshot decides for quotes of the page's text: one whose words the screenshot does not show (behind a dialog, covered, cut off) does not prove a claim, while the url, the title and the table's own attributes (a field's value, a checkbox's state, a link's target, a label) still count.
@@ -403,7 +405,7 @@ export function mutates(decision: Decision, element: SnapshotElement | undefined
 export function actionMutates(action: Action): boolean {
   if (!READ_ONLY_VERBS.has(action.verb)) return true;
   if (action.verb !== "click") return false;
-  return !(action.targets?.some((t) => t.kind === "role" && t.role === "link") || action.fingerprint?.tag === "a");
+  return !(action.seen?.role === "link" || action.seen?.type === "a" || action.targets?.some((t) => t.kind === "role" && t.role === "link") || action.fingerprint?.tag === "a");
 }
 
 /** Percent escapes resolved, each run on its own: one that is no UTF-8 is read byte by byte, a `%` that starts none stays, and the older `%u0061` is read as some servers still read it. */
@@ -472,10 +474,11 @@ export function deniedBy(deny: string[], texts: (string | undefined)[]): string 
   return patterns.find((pattern) => read.some((t) => t.includes(pattern.toLowerCase())));
 }
 
-/** What a recorded action touches: the url it navigates to, every target's text or name, and the fingerprint text. */
+/** What a recorded action touches: the url it navigates to, its element's words (every target's text or name and the fingerprint text of an earlier version's recording), and what a key it presses sends. */
 export function actionTexts(action: Action): string[] {
   const texts: string[] = [];
   if (action.verb === "navigate" && action.value !== undefined) texts.push(action.value);
+  if (action.seen !== undefined) texts.push(action.seen.name);
   for (const target of action.targets ?? []) texts.push(target.kind === "role" ? target.name : target.value);
   if (action.fingerprint !== undefined) texts.push(action.fingerprint.text);
   texts.push(...(action.sends ?? []));
@@ -563,30 +566,49 @@ function numbered(actions: Action[], describe: (action: Action, index: number) =
   return actions.length === 0 ? ["none"] : actions.map((a, i) => `${i + 1}. ${describe(a, i)}`);
 }
 
-/** An action with every candidate that finds its element, where `describeAction` names the first alone. */
+/** An action with all that names its element: where it stands, too, and of an earlier version's recording every candidate, where `describeAction` names the first alone. */
 function withLocators(action: Action): string {
+  if (action.seen !== undefined) return `${action.verb} ${describeSeen(action.seen, true)}${action.value === undefined ? "" : ` = ${JSON.stringify(action.value)}`}`;
   const rest = (action.targets ?? []).slice(1);
   return `${describeAction(action)}${rest.length === 0 ? "" : ` (also ${rest.map(describeTarget).join(", ")})`}`;
 }
 
+/** Where an element stood, as `samePlace` compares it: the item of its list, else its named neighbours, else its number among those that read alike. */
+function stood(seen: Seen): string {
+  const kind = `the same kind of control, ${seen.type ?? seen.role}`;
+  if (seen.item !== undefined) return `${kind}, in item ${seen.item.nth} of the same list`;
+  if (`${seen.after ?? ""}${seen.before ?? ""}` !== "") return `${kind}, between the same neighbours`;
+  return seen.twin !== undefined ? `${kind}, the same one of ${seen.twin.of} that read alike` : `${kind}, with nothing but its words changed where it stands`;
+}
+
 /**
- * What code knows of each recorded element the re-plan did not act on as recorded: a recorded candidate still finds an element
- * the re-plan acted on (`sameTarget`, in the same frame), or none does. By names alone a look-alike elsewhere on the page read
- * as the recorded control relabelled: a header's link was removed, the one under the headline was clicked, and the step healed.
+ * What code knows of each recorded element the re-plan did not act on as recorded: an element the re-plan acted on is the one
+ * the recording names, as the lookup on the page found it (`plan` keeps such an element as the recording names it), or it
+ * stands where that one stood under other words (`samePlace`), or neither. Of an earlier version's recording: a recorded
+ * candidate still finds an element the re-plan acted on (`sameTarget`, in the same frame), or none does. By names alone a
+ * look-alike elsewhere on the page read as the recorded control relabelled: a header's link was removed, the one under the
+ * headline was clicked, and the step healed.
  * ponytail: whether the recorded element is still on the page is not looked up (a fresh plan has acted by now, and the page may be
  * another); an engine probe before the first planned action if a reviewer needs to tell a removed control from one the executor passed over.
  */
 function ties(recorded: Action[], replanned: Action[]): string[] {
-  const acted = [...replanned.entries()].filter(([, p]) => (p.targets ?? []).length > 0);
+  const acted = [...replanned.entries()].filter(([, p]) => p.seen !== undefined || (p.targets ?? []).length > 0);
   if (acted.length === 0) return [];
   return recorded.flatMap((r, i) => {
     const was = r.targets ?? [];
-    if (was.length === 0 || replanned.some((p) => sameAction(r, p))) return [];
+    if ((r.seen === undefined && was.length === 0) || replanned.some((p) => sameAction(r, p))) return [];
     for (const [j, p] of acted) {
-      const shared = (r.frame ?? []).join("\n") === (p.frame ?? []).join("\n") ? was.filter((t) => (p.targets as Target[]).some((n) => sameTarget(t, n))) : [];
+      if (!isDeepStrictEqual(r.frame ?? [], p.frame ?? [])) continue;
+      // The plan keeps an element the recorded lookup found as the recording names it (`plan`), so the two descriptions are one.
+      if (r.seen !== undefined && p.seen !== undefined && sameSeen(r.seen, p.seen)) return [`The element re-planned action ${j + 1} acted on is the one recorded action ${i + 1} names: ${describeSeen(r.seen, true)}.`];
+      const shared = was.filter((t) => (p.targets ?? []).some((n) => sameTarget(t, n)));
       if (shared.length > 0) return [`The element re-planned action ${j + 1} acted on is still found by a locator of recorded action ${i + 1}: ${shared.map(describeTarget).join(", ")}.`];
     }
-    return [`No element the re-plan acted on is found by a locator of recorded action ${i + 1}.`];
+    for (const [j, p] of acted) {
+      if (r.seen === undefined || p.seen === undefined || !isDeepStrictEqual(r.frame ?? [], p.frame ?? []) || !samePlace(r.seen, p.seen)) continue;
+      return [`The element re-planned action ${j + 1} acted on stands where the element of recorded action ${i + 1} stood (${stood(r.seen)}); it reads ${JSON.stringify(p.seen.name)}, and the recorded one read ${JSON.stringify(r.seen.name)}.`];
+    }
+    return [r.seen === undefined ? `No element the re-plan acted on is found by a locator of recorded action ${i + 1}.` : `No element the re-plan acted on is the one recorded action ${i + 1} names, or stands where it stood.`];
   });
 }
 
@@ -595,8 +617,9 @@ function ties(recorded: Action[], replanned: Action[]): string[] {
  * it, and by its words where no locator holds any. One of several controls alike is recorded by its test id or its place in the page
  * alone, and the table shows neither. An action the step has done is marked, and one taken marks one recorded. By their number alone
  * the menu a phone opens first would pass for the link behind it, and the step could end before the link was clicked. Done is an
- * action on an element a recorded locator finds, whatever that element reads today (`placeOf`): a line left open after the click on
- * a list's new first item reads as still to do, on the neighbour that has the old words.
+ * action on the element a recorded action names or on the one that stands where it stood, whatever that reads today (`sameAction`
+ * by the place alone): a line left open after the click on a list's new first item reads as still to do, on the neighbour that has
+ * the old words.
  * An action still to do names the row its locators find now (`rows`, by their refs), and its words are then said to be the recorded
  * ones. On a list that has a new first item the old words are a neighbour's: shown those and a css path alone, an executor took the
  * neighbour in five tries of twelve, and in three it reasoned about which row was meant until its answer was cut off.
@@ -607,11 +630,11 @@ function recordedLines(recorded: Action[], taken: Action[], snapshot: Snapshot, 
   const left = taken.filter((a) => !PASSIVE.has(a.verb));
   let told = "";
   const lines = numbered(recorded, (was, i) => {
-    const at = left.findIndex((a) => sameAction(placeOf(was), a));
+    const at = left.findIndex((a) => sameAction(was, a, true));
     if (at !== -1) left.splice(at, 1);
     const row = at === -1 ? snapshot.elements.find((e) => e.ref === rows[i]) : undefined;
-    if (row !== undefined) told = `; a line's "now" is the row its recorded locators find on this page`;
-    const words = targetName(was.targets ?? []) === undefined ? (was.fingerprint?.text ?? "") : "";
+    if (row !== undefined) told = `; a line's "now" is the row its recording finds on this page`;
+    const words = was.seen !== undefined || targetName(was.targets ?? []) !== undefined ? "" : (was.fingerprint?.text ?? "");
     const named = words === "" ? "" : ` (named ${JSON.stringify(words)}${row === undefined ? "" : " when recorded"})`;
     return `${withLocators(was)}${named}${at === -1 ? "" : " | done already"}${row === undefined ? "" : ` | now ${row.ref} ${JSON.stringify(row.name)}`}`;
   });
@@ -668,7 +691,7 @@ const ON_ELEMENT = new Set<Decision["verb"]>([...NEEDS_REF, "press"]);
 
 /** The controls a click and a check both select: by role, or an input by its type. */
 const TOGGLED = new Set(["radio", "checkbox", "switch", "menuitemradio", "menuitemcheckbox"]);
-const toggled = (a: Action): boolean => (a.targets ?? []).some((t) => t.kind === "role" && TOGGLED.has(t.role)) || (a.fingerprint?.tag === "input" && TOGGLED.has(a.fingerprint.attrs?.type ?? ""));
+const toggled = (a: Action): boolean => (a.seen !== undefined && (TOGGLED.has(a.seen.role) || /^input:(?:radio|checkbox)$/.test(a.seen.type ?? ""))) || (a.targets ?? []).some((t) => t.kind === "role" && TOGGLED.has(t.role)) || (a.fingerprint?.tag === "input" && TOGGLED.has(a.fingerprint.attrs?.type ?? ""));
 /** The same verb, or a click where a check was recorded (and the reverse) on a radio or a checkbox: a model takes either for "select", and both select it. What the page did in answer is still held to the recording. */
 const sameVerb = (recorded: Action, planned: Action): boolean => recorded.verb === planned.verb || ([recorded, planned].every((a) => (a.verb === "click" || a.verb === "check") && toggled(a)));
 
@@ -676,31 +699,27 @@ const sameVerb = (recorded: Action, planned: Action): boolean => recorded.verb =
 const valueRead = (a: Action): string | undefined => (a.verb === "click" ? undefined : a.verb === "check" ? (a.value === "off" ? "off" : undefined) : a.value);
 
 /**
- * True when an action the executor just performed is the recorded one, as replay would have found it: same verb (sameVerb), value (valueRead) and frame,
- * and a recorded candidate is among the candidates that resolve to the chosen element now (a role candidate by role and name), its
- * fingerprint holding the way replay checks it (tag and attributes for a role candidate, the text too for any other).
+ * True when an action the executor just performed is the recorded one, as replay would have found it: same verb (sameVerb), value
+ * (valueRead) and frame, and the same element. A plan keeps an element the recorded lookup finds on the page as the recording names
+ * it, so two actions on one element name it alike (`sameSeen`). Of an earlier version's recording, and of a native app's: a recorded
+ * candidate is among the candidates that resolve to the chosen element now (a role candidate by role and name), its fingerprint
+ * holding the way replay checks it (tag and attributes for a role candidate, the text too for any other).
+ * `placeAlone` asks only whether the element acted on is where the recorded one was, whatever it reads today (`samePlace`; of an
+ * earlier version's recording, a recorded locator finds it): what the step has done of its recording is said by that. What the
+ * element reads is the reviewer's question, which a plan held to the whole action (`divergence` of the recording itself) is sent to.
  */
-export function sameAction(recorded: Action, planned: Action): boolean {
-  if (!sameVerb(recorded, planned) || valueRead(recorded) !== valueRead(planned) || (recorded.frame ?? []).join("\n") !== (planned.frame ?? []).join("\n")) return false;
+export function sameAction(recorded: Action, planned: Action, placeAlone = false): boolean {
+  if (!sameVerb(recorded, planned) || valueRead(recorded) !== valueRead(planned) || !isDeepStrictEqual(recorded.frame ?? [], planned.frame ?? [])) return false;
+  if (recorded.seen !== undefined || planned.seen !== undefined) return recorded.seen !== undefined && planned.seen !== undefined && (sameSeen(recorded.seen, planned.seen) || (placeAlone && samePlace(recorded.seen, planned.seen)));
   if (recorded.targets === undefined || planned.targets === undefined) return recorded.targets === planned.targets;
   const now = planned.targets;
-  const was = recorded.fingerprint;
+  const was = placeAlone ? undefined : recorded.fingerprint;
   const is = planned.fingerprint;
   return recorded.targets.some((t) => now.some((n) => sameTarget(t, n)) && (was === undefined || is === undefined || fingerprintHolds(t.kind === "role" ? { ...was, text: is.text } : was, is)));
 }
 
 /** Scrolling and waiting are how the executor got to an element, not what the step did. */
 const PASSIVE = new Set<Verb>(["scroll", "wait"]);
-
-/**
- * A recorded action by its place alone: `sameAction` then asks only whether a recorded locator finds the element that was acted on,
- * whatever it reads today. What the step has done of its recording is said by that. What the element reads is the reviewer's
- * question, which a plan held to the whole action (`divergence` of the recording itself) is sent to.
- * ponytail: by the locators the two actions share. A card recorded by its place and acted on today by words that one element inside
- * it shows (or the other way round) shares none, and is not seen as done, as before: the row `Engine.finds` answered, kept beside
- * the plan, if a step is asked on for that.
- */
-const placeOf = (recorded: Action): Action => ({ ...recorded, fingerprint: undefined });
 
 const REACTED: Record<Exclude<Reaction, "none">, string> = { address: "changed the page's address", screen: "changed what is on screen" };
 
@@ -710,15 +729,15 @@ const unanswered = (action: Action, was: Exclude<Reaction, "none">): string => `
 /**
  * The first action a fresh plan does not repeat, as `action 2: <planned> instead of <recorded>` (scroll and wait aside), or undefined when it
  * repeats the recording. One the page did not answer as it did when recorded is no repeat: a plan held to its recording ends at such an
- * action, and only a device's first run, which is held to nothing, brings one here.
+ * action, and only a device's first run, which is held to nothing, brings one here. `placeAlone` as in `sameAction`.
  */
-export function divergence(recorded: Action[], planned: Action[]): string | undefined {
+export function divergence(recorded: Action[], planned: Action[], placeAlone = false): string | undefined {
   const was = recorded.filter((a) => !PASSIVE.has(a.verb));
   const now = planned.filter((a) => !PASSIVE.has(a.verb));
   for (let i = 0; i < Math.max(was.length, now.length); i++) {
     const r = was[i];
     const p = now[i];
-    if (r !== undefined && p !== undefined && sameAction(r, p)) {
+    if (r !== undefined && p !== undefined && sameAction(r, p, placeAlone)) {
       if (p.reaction !== "none" || r.reaction === undefined || r.reaction === "none") continue;
       return `action ${i + 1}: ${unanswered(p, r.reaction)}`;
     }
@@ -730,7 +749,7 @@ export function divergence(recorded: Action[], planned: Action[]): string | unde
 /** `navigate "url"`, `press "Enter"`, `fill "Email"`: the decision as a refusal names it. */
 const describeDecision = (decision: Decision, element: SnapshotElement | undefined) => (element !== undefined ? `${decision.verb} ${JSON.stringify(element.name)}` : decision.value === "" ? decision.verb : `${decision.verb} ${JSON.stringify(decision.value)}`);
 
-type Outcome = { status: "done" | "blocked" | "budget"; actions: Action[]; reason?: string; /** Set when the block came from the deny list: the reviewer is never asked. */ denied?: string; /** The budget ran out after a failed action: what failed last. */ lastError?: string };
+type Outcome = { status: "done" | "blocked" | "budget"; actions: Action[]; /** The recording the plan was held to, as this version keeps it where the plan acted on its elements (`plan`). */ recorded?: Action[]; reason?: string; /** Set when the block came from the deny list: the reviewer is never asked. */ denied?: string; /** The budget ran out after a failed action: what failed last. */ lastError?: string };
 
 function diff(before: Action[], after: Action[]): string[] {
   const old = before.map(describeAction);
@@ -995,7 +1014,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   const acted = (action: Action): void => {
     if (!PASSIVE.has(action.verb)) starting = false;
     if (action.verb === "wait") patient = true;
-    else if (action.targets !== undefined) patient = false;
+    else if (onElement(action)) patient = false;
   };
 
   /** Whether this is the test's first run on this project and it has recorded nothing of its own for the step: what the store gives is the default project's, made on another device. */
@@ -1005,11 +1024,16 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * Plans the step on the page as it is, `taken` done already. The executor is shown how the step was recorded, with the row each of
    * its actions is on now, and an action that repeats the recording is held to its reaction; with a `borrowed` one (`borrows`) it keeps
    * the reaction it gets. `previous` is the page the last of `taken` was done on, where the executor needs to know what that did.
+   * An action on the row a recorded action's element is on (`Engine.finds`) is on that element: it is kept as the recording names
+   * it, so the two read as one action wherever they are compared; and a recorded action of an earlier version takes what the engine
+   * sees of the element in place of its locators. The outcome's `recorded` is the recording as the plan leaves it.
    */
-  async function plan(intent: string, taken: Action[], recorded: Action[] = [], borrowed = false, previous?: Snapshot): Promise<Outcome> {
+  async function plan(intent: string, taken: Action[], reference: Action[] = [], borrowed = false, previous?: Snapshot): Promise<Outcome> {
     const actions = [...taken];
+    const recorded = [...reference];
     /** The recorded actions a fresh one is held to, in order, scrolls and waits aside: as a plan is compared with its recording. */
-    const held = recorded.filter((a) => !PASSIVE.has(a.verb));
+    const held = (): Action[] => recorded.filter((a) => !PASSIVE.has(a.verb));
+    const out = (outcome: Outcome): Outcome => ({ ...outcome, recorded });
     let lastError: string | undefined;
     if (running !== undefined) running.lastError = () => lastError;
     let knowledge: string[] | undefined;
@@ -1031,14 +1055,14 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const onDeniedPage = deniedBy(deny, [snapshot.url]);
       if (onDeniedPage !== undefined) {
         const reason = `acting on ${snapshot.url} ${forEnvironment(onDeniedPage)}`;
-        return { status: "blocked", actions, reason, denied: reason };
+        return out({ status: "blocked", actions, reason, denied: reason });
       }
       const { width, height } = pngSize(shot.png);
       // Asked for each decision, of the table it reads: a ref is another row's once the page has changed.
       const rows = recorded.length === 0 ? undefined : await engine.finds?.(recorded, snapshot).catch(() => undefined);
       const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }, recorded, rows), schema: DECISION_SCHEMA, images: [shot.png] });
-      if (decision.verb === "done") return { status: "done", actions };
-      if (decision.verb === "blocked") return { status: "blocked", actions, reason: decision.reason };
+      if (decision.verb === "done") return out({ status: "done", actions });
+      if (decision.verb === "blocked") return out({ status: "blocked", actions, reason: decision.reason });
       if (decision.verb === "search") {
         if (o.search === undefined) {
           lastError = "knowledge search is not available: run omniqa ingest or omniqa crawl, then omniqa index";
@@ -1055,13 +1079,13 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         continue;
       }
       const refused = readOnly && mutates(decision, element) ? readOnlyRefusal(describeDecision(decision, element)) : denial(decision, element, snapshot.url);
-      if (refused !== undefined) return { status: "blocked", actions, reason: refused, denied: refused };
+      if (refused !== undefined) return out({ status: "blocked", actions, reason: refused, denied: refused });
       // Enter in a field sends its form as a click on the form's button does: judged by that button and the form's address.
       const sends = deny.length > 0 && decision.verb === "press" && /(^|\+)(Numpad)?Enter$/i.test(decision.value) ? ((await engine.submits?.(decision.ref, snapshot)) ?? []) : [];
       const sent = sends.find((text) => deniedBy(deny, [text]) !== undefined);
       if (sent !== undefined) {
         const reason = `${describeDecision(decision, element)} sends its form by ${JSON.stringify(sent)}, which ${forEnvironment(deniedBy(deny, [sent]) as string)}`;
-        return { status: "blocked", actions, reason, denied: reason };
+        return out({ status: "blocked", actions, reason, denied: reason });
       }
       // An action the page already answered, answered again, is held back once. On a wizard whose every page has a Next, an
       // executor took the Next of each new page for the step's own until the budget ran out, and the test written from that
@@ -1069,7 +1093,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // answers the action again and it runs. A recording that holds the repeat is the reference, and nothing is asked.
       const same = `${decision.verb} ${element?.role ?? ""} ${JSON.stringify(element?.name ?? "")} ${valueRead({ verb: decision.verb, value: decision.value }) ?? ""}`;
       const did = answered.get(same);
-      if (did !== undefined && !asked.has(same) && held[actions.filter((a) => !PASSIVE.has(a.verb)).length] === undefined) {
+      if (did !== undefined && !asked.has(same) && held()[actions.filter((a) => !PASSIVE.has(a.verb)).length] === undefined) {
         asked.add(same);
         lastError = `${describeDecision(decision, element)} was held back: this step has done it already, and it ${REACTED[did]}. A control of the same name on the page now belongs to the page that action led to. Answer done if the step is complete; answer the action again only if the step's words ask for it more than once.`;
         continue;
@@ -1108,8 +1132,16 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         continue;
       }
       if (sends.length > 0) action = { ...action, sends };
+      if (action.seen !== undefined && decision.ref !== "" && rows !== undefined) {
+        // The recorded action whose element is the row acted on: the one whose turn it is, else the first.
+        const turn = recorded.indexOf(held()[actions.filter((a) => !PASSIVE.has(a.verb)).length] as Action);
+        const row = turn !== -1 && rows[turn] === decision.ref ? turn : rows.indexOf(decision.ref);
+        const named = recorded[row];
+        if (named?.seen !== undefined) action = { ...action, seen: named.seen, ...(named.frame === undefined ? {} : { frame: named.frame }) };
+        else if (named !== undefined) recorded[row] = convertedAt(named, action.seen, (action.frame ?? []) as SeenFrame[]);
+      }
       if (!PASSIVE.has(action.verb)) {
-        const was = held[actions.filter((a) => !PASSIVE.has(a.verb)).length];
+        const was = held()[actions.filter((a) => !PASSIVE.has(a.verb)).length];
         action = { ...action, reaction: await reacted(action, snapshot, !borrowed && was !== undefined && sameAction(was, action) ? was.reaction : undefined) };
         if (action.reaction !== undefined && action.reaction !== "none") answered.set(same, action.reaction);
       }
@@ -1127,14 +1159,15 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // which the comparison then took for a change; and every step cost a call to hear "done". Where the product now needs one
       // more action here, the next step meets the page as that leaves it, and is healed there. A recording that ended in a wait is
       // repeated with that wait: the executor is asked whether the page still works, or an assert that comes next would look at once
-      // for a result the recorded run had stayed for. Repeated is said of the places (`placeOf`): an element that reads other words
-      // today (a list's new first item) is the reviewer's to judge, after the step, and the executor has no more to do on it either.
+      // for a result the recorded run had stayed for. Repeated is said of the places (`sameAction` by the place alone): an element
+      // that reads other words today (a list's new first item) is the reviewer's to judge, after the step, and the executor has no
+      // more to do on it either.
       // Asked there, it clicked a look-alike behind the dialog its click had closed in two tries of twelve.
-      if (held.length > 0 && (action.verb === "wait" || recorded.at(-1)?.verb !== "wait") && divergence(held.map(placeOf), actions) === undefined) return { status: "done", actions };
+      if (held().length > 0 && (action.verb === "wait" || recorded.at(-1)?.verb !== "wait") && divergence(held(), actions, true) === undefined) return out({ status: "done", actions });
       lastError = undefined;
       previous = snapshot;
     }
-    return { status: "budget", actions, reason: `step budget of ${budget} exhausted`, ...(lastError === undefined ? {} : { lastError }) };
+    return out({ status: "budget", actions, reason: `step budget of ${budget} exhausted`, ...(lastError === undefined ? {} : { lastError }) });
   }
 
   /** The actions as the recording keeps them: an account value in an element's words is a gap (the file is tracked). */
@@ -1144,29 +1177,32 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * Replays the actions, each held to its recorded reaction. `seen` is what replayed, with the reaction this run saw where none was
    * recorded; `miss` is the first action whose element was not found. Of a `borrowed` recording (`borrows`) it is also one that could not
    * be done on its element (a phone's closed menu may lie beside the screen, with its links in the page) and one the page did not
-   * answer: that one ran, so `seen` has it, and `before` is the page it ran on.
+   * answer: that one ran, so `seen` has it, and `before` is the page it ran on. `recorded` is the recording as the replay leaves
+   * it: an action of an earlier version's that it found once more, as the engine keeps it now (`Engine.replay`).
    * ponytail: an action that is looked at costs two reads of the screen more; on a device, where a read is slow, the read after one
    * action can serve as the one before the next.
    */
-  async function replay(actions: Action[], borrowed: boolean): Promise<{ seen: Action[]; miss?: { missAt: number; message: string; before?: Snapshot } }> {
+  async function replay(actions: Action[], borrowed: boolean): Promise<{ seen: Action[]; recorded: Action[]; miss?: { missAt: number; message: string; before?: Snapshot } }> {
     const seen: Action[] = [];
-    for (const [i, action] of actions.entries()) {
+    const recorded = [...actions];
+    for (let [i, action] of actions.entries()) {
       let before: Snapshot | undefined;
       try {
         // Its time comes before the page is read: work that ends meanwhile would pass for the answer to a click that did nothing.
         // A borrowed action's is the miss timeout: a phone's first run stood for three minutes before a link that phone keeps
         // behind its menu. The step is then planned, and the executor waits for a page that is still working as in any step it plans.
         const ms = borrowed ? missTimeout : workTimeout;
-        if (patient && action.targets !== undefined && engine.ready !== undefined) await waiting(ms, async () => engine.ready?.(action, ms));
+        if (patient && onElement(action) && engine.ready !== undefined) await waiting(ms, async () => engine.ready?.(action, ms));
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         // The step's first action that acts has the page counted once more when it lands: a chat said hello while the replay waited
         // for its message field, and the greeting passed for the reply.
         const work = engine.replay(action, starting && !PASSIVE.has(action.verb) ? count : undefined);
         // A wait is watched as the executor's is. The assert after it may be recorded anew (it was reworded, or its proof came no
         // more), and typing dots that came and went within the wait were missing from what it recorded.
-        await (action.verb === "wait" ? watched(work) : work);
+        const named = await (action.verb === "wait" ? watched(work) : work);
+        if (named !== undefined) recorded[i] = action = named;
       } catch (err) {
-        if (err instanceof ReplayMiss || borrowed) return { seen, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
+        if (err instanceof ReplayMiss || borrowed) return { seen, recorded, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
         throw err;
       }
       acted(action);
@@ -1175,10 +1211,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       } catch (err) {
         if (!borrowed || !(err instanceof NoReaction)) throw err;
         seen.push({ ...action, reaction: "none" });
-        return { seen, miss: { missAt: i, message: err.message, ...(before === undefined ? {} : { before }) } };
+        return { seen, recorded, miss: { missAt: i, message: err.message, ...(before === undefined ? {} : { before }) } };
       }
     }
-    return { seen };
+    return { seen, recorded };
   }
 
   /** What was done is the step's recording: of a step nobody recorded, or on a device's first run of one the default project's actions do not fit there (`misfit` says why). */
@@ -1215,11 +1251,16 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     }
   }
 
-  /** The reactions a passing run saw, written into a recording that has none yet, by the project that owns the step's actions. `seen` is `recorded`, action for action, with those reactions. */
+  /**
+   * What a passing run learned of a step's recording, written by the project that owns the step's actions: the reactions it saw
+   * where the recording has none yet, and of an earlier version's recording what a user sees of each element, in place of its
+   * locators. `seen` is `recorded`, action for action, with those.
+   */
   async function fill(n: number, intent: string, key: string, recorded: Action[], seen: Action[]): Promise<void> {
-    if (!seen.some((action, i) => action.reaction !== recorded[i]?.reaction) || store.owns?.(title, key) === false) return;
-    await store.set(title, key, { intent, actions: seen });
-    report(`omniqa: recorded the reactions of ${where(n, intent)}`);
+    const named = seen.some((action, i) => action.seen !== recorded[i]?.seen);
+    if ((!named && !seen.some((action, i) => action.reaction !== recorded[i]?.reaction)) || store.owns?.(title, key) === false) return;
+    await store.set(title, key, { intent, actions: kept(seen) });
+    report(named ? `omniqa: converted ${where(n, intent)}: its elements are kept by what a user sees of them` : `omniqa: recorded the reactions of ${where(n, intent)}`);
   }
 
   /** One `do` step: replay or plan, the reviewer where the recording no longer fits. */
@@ -1234,28 +1275,30 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         if (pattern !== undefined) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${describeAction(action)} ${forEnvironment(pattern)}`));
         if (readOnly && actionMutates(action)) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${readOnlyRefusal(describeAction(action))}`));
       });
-      const { seen, miss } = await replay(recorded, borrowed);
+      const { seen, recorded: current, miss } = await replay(recorded, borrowed);
       if (miss === undefined) return fill(n, intent, key, recorded, seen);
       if (!healOnMiss) {
         throw new Error(redact(`recording stale at ${where(n, intent)}: action ${miss.missAt + 1} ${describeAction(recorded[miss.missAt] as Action)} did not match (${miss.message}); ${howToExplore}`));
       }
       const missed = `replay missed action ${miss.missAt + 1}: ${miss.message}`;
       if (borrowed && running !== undefined) running.misfit = missed;
-      return review(n, intent, key, recorded, await plan(intent, seen, recorded, borrowed, miss.before), missed);
+      const outcome = await plan(intent, seen, current, borrowed, miss.before);
+      return review(n, intent, key, outcome.recorded ?? current, outcome, missed);
     }
     if (!o.explore) throw new Error(`no recording for ${where(n, intent)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
     // Replay off: the executor plans the step afresh on every run, under the same deny and read-only gates; the recording stays the
     // reference, so a plan that does not repeat it goes to the reviewer exactly as a replay miss does (the hidden-regression guard).
     const outcome = await plan(intent, [], recorded, borrowed);
     if (recorded === undefined) return record(n, intent, key, outcome);
-    const differs = divergence(recorded, outcome.actions);
+    const current = outcome.recorded ?? recorded;
+    const differs = divergence(current, outcome.actions);
     if (outcome.status !== "done" || differs !== undefined) {
-      return review(n, intent, key, recorded, outcome, `this run planned the step afresh and ${differs === undefined ? "repeated the recording without finishing the step" : `differs from the recording at ${differs}`}`);
+      return review(n, intent, key, current, outcome, `this run planned the step afresh and ${differs === undefined ? "repeated the recording without finishing the step" : `differs from the recording at ${differs}`}`);
     }
     // The plan repeats the recording: each recorded action takes the reaction of the planned one in its place, scrolls and waits aside.
     const fresh = outcome.actions.filter((a) => !PASSIVE.has(a.verb));
     let at = 0;
-    await fill(n, intent, key, recorded, recorded.map((action) => {
+    await fill(n, intent, key, recorded, current.map((action) => {
       if (PASSIVE.has(action.verb)) return action;
       const now = fresh[at++]?.reaction;
       return action.reaction !== undefined || now === undefined ? action : { ...action, reaction: now };

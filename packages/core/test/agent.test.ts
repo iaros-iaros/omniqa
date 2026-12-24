@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DevicePlatform, Role } from "../src/config.ts";
 import type { Models, ModelRequest } from "../src/model.ts";
-import { openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type StoredEntry, type Verb } from "../src/recording.ts";
+import { converted, openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type Seen, type StoredEntry, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
 import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, type Agent, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
@@ -270,7 +270,7 @@ test("the reviewer is shown every locator of the recorded element and of the one
   // Nothing was acted on (a blocked plan, a navigate): nothing to compare, and the outcome says the rest.
   assert.doesNotMatch(reviewerSees([header], []), /found by a locator/);
   assert.doesNotMatch(reviewerSees([header], [{ verb: "navigate", value: "/start" }]), /found by a locator/);
-  assert.match(REVIEWER_SYSTEM, /An element the re-plan acted on is the recorded one only where the evidence shows it: a recorded locator that still finds it, or knowledge that says so\./);
+  assert.match(REVIEWER_SYSTEM, /A line under the re-planned actions says whether an element the re-plan acted on is the one a recorded action names, as a lookup on the page found it, or stands where that one stood under other words\.\nAn element the re-plan acted on is the recorded one only where the evidence shows it: that line, or knowledge that says so\./);
   assert.match(REVIEWER_SYSTEM, /never that an element was renamed, moved or removed unless it shows that/);
 });
 
@@ -1170,7 +1170,7 @@ test("what a step has done of its recording is marked in each of the executor's 
 
 /** The heading over a step's recorded actions, as it is without a row beside any of them and with one. */
 const AS_RECORDED = "How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not or where the step's words describe another element; wait only while the page is still working):";
-const WITH_ROWS = 'How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not or where the step\'s words describe another element; wait only while the page is still working; a line\'s "now" is the row its recorded locators find on this page):';
+const WITH_ROWS = 'How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not or where the step\'s words describe another element; wait only while the page is still working; a line\'s "now" is the row its recording finds on this page):';
 /** The recorded actions as a prompt shows them, under their heading. */
 const howOf = (prompt: string): string[] => prompt.slice(prompt.indexOf("How this step was done"), prompt.indexOf("\nActions taken so far in this step:")).split("\n");
 
@@ -2571,4 +2571,161 @@ test("a project that replays another project's actions is held to their reaction
   assert.deepEqual(mobile.reports, []);
   const held = agentWith({ pages: [cartPage, cartPage], data: recorded("Add to cart"), owns: false, project: "mobile" });
   await assert.rejects(held.agent.do(INTENT), /^Error: behavior changed at step 1 \("add the product to the cart"\) on mobile: click text "Add to cart" changed nothing on the page; /);
+});
+
+// An element kept by what a user sees of it (`Action.seen`), as the web engine records it.
+
+const beside = (e: SnapshotElement | undefined): string => (e === undefined ? "" : `${e.role} ${e.name}`);
+const clickOn = (seen: Seen, more: Partial<Action> = {}): Action => ({ verb: "click", seen, ...more });
+const itemOf = (nth: number) => ({ nth, of: 3, lists: 1, row: 1, after: "", before: "", under: "Projects" });
+/** What the engine below keeps of a row: its role, its words and the rows beside it. */
+const seenOf = (snapshot: Snapshot, ref: string): Seen => {
+  const i = snapshot.elements.findIndex((e) => e.ref === ref);
+  const { role, name } = snapshot.elements[i] as SnapshotElement;
+  return { role, name, after: beside(snapshot.elements[i - 1]), before: beside(snapshot.elements[i + 1]) };
+};
+
+/**
+ * An engine that keeps what a user sees. `find` is its lookup, the row a recorded action's element is on a page: by its role and
+ * its words, and of an earlier version's action by the words of its fingerprint. A replay misses where it finds none, and answers
+ * an earlier version's action as it is kept now. Pages advance one state per action.
+ */
+function seenEngine(pages: Snapshot[], find: (action: Action, snapshot: Snapshot) => SnapshotElement | undefined = (action, snapshot) => snapshot.elements.find((e) => (action.seen !== undefined ? e.role === action.seen.role && e.name === action.seen.name : e.name === action.fingerprint?.text))) {
+  let current = 0;
+  const replayed: Action[] = [];
+  const at = () => pages[Math.min(current, pages.length - 1)] as Snapshot;
+  const engine: Engine = {
+    async snapshot() { return at(); },
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    async perform(decision, snapshot) {
+      const action: Action = { verb: decision.verb as Verb };
+      if (decision.ref !== "") action.seen = seenOf(snapshot, decision.ref);
+      if (decision.value !== "") action.value = decision.value;
+      current++;
+      return action;
+    },
+    async replay(action) {
+      replayed.push(action);
+      const row = action.seen === undefined && action.targets === undefined ? undefined : find(action, at());
+      if (row === undefined && (action.seen !== undefined || action.targets !== undefined)) throw new ReplayMiss(action.seen === undefined ? "no candidate matched" : `no ${action.seen.role} reads ${JSON.stringify(action.seen.name)}`);
+      const kept = row !== undefined && action.seen === undefined ? converted(action, seenOf(at(), row.ref), []) : undefined;
+      current++;
+      return kept;
+    },
+    finds: async (actions, snapshot) => actions.map((action) => find(action, snapshot)?.ref),
+  };
+  return { engine, replayed };
+}
+
+const ADD: Seen = { role: "button", name: "Add to cart", after: "", before: "link Checkout" };
+const done = page([], "Cart: 1 item");
+
+test("a step is recorded by what a user sees of its element and replayed by that; under other words the replay misses in the lookup's words and the heal is said in a user's", async () => {
+  const first = agentWith({ pages: [], engine: seenEngine([cartPage, done]).engine, script: { executor: [d("click", "e1"), d("done")] } });
+  await first.agent.do(INTENT);
+  assert.deepEqual(first.data.t?.[KEY], { intent: INTENT, actions: [{ verb: "click", seen: ADD, reaction: "screen" }] });
+  const again = agentWith({ pages: [], engine: seenEngine([cartPage, done]).engine, data: structuredClone(first.data) });
+  await again.agent.do(INTENT);
+  assert.deepEqual([again.calls.length, again.reports, again.data], [0, [], first.data], "a replay asks no model and writes nothing");
+  const renamed = [page([el("e1", "button", "Add to basket"), el("e2", "link", "Checkout")]), done];
+  const healed = agentWith({ pages: [], engine: seenEngine(renamed).engine, data: structuredClone(first.data), script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "the button was renamed" }] } });
+  await healed.agent.do(INTENT);
+  assert.deepEqual(healed.reports[0]?.split("\n").slice(1), ['  replay missed action 1: no button reads "Add to cart"', '  - click button "Add to cart"', '  + click button "Add to basket"']);
+  assert.deepEqual((healed.data.t![KEY] as DoEntry).actions, [{ verb: "click", seen: { ...ADD, name: "Add to basket" }, reaction: "screen" }]);
+  // The reviewer reads both as a user sees them, and that the new one stands where the recorded one stood.
+  const prompt = healed.calls.find((c) => c.role === "reviewer")!.request.prompt;
+  assert.match(prompt, /^Recorded actions \(replay missed action 1: no button reads "Add to cart"\):\n1\. click button "Add to cart"\nRe-planned actions on the current page:\n1\. click button "Add to basket"\nThe element re-planned action 1 acted on stands where the element of recorded action 1 stood \(the same kind of control, button, between the same neighbours\); it reads "Add to basket", and the recorded one read "Add to cart"\.\nRe-plan outcome: done$/m);
+});
+
+test("a recording an earlier version made by locators is converted by the run that replays it: found once more by them, kept by what a user sees, with no model asked; a project that does not own the step writes nothing", async () => {
+  const run = (data: Record<string, Record<string, Entry>>, owns?: boolean) => agentWith({ pages: [], engine: seenEngine([cartPage, done]).engine, data, ...(owns === undefined ? {} : { owns }) });
+  const first = run(recorded("Add to cart", "address"));
+  await first.agent.do(INTENT);
+  assert.deepEqual(first.data.t?.[KEY], { intent: INTENT, actions: [{ verb: "click", seen: ADD, reaction: "address" }] }, "its reaction and whatever else it holds stay");
+  assert.deepEqual([first.calls.length, first.reports], [0, ['omniqa: converted step 1 ("add the product to the cart"): its elements are kept by what a user sees of them']]);
+  const second = run(structuredClone(first.data));
+  await second.agent.do(INTENT);
+  assert.deepEqual([second.reports, second.data], [[], first.data]);
+  // One written before reactions were kept gains both at once, in one line.
+  const bare = run(recorded("Add to cart", null));
+  await bare.agent.do(INTENT);
+  assert.deepEqual([bare.data.t?.[KEY], bare.reports.length], [{ intent: INTENT, actions: [{ verb: "click", seen: ADD, reaction: "screen" }] }, 1]);
+  const borrowed = run(recorded("Add to cart"), false);
+  await borrowed.agent.do(INTENT);
+  assert.deepEqual([borrowed.reports, borrowed.data], [[], recorded("Add to cart")]);
+  // What an account's value stood in is kept with its gap.
+  const account = agentWith({ pages: [], engine: seenEngine([page([el("e1", "button", "Pay as ada@example.com")]), done]).engine, data: { t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", targets: [{ kind: "text", value: "Pay as [redacted]" }], fingerprint: { tag: "button", text: "Pay as ada@example.com" } }] } } }, redact: (text) => text.replaceAll("ada@example.com", "[redacted]") });
+  await account.agent.do(INTENT);
+  assert.equal((account.data.t![KEY] as DoEntry).actions[0]?.seen?.name, "Pay as [redacted]");
+});
+
+/** Two that read the same: the recording names the second by the words beside it, which the engine below does not keep. */
+const twins = page([el("e1", "button", "Add"), el("e2", "button", "Add"), el("e3", "link", "Checkout")]);
+const SECOND: Seen = { role: "button", name: "Add", under: "Lamps", twin: { nth: 2, of: 2, near: 2, nearOf: 2, shows: "words", alike: 2, beside: [{ words: "Desk lamp", apart: -1 }] } };
+const second = (): Record<string, Record<string, Entry>> => ({ t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", seen: SECOND, reaction: "screen" }] } } });
+/** A lookup that finds the recorded second one, as the words beside it say. */
+const besideDeskLamp = (action: Action, snapshot: Snapshot): SnapshotElement | undefined => (action.seen?.twin === undefined ? undefined : snapshot.elements.find((e) => e.ref === "e2"));
+
+test("with replay off, an action on the element a recorded action names is that action, kept as the recording names it; on another that reads the same it is the reviewer's", async () => {
+  const same = agentWith({ pages: [], engine: seenEngine([twins, done], besideDeskLamp).engine, data: second(), replay: false, script: { executor: [d("click", "e2")] } });
+  await same.agent.do(INTENT);
+  assert.deepEqual([same.calls.map((c) => c.role), same.data, same.reports.map((r) => r.split(":").slice(0, 2).join(":"))], [["executor"], second(), ['omniqa: planned step 1 ("add the product to the cart")']], "the plan repeats its recording: no reviewer, nothing written");
+  assert.deepEqual(howOf(same.calls[0]!.request.prompt), [WITH_ROWS, '1. click button "Add" beside "Desk lamp" (under "Lamps") | now e2 "Add"']);
+  const other = agentWith({ pages: [], engine: seenEngine([twins, done], besideDeskLamp).engine, data: second(), replay: false, script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "unsure", reasoning: "another of the two" }] } });
+  await assert.rejects(other.agent.do(INTENT), /needs human review at step 1/);
+  assert.match(other.calls.at(-1)!.request.prompt, /^Recorded actions \(this run planned the step afresh and differs from the recording at action 1: click button "Add" instead of click button "Add" beside "Desk lamp"\):\n1\. click button "Add" beside "Desk lamp" \(under "Lamps"\)\nRe-planned actions on the current page:\n1\. click button "Add"\nNo element the re-plan acted on is the one recorded action 1 names, or stands where it stood\.$/m);
+  // The second prompt of that plan: the recorded line is still to do, on its row.
+  assert.deepEqual(howOf(other.calls[1]!.request.prompt), [AS_RECORDED, '1. click button "Add" beside "Desk lamp" (under "Lamps")']);
+});
+
+const byPlace = (action: Action, snapshot: Snapshot): SnapshotElement | undefined => snapshot.elements.find((e) => (action.seen !== undefined ? e.name === action.seen.name : e.ref === "e1"));
+
+test("with replay off, an earlier version's recording is converted where the plan acts on the element its locators find; where that element reads other words the reviewer is told that it stands where the recorded one stood", async () => {
+  const kept = agentWith({ pages: [], engine: seenEngine([cartPage, done]).engine, data: recorded("Add to cart"), replay: false, script: { executor: [d("click", "e1")] } });
+  await kept.agent.do(INTENT);
+  assert.deepEqual([kept.calls.map((c) => c.role), kept.data.t?.[KEY]], [["executor"], { intent: INTENT, actions: [{ verb: "click", seen: ADD, reaction: "screen" }] }]);
+  assert.deepEqual(kept.reports.map((r) => r.split(":").slice(0, 2).join(":")), ['omniqa: converted step 1 ("add the product to the cart")', 'omniqa: planned step 1 ("add the product to the cart")']);
+  // The css path of the old recording still finds the button, which reads other words today.
+  const renamed = [page([el("e1", "button", "Add to basket"), el("e2", "link", "Checkout")]), done];
+  const healed = agentWith({ pages: [], engine: seenEngine(renamed, byPlace).engine, data: recorded("Add to cart"), replay: false, script: { executor: [d("click", "e1")], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] } });
+  await healed.agent.do(INTENT);
+  assert.match(healed.calls.at(-1)!.request.prompt, /\n1\. click button "Add to cart"\nRe-planned actions on the current page:\n1\. click button "Add to basket"\nThe element re-planned action 1 acted on stands where the element of recorded action 1 stood \(the same kind of control, button, between the same neighbours\); it reads "Add to basket", and the recorded one read "Add to cart"\.\n/);
+  assert.deepEqual((healed.data.t![KEY] as DoEntry).actions, [{ verb: "click", seen: { ...ADD, name: "Add to basket" }, reaction: "screen" }]);
+});
+
+test("two actions are the same where they name one element as a user sees it; by the place alone, also where the second stands where the first stood", () => {
+  const click = clickOn;
+  assert.equal(sameAction(click(ADD), click(structuredClone(ADD))), true);
+  assert.equal(sameAction(click(ADD), click({ ...ADD, name: "Add to basket" })), false);
+  assert.equal(sameAction(click(ADD), click({ ...ADD, name: "Add to basket" }), true), true);
+  assert.equal(sameAction(click(ADD), click({ ...ADD, name: "Add to basket", before: "link Help" }), true), false);
+  assert.equal(sameAction(click(ADD), { ...click(ADD), verb: "check" }), false);
+  assert.equal(sameAction(click(ADD, { frame: [{ name: "Shop", nth: 1, of: 1 }] }), click(ADD)), false);
+  assert.equal(sameAction(click(ADD, { frame: [{ name: "Shop", nth: 1, of: 1 }] }), click(ADD, { frame: [{ name: "Shop", nth: 1, of: 1 }] })), true);
+  // One kept by locators and one kept by what a user sees are never the same without a lookup: the plan converts the first where its locators find the second's element.
+  assert.equal(sameAction({ verb: "click", targets: [{ kind: "text", value: "Add to cart" }], fingerprint: { tag: "button", text: "Add to cart" } }, click(ADD)), false);
+  assert.equal(divergence([click(ADD)], [click({ ...ADD, name: "Add to basket" })]), 'action 1: click button "Add to basket" instead of click button "Add to cart"');
+  assert.equal(divergence([click(ADD)], [click({ ...ADD, name: "Add to basket" })], true), undefined);
+  // What a recorded action touches, for the deny list and a read-only environment: its element's words, and whether it is a link.
+  assert.deepEqual(actionTexts(click(ADD)), ["Add to cart"]);
+  assert.deepEqual([actionMutates(click(ADD)), actionMutates(click({ role: "link", name: "Cart" })), actionMutates(click({ role: "clickable", type: "a", name: "Cart" }))], [true, false, false]);
+});
+
+test("the reviewer is told of each recorded element whether the re-plan acted on it, on the one that stands where it stood, or on neither", () => {
+  const click = clickOn;
+  const header: Seen = { role: "link", name: "Try free", in: "banner", after: "link Pricing", before: "link Sign in" };
+  const hero: Seen = { role: "link", name: "Try 14 days free", under: "Build faster", in: "main", after: "link Sign in", before: "link Docs" };
+  // The header's link is gone and the fresh plan clicked the one under the headline: by their names alone the second read as the first, relabelled.
+  assert.match(reviewerSees([click(header)], [click(hero)]), /^Recorded actions \(why\):\n1\. click link "Try free" \(in banner\)\nRe-planned actions on the current page:\n1\. click link "Try 14 days free" \(under "Build faster", in main\)\nNo element the re-plan acted on is the one recorded action 1 names, or stands where it stood\.\nRe-plan outcome: done$/m);
+  // The same link under new words.
+  assert.match(reviewerSees([click(header)], [click({ ...header, name: "Start free" })]), /\nThe element re-planned action 1 acted on stands where the element of recorded action 1 stood \(the same kind of control, link, between the same neighbours\); it reads "Start free", and the recorded one read "Try free"\.\nRe-plan outcome: done$/m);
+  // A list's new first item, where the recorded one was the first.
+  const item = itemOf;
+  assert.match(reviewerSees([click({ role: "link", name: "Apollo", under: "Projects", item: item(1) })], [click({ role: "link", name: "Skylab", under: "Projects", item: item(1) })]), /stood \(the same kind of control, link, in item 1 of the same list\); it reads "Skylab", and the recorded one read "Apollo"\./);
+  // The recorded element acted on in another way (checked, where it was clicked) is named as the one it is; an action the re-plan repeats needs no line.
+  assert.match(reviewerSees([click(header)], [click(hero), { verb: "check", seen: header }]), /\nThe element re-planned action 2 acted on is the one recorded action 1 names: link "Try free" \(in banner\)\.\n/);
+  assert.doesNotMatch(reviewerSees([click(header), click(hero)], [click(header)]), /recorded action 1/);
+  // In another frame it is another element; with nothing acted on there is nothing to compare.
+  assert.match(reviewerSees([click(header)], [click({ ...header, name: "Start free" }, { frame: [{ name: "Ad", nth: 1, of: 1 }] })]), /\nNo element the re-plan acted on is the one recorded action 1 names, or stands where it stood\.\n/);
+  assert.doesNotMatch(reviewerSees([click(header)], [{ verb: "navigate", value: "/start" }]), /recorded action 1/);
 });
