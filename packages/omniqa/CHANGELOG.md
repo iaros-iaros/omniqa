@@ -1,5 +1,22 @@
 # omniqa
 
+## 0.41.0
+
+### Minor Changes
+
+- 8d965db: On the web, a recorded step keeps its element by what a user sees of it: its role, its words, the words beside it where others read the same, the heading it stands under, its place in a list. No css selector, no test id, no id and no class name is recorded any more, so a wrapper more around a button, other class names, a new banner above it or rows in another order no longer break a replay or cost a heal. A control without words is kept by the picture it shows and by the named controls beside it; one of many that show the same picture, by its place in its list. A replay that does not find its element says why in those terms (`no button reads "Pay now"`, `3 read "Remove", one when recorded`), and the reviewer of a heal is told where a control under new words stands where the recorded one stood. Recordings an earlier version made load as they are: the first run that replays a step finds its element once more by the recorded locators and writes the step back the new way, with no model asked (`converted  steps 1 to 4` under the test, committed as `test: convert 3 recordings` where a run persists).
+- f365d26: `omniqa init` no longer asks for a test id attribute and has no `--test-id`, and the map `omniqa ingest` writes of a repository has no "Test ids" section: a recorded step keeps no test id. A map already written keeps its section until its repository's commit moves. `testIdAttribute` in `omniqa.config.ts` is still read where a project has it.
+- a948dca: A native app's recorded step keeps its element by what a user sees of it, as a web step does: its kind, its words, the rows beside it whose words stand once on the screen, and which one it is where several read the same. No accessibility identifier and no path of the accessibility tree is recorded. One of several that read the same (the Remove of each row of a list) is found between the same two rows or not at all: where the tree path took the next row's control once a row was gone or the list was in another order, the step is now planned again. A recording an earlier version made loads as it is and is written back the new way by the run that finds its element once more, with no model asked.
+
+### Patch Changes
+
+- @omniqa/browser@0.41.0
+  - @omniqa/core@0.41.0
+  - @omniqa/device@0.41.0
+  - @omniqa/github@0.41.0
+  - @omniqa/gitlab@0.41.0
+  - @omniqa/web@0.41.0
+
 ## 0.40.2
 
 ### Patch Changes
