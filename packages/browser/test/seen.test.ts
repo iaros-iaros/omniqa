@@ -21,9 +21,9 @@ after(async () => {
   site.close();
 });
 
-/** What is kept of the element `css` finds on the page as it is. */
-const seenOf = async (css: string, by?: "place"): Promise<Seen> => {
-  const seen = await page.locator(css).seen(by === undefined ? {} : { by });
+/** What is kept of the element `css` finds on the page as it is; `step`: the words of the step that acts on it. */
+const seenOf = async (css: string, o: { by?: "place"; step?: string } = {}): Promise<Seen> => {
+  const seen = await page.locator(css).seen(o);
   assert.ok(seen !== null, `${css} is a control of the page`);
   return seen;
 };
@@ -105,6 +105,235 @@ test("two tables of the same people: the words beside it among those under its h
   assert.deepEqual(edit.twin, { nth: 3, of: 4, near: 1, nearOf: 2, shows: "words", alike: 4, listed: true, scoped: true, beside: [{ words: "Smith", apart: 0 }] });
   await change(() => (document.querySelector("tbody") as HTMLElement).insertAdjacentHTML("afterbegin", '<tr><td>Brown</td><td><a href="#0">edit</a></td></tr>'));
   assert.equal(await found(edit), "found member-smith");
+});
+
+// Rows that stand side by side in one block, with no block around each: the card of a row's control is the control itself, and
+// nothing but its number tells it from the others. The texts around it that its step's words cover are kept with it: a lookup
+// finds it by its number, as without them, and it stands only where one of those texts still stands around it.
+/** A cart: each row's words, then its button. */
+const cart = (...names: string[]): string => `<main><h1>Cart</h1><div>${names.map((n) => `<span>${n}</span><span>$10</span><button data-is="${n}">Remove</button>`).join("")}</div></main>`;
+/** A to-do list: each row's control, then its words (which no label ties to it). */
+const todo = (...names: string[]): string => `<main><h1>To do</h1><div>${names.map((n) => `<input type="checkbox" data-is="${n}"><span>${n}</span><br>`).join("")}</div></main>`;
+/** A gallery: each row's words, then a button that shows the same picture in every row. */
+const gallery = (...names: string[]): string => `<main><h1>Gallery</h1><div>${names.map((n) => `<img alt="" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><span>${n}</span><button data-is="${n}"><svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg></button>`).join("")}</div></main>`;
+/** Rows of several words each, then a button that reads the same in every row. */
+const rowsOf = (button: string, ...all: string[][]): string => `<main><h1>All of them</h1><div>${all.map((words) => `${words.map((w) => `<span>${w}</span>`).join("")}<button data-is="${words[0]}">${button}</button>`).join("")}</div></main><footer>Terms</footer>`;
+/** Plans: each under a heading of its own, with a line of text and a button. */
+const plans = (...names: string[]): string => `<main>${names.map((n) => `<h2>${n}</h2><p>Made for a ${n.toLowerCase()} team</p><button data-is="${n}">Choose</button>`).join("")}</main>`;
+/** The gallery's rows, each name a heading with another one under it. */
+const cards = (...names: string[]): string => `<main><h1>Chairs and more</h1>${gallery(...names).replace(/<\/?main>/g, "").replace(/<span>(\w+)<\/span>/g, "<h3>$1</h3><h4>Details</h4>")}</main>`;
+/** A team: each row's name, a button in words and one without, which shows the same picture in every row. */
+const members = (...names: string[]): string => `<main><h1>Team</h1><div>${names.map((n) => `<span>${n}</span><button>Rename</button><button data-is="${n}"><svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg></button>`).join("")}</div></main>`;
+/** Two lists of rows side by side, each under a heading of its own. */
+const lists = (bought: string[], saved: string[]): string => `<main>${[["Cart", bought], ["Saved for later", saved]].map(([title, names]) => `<h2>${title as string}</h2><div>${(names as string[]).map((n) => `<span>${n}</span><span>$10</span><button data-is="${n}">Remove</button>`).join("")}</div>`).join("")}</main>`;
+/** Who may read and who may write: each row's name, then two checkboxes that nothing tells apart. */
+const access = (...names: string[]): string => `<main><h1>Access</h1><div>${names.map((n) => `<span>${n}</span><input type="checkbox" data-is="${n} reads"><input type="checkbox" data-is="${n} writes">`).join("")}</div></main>`;
+/** Tasks: each row's name and a link, then a checkbox that no label ties to them. */
+const tasks = (...names: string[]): string => `<main><h1>Tasks</h1><div>${names.map((n) => `<span>${n}</span><a href="#rename">Rename</a><input type="checkbox" data-is="${n}">`).join("")}</div></main>`;
+/** A chat: each message, then its Copy button. */
+const chat = (...messages: string[]): string => `<main>${messages.map((m, k) => `<p>${m}</p><button data-is="${k + 1}">Copy</button>`).join("")}</main>`;
+/** What a description finds on a page of these rows. */
+const foundOn = async (html: string, seen: Seen): Promise<string> => {
+  await page.setContent(html);
+  return found(seen);
+};
+/** What a description finds on a page, and what it finds there without the texts around its element, as 0.41.0 keeps it. */
+const both = async (html: string, seen: Seen): Promise<[string, string]> => {
+  const { between: _, ...plain } = seen;
+  return [await foundOn(html, seen), await found(plain)];
+};
+
+test("of rows that stand side by side, one of several that read the same keeps the texts around it that its step's words cover: it is found by its number, as without them, and stands only where one of them stands around it and none around another", async () => {
+  await page.setContent(cart("Lamp", "Chair", "Desk"));
+  const remove = await seenOf("[data-is=Chair]", { step: "Remove the Chair from the cart" });
+  // "Chair" stands before it and the step says it. "$10" holds no letter, and the step says nothing of the next row.
+  assert.deepEqual(remove, { role: "button", name: "Remove", under: "Cart", in: "main", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true }, between: { after: ["Chair"], before: [] }, item: { nth: 2, of: 3, lists: 1, row: 1, after: "", before: "", under: "Cart", in: "main" } });
+  // The second of three is still the Chair's: the page as it was, its rows turned around, a line or a button more in every row.
+  const more = (html: string): string => cart("Lamp", "Chair", "Desk").replaceAll('<button data-is', `${html}<button data-is`);
+  for (const html of [cart("Lamp", "Chair", "Desk"), cart("Desk", "Chair", "Lamp"), more("<span>In stock</span>"), more("<button>Save for later</button>")]) assert.deepEqual(await both(html, remove), ["found Chair", "found Chair"], html);
+  // More rows or fewer: their number says nothing then, with the texts as without them.
+  for (const [html, n] of [[cart("Rug", "Lamp", "Chair", "Desk"), 4], [cart("Lamp", "Chair", "Desk", "Rug"), 4], [cart("Lamp", "Chair", "Rug", "Desk"), 4], [cart("Chair", "Desk"), 2], [cart("Lamp", "Chair"), 2]] as const) {
+    assert.deepEqual(await both(html, remove), [`${n} read "Remove", 3 when recorded`, `${n} read "Remove", 3 when recorded`], html);
+  }
+  // Three rows in another order, or another row in the Chair's place: the second of three is another row's, and 0.41.0 takes it.
+  assert.deepEqual(await both(cart("Chair", "Desk", "Lamp"), remove), ['number 1 of the 3 that read "Remove" stands after "Chair", and number 2 was found by its place among the same', "found Desk"]);
+  assert.deepEqual(await both(cart("Lamp", "Rug", "Desk"), remove), ['no text around those that read "Remove" reads "Chair"', "found Rug"]);
+  assert.deepEqual(await both(cart("Lamp", "Armchair", "Desk"), remove), ['no text around those that read "Remove" reads "Chair"', "found Armchair"]);
+  // Two rows read "Chair" now: the one at its number, and another.
+  assert.deepEqual(await both(cart("Lamp", "Chair", "Chair"), remove), ['number 3 of the 3 that read "Remove" stands after "Chair" too, and number 2 was found by its place among the same', "found Chair"]);
+  // The limit: the Chair has lost its button, and a new row stands below it. The second of three is the Rug's, and it stands after "Chair" too.
+  assert.deepEqual(await both(cart("Lamp", "Chair", "Rug", "Desk").replace('<button data-is="Chair">Remove</button>', ""), remove), ["found Rug", "found Rug"]);
+  // What the page says outside the block of the rows is not around one of them: a "Chair" above the list, or below it.
+  const seen = '<aside>Seen last: <a href="#chair">Chair</a></aside>';
+  assert.deepEqual([await foundOn(`${seen}${cart("Lamp", "Chair", "Desk")}`, remove), await foundOn(`${cart("Lamp", "Chair", "Desk")}${seen}`, remove)], ["found Chair", "found Chair"]);
+});
+
+test("the texts a step's words cover are kept, each on its side, and no other: an order by its number and not by its status, the words after a control that stands before them, a status where the step says it", async () => {
+  await page.setContent(rowsOf("Cancel", ["Order 1003", "Pending"], ["Order 1002", "Shipped"], ["Order 1001", "Delivered"]));
+  assert.deepEqual((await seenOf('[data-is="Order 1002"]', { step: "Cancel order 1002" })).between, { after: ["Order 1002"], before: [] });
+  assert.deepEqual((await seenOf('[data-is="Order 1002"]', { step: "Cancel the order 1002 that has shipped" })).between, { after: ["Order 1002", "Shipped"], before: [] });
+  // A control before its words: the words the step says stand after it. Two that stand between words of the step: each side has its own.
+  await page.setContent(todo("Lamp", "Chair", "Desk"));
+  const check = await seenOf("[data-is=Chair]", { step: "Tick off the Chair" });
+  assert.deepEqual(check, { role: "checkbox", name: "", under: "To do", in: "main", after: "", before: "", bare: { gap: 2, run: 3, nth: 2, of: 3 }, between: { after: [], before: ["Chair"] }, item: { nth: 2, of: 3, lists: 1, row: 1, after: "", before: "", under: "To do", in: "main" } });
+  assert.deepEqual(await both(todo("Chair", "Lamp", "Desk"), check), ['number 1 of the 3 without words stands before "Chair", and number 2 was found by its neighbours', "found Lamp"]);
+  await page.setContent(`<main><div><span>Lamp</span><button data-is="first">Swap</button><span>Chair</span><button data-is="second">Swap</button><span>Desk</span></div></main>`);
+  assert.deepEqual([(await seenOf("[data-is=first]", { step: "Swap the Lamp and the Chair" })).between, (await seenOf("[data-is=second]", { step: "Swap the Lamp and the Chair" })).between], [{ after: ["Lamp"], before: ["Chair"] }, { after: ["Chair"], before: [] }]);
+  // A step's words cover a text where they say more than half of its words, whatever their capitals. A sign that goes with a
+  // letter is a part of its word.
+  const covered = async (words: string, step: string): Promise<boolean> => {
+    await page.setContent(cart("Lamp", words, "Desk"));
+    return (await seenOf(`[data-is="${words}"]`, { step })).between !== undefined;
+  };
+  assert.deepEqual([await covered("Blue office chair", "Remove the OFFICE CHAIR"), await covered("Blue office chair", "Remove the chair"), await covered("Order 1002", "Cancel the last order")], [true, false, false]);
+  assert.deepEqual([await covered("Video 3", "Remove video 3"), await covered("Video 3", "Remove the last video"), await covered("कुर्सी", "कार्ट से कुर्सी हटाओ")], [true, false, true]);
+  // A word of one character covers a text only where the step writes it as the page does, capitals too: a size "M", and not
+  // the "a" every sentence has.
+  assert.deepEqual([await covered("M", "Remove the M"), await covered("M", "Remove the m"), await covered("A", "Remove a row"), await covered("A", "Remove the row A")], [true, false, false, true]);
+  // What tells the row is kept with what the step says of it besides: the size and that it is in stock. In stock is another size
+  // on a later day: its number finds the M's button as before, and the texts say that the step's row may be another one.
+  const sizes = (...stock: string[]): string => rowsOf("Choose", ...["S", "M", "L"].map((size, k) => [size, stock[k] as string]));
+  await page.setContent(sizes("Sold out", "In stock", "Sold out"));
+  const choose = await seenOf("[data-is=M]", { step: "Choose the M that is in stock" });
+  assert.deepEqual(choose.between, { after: ["M", "In stock"], before: [] });
+  assert.deepEqual(await both(sizes("Sold out", "In stock", "In stock"), choose), ['number 3 of the 3 that read "Choose" stands after "In stock" too, and number 2 was found by its place among the same', "found M"]);
+  assert.deepEqual(await both(sizes("In stock", "Sold out", "Sold out"), choose), ['number 1 of the 3 that read "Choose" stands after "In stock", and number 2 was found by its place among the same', "found M"]);
+  assert.deepEqual(await both(sizes("Sold out", "Sold out", "Sold out"), choose), ["found M", "found M"]);
+  // A step's words can cover a status: the verb "Open" is the first row's status, and of its name "Fix login" the step says
+  // half. The step is planned again once another row is open.
+  await page.setContent(rowsOf("Menu", ["Fix login", "Open"], ["Add tests", "Closed"], ["Write docs", "Draft"]));
+  const menu = await seenOf('[data-is="Fix login"]', { step: "Open the menu of the login issue" });
+  assert.deepEqual(menu.between, { after: ["Open"], before: [] });
+  assert.deepEqual(await both(rowsOf("Menu", ["Fix login", "In review"], ["New issue", "Open"], ["Write docs", "Draft"]), menu), ['number 2 of the 3 that read "Menu" stands after "Open", and number 1 was found by its place among the same', "found Fix login"]);
+});
+
+test("a text that stands around another of those alike too says nowhere which it is, and is not kept; said twice in one row it is that row's, once", async () => {
+  // A product's picture and its title say the same words.
+  const pictured = cart("Lamp", "Chair", "Desk").replace(/<span>([A-Z]\w+)<\/span>/g, '<img alt="$1" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">$&');
+  await page.setContent(pictured);
+  const remove = await seenOf("[data-is=Chair]", { step: "Remove the Chair" });
+  assert.deepEqual([remove.between, await found(remove)], [{ after: ["Chair"], before: [] }, "found Chair"]);
+  await page.setContent(`${cart("Lamp", "Chair", "Desk")}<aside>Seen last: <a href="#chair">Chair</a></aside>`);
+  assert.equal((await seenOf("[data-is=Chair]", { step: "Remove the Chair" })).between, undefined);
+  await page.setContent(cart("Chair", "Lamp", "Chair"));
+  assert.equal((await seenOf("[data-is=Lamp]", { step: "Remove the Lamp and the Chair" })).between?.before.length, 0);
+});
+
+test("a button without words that shows the same picture in every row keeps the texts its step's words cover like one in words, on top of what 0.41.0 keeps of it, its item of its list too", async () => {
+  const step = "Open the menu of the Chair";
+  await page.setContent(gallery("Lamp", "Chair", "Desk"));
+  const open = await seenOf("[data-is=Chair]", { step });
+  const { between, ...rest } = open;
+  assert.deepEqual([open.name, open.bare?.alike, between, rest], ["", 3, { after: ["Chair"], before: [] }, await seenOf("[data-is=Chair]")]);
+  assert.deepEqual(await both(gallery("Lamp", "Chair", "Desk"), open), ["found Chair", "found Chair"]);
+  assert.deepEqual(await both(gallery("Chair", "Lamp", "Desk"), open), ['number 1 of the 3 without words stands after "Chair", and number 2 was found by its picture and its neighbours', "found Lamp"]);
+  assert.deepEqual(await both(gallery("Lamp", "Rug", "Desk"), open), ['no text around those without words reads "Chair"', "found Rug"]);
+  // Rows with a button in words and one without in each: nothing the second shows, and no control beside it, tells it from the
+  // others, and it is kept by its item of its list. The texts are kept on top of that, and asked of the control in that item.
+  await page.setContent(members("Ada", "Grace", "Alan"));
+  const plain = await seenOf("[data-is=Grace]");
+  const menu = await seenOf("[data-is=Grace]", { step: "Open the menu of Grace" });
+  assert.deepEqual([plain.by, menu], ["item", { ...plain, between: { after: ["Grace"], before: [] } }]);
+  // A new first row: the second item of the list is Ada's now. Another member in Grace's place: it is that one's.
+  assert.deepEqual(await both(members("Zoe", "Ada", "Grace", "Alan"), menu), ['number 3 of the 4 without words stands after "Grace", and number 2 was found by its place', "found Ada"]);
+  assert.deepEqual(await both(members("Ada", "Zoe", "Alan"), menu), ['no text around those without words reads "Grace"', "found Zoe"]);
+  assert.deepEqual(await both(members("Ada", "Grace", "Zoe"), menu), ["found Grace", "found Grace"]);
+});
+
+test("the last one left of those alike has no other one beside it, and what stands around it is the page on its side", async () => {
+  await page.setContent(tasks("Write docs", "Fix login"));
+  const select = await seenOf('[data-is="Fix login"]', { step: "Select Fix login" });
+  assert.deepEqual([select.name, select.after, select.between], ["", "link Rename", { after: ["Fix login"], before: [] }]);
+  // The row above is gone, or its own: one checkbox is left after a "Rename", and 0.41.0 takes it.
+  assert.deepEqual(await both(tasks("Fix login"), select), ["found Fix login", "found Fix login"]);
+  assert.deepEqual(await both(tasks("Write docs"), select), ['no text around those without words reads "Fix login"', "found Write docs"]);
+});
+
+test("the texts around a control in a shape this version does not write are read as none: a lookup goes by what else is kept, and never fails on them", async () => {
+  await page.setContent(cart("Lamp", "Chair", "Desk"));
+  const { between: _, ...plain } = await seenOf("[data-is=Chair]", { step: "Remove the Chair from the cart" });
+  for (const between of [{ after: "Chair", before: "Desk", apart: { after: 0 } }, { after: "Chair", before: "Desk" }, { after: ["Chair"] }, { after: ["Chair"], before: "Desk" }, { after: [{ words: "Chair", past: "" }], before: [] }, { after: [], before: [] }, { texts: ["Chair"] }, "Chair", 2, null]) {
+    const other = { ...plain, between } as unknown as Seen;
+    // Its number among the three that read the same, while they are three: what 0.41.0 goes by.
+    assert.deepEqual([await foundOn(cart("Lamp", "Chair", "Desk"), other), await foundOn(cart("Rug", "Lamp", "Chair"), other), await foundOn(cart("Lamp", "Chair"), other)], ["found Chair", "found Lamp", '2 read "Remove", 3 when recorded'], JSON.stringify(between));
+  }
+});
+
+test("under which heading the one at its number stands is asked as without the texts: among those under its heading where they stood under several, and not where all of them stood under one", async () => {
+  await page.setContent(lists(["Lamp", "Chair", "Desk"], ["Rug", "Sofa"]));
+  const remove = await seenOf("[data-is=Chair]", { step: "Remove the Chair from the cart" });
+  assert.deepEqual([remove.under, remove.twin?.near, remove.twin?.nearOf, remove.between], ["Cart", 2, 3, { after: ["Chair"], before: [] }]);
+  // The Chair is saved for later: three stood under "Cart", and one does now.
+  assert.deepEqual(await both(lists(["Lamp"], ["Rug", "Sofa", "Chair", "Desk"]), remove), ['5 read "Remove", 5 when recorded', '5 read "Remove", 5 when recorded']);
+  // The limit: all three stood under one heading, so their number on the whole page is taken, with the texts as without them.
+  // The Chair's is the second of three still, and takes it off another list now.
+  await page.setContent(lists(["Lamp", "Chair", "Desk"], []));
+  const only = await seenOf("[data-is=Chair]", { step: "Remove the Chair from the cart" });
+  assert.deepEqual(await both(lists(["Lamp"], ["Chair", "Desk"]), only), ["found Chair", "found Chair"]);
+});
+
+test("the only one of them under its heading is told by that, and keeps no texts around it", async () => {
+  await page.setContent(plans("Small", "Growing", "Large"));
+  const choose = await seenOf("[data-is=Growing]", { step: "Choose the plan made for a growing team" });
+  assert.deepEqual([choose.between, await found(choose)], [undefined, "found Growing"]);
+  for (const now of [plans("Small", "Growing"), plans("Small", "Growing", "Middle", "Large"), plans("Large", "Growing", "Small")]) assert.equal(await foundOn(now, choose), "found Growing");
+});
+
+test("what a step says of the list covers no row's text: its heading, in one piece or in two, one above that, or a word of the navigation; a heading of the row's own is that row's", async () => {
+  // Each page has the first row's control described by a step that says the list alone, and by one that says the row too.
+  const nav = '<nav><a href="#home">Home</a><a href="#cart">Cart</a></nav>', rows = cart("Lamp", "Chair", "Desk").replace(/<\/?main>/g, "");
+  for (const html of [cart("Lamp", "Chair", "Desk"), rows.replace(/<\/?div>/g, ""), rows.replace("Cart</h1>", "Cart <span>(3 items)</span></h1>").replace(/<\/?div>/g, ""), rows.replace("</h1>", "</h1><h2>Furniture</h2>").replace(/<\/?div>/g, ""), `${nav}<main>${rows.replace("Cart</h1>", "Your things</h1>")}</main>`]) {
+    await page.setContent(html);
+    const [list, row] = [await seenOf("[data-is=Lamp]", { step: "Remove the first item from the cart" }), await seenOf("[data-is=Lamp]", { step: "Remove the Lamp from the cart" })];
+    assert.deepEqual([list.between, row.between], [undefined, { after: ["Lamp"], before: [] }], html);
+  }
+  // Cards titled by a heading each, with a button that shows the same picture in each: the title is the row's.
+  await page.setContent(cards("Lamp", "Chair", "Desk"));
+  const open = await seenOf("[data-is=Chair]", { step: "Open the menu of the Chair" });
+  assert.deepEqual([open.under, open.between, await found(open)], ["Details", { after: ["Chair"], before: [] }, "found Chair"]);
+  assert.equal((await both(cards("Chair", "Lamp", "Desk"), open))[0], 'number 1 of the 3 without words stands after "Chair", and number 2 was found by its picture and its neighbours');
+});
+
+test("of several in one row that nothing tells apart, the first after the row's words keeps them and the others keep none: each is its number among them, as before", async () => {
+  await page.setContent(access("Ada", "Grace"));
+  const kept: Record<string, Seen> = {};
+  for (const is of ["Ada reads", "Ada writes", "Grace reads"]) kept[is] = await seenOf(`[data-is="${is}"]`, { step: `Let ${is.split(" ")[0]} in` });
+  assert.deepEqual(Object.values(kept).map((box) => box.between), [{ after: ["Ada"], before: [] }, undefined, { after: ["Grace"], before: [] }]);
+  for (const [is, box] of Object.entries(kept)) assert.equal(await found(box), `found ${is}`);
+  // The two rows change places: the first of four is Grace's.
+  assert.deepEqual(await both(access("Grace", "Ada"), kept["Ada reads"] as Seen), ['number 3 of the 4 without words stands after "Ada", and number 1 was found by its neighbours', "found Grace reads"]);
+  assert.deepEqual(await both(access("Grace", "Ada"), kept["Ada writes"] as Seen), ["found Grace writes", "found Grace writes"]);
+});
+
+test("a step that says no text around its element keeps none: it is described and found as 0.41.0 did, by its number among the same while they are as many", async () => {
+  // What a step in other words says, and one that says the list alone: the heading a control stands under is no row's text.
+  await page.setContent(cart("Lamp", "Chair", "Desk"));
+  const remove = await seenOf("[data-is=Chair]");
+  assert.deepEqual(remove, { role: "button", name: "Remove", under: "Cart", in: "main", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true }, item: { nth: 2, of: 3, lists: 1, row: 1, after: "", before: "", under: "Cart", in: "main" } });
+  for (const step of ["", "Remove the second item from the cart", "Take the seat out"]) assert.deepEqual(await seenOf("[data-is=Chair]", { step }), remove, step);
+  const first = await seenOf("[data-is=Lamp]", { step: "Remove the first item from the cart" });
+  assert.deepEqual([first.between, await found(first)], [undefined, "found Lamp"]);
+  assert.equal(await foundOn(cart("Rug", "Chair", "Desk"), first), "found Rug");
+  assert.equal(await foundOn(cart("Rug", "Lamp", "Chair", "Desk"), remove), '4 read "Remove", 3 when recorded');
+  assert.equal(await foundOn(cart("Chair", "Lamp", "Desk"), remove), "found Lamp");
+  await page.setContent(todo("Lamp", "Chair", "Desk"));
+  const done = await seenOf("[data-is=Chair]", { step: "Tick off the second one" });
+  assert.deepEqual(done, { role: "checkbox", name: "", under: "To do", in: "main", after: "", before: "", bare: { gap: 2, run: 3, nth: 2, of: 3 }, item: { nth: 2, of: 3, lists: 1, row: 1, after: "", before: "", under: "To do", in: "main" } });
+  assert.equal(await foundOn(todo("Rug", "Lamp", "Chair", "Desk"), done), "4 without words, 3 when recorded");
+  assert.equal(await foundOn(todo("Chair", "Lamp", "Desk"), done), "found Lamp");
+});
+
+test("what a product writes is kept in no recording: of a chat, the question a step says and no word of the reply under it, and nothing at all where the step says a place", async () => {
+  const question = "How long does delivery take?";
+  await page.setContent(chat(question, "Two days within the city."));
+  const copy = await seenOf("[data-is='1']", { step: "Copy my question about how long delivery takes" });
+  assert.deepEqual([copy.between, await found(copy)], [{ after: [question], before: [] }, "found 1"]);
+  // The next run: another reply. With a greeting before the question there are three of them, and their number says nothing.
+  assert.deepEqual(await both(chat(question, "Usually 48 hours, longer abroad."), copy), ["found 1", "found 1"]);
+  assert.deepEqual(await both(chat("Hello, how can I help?", question, "Usually 48 hours, longer abroad."), copy), ['3 read "Copy", 2 when recorded', '3 read "Copy", 2 when recorded']);
+  await page.setContent(chat("Hello, what shall we talk about?", "Once there was a fox who could not sleep."));
+  const last = await seenOf("[data-is='2']", { step: "Copy the last answer" });
+  assert.deepEqual([last.between, await foundOn(chat("Hi there.", "The last train left without a sound."), last)], [undefined, "found 2"]);
 });
 
 test("the picture and the title of a card read the same: the one that is a picture", async () => {
@@ -202,7 +431,7 @@ test("a description finds its own element on the page it was made on: of several
 
 test("a step that names a place is kept by the item of its list, whatever stands there reads", async () => {
   await page.setContent(`<main><h2>Projects</h2><ul><li><a href="/p/1" data-is="first">Apollo</a></li><li><a href="/p/2" data-is="second">Gemini</a></li></ul><h2>Archive</h2><ul><li><a href="/p/8">Mercury</a></li><li><a href="/p/9">Vostok</a></li></ul></main>`);
-  const first = await seenOf("[data-is=first]", "place");
+  const first = await seenOf("[data-is=first]", { by: "place" });
   assert.deepEqual([first.name, first.by, first.item], ["Apollo", "place", { nth: 1, of: 2, lists: 1, row: 1, after: "", before: "link Mercury", under: "Projects", in: "main" }]);
   // By its words it is found where its words went; by its place, the item that stands first now.
   const named = await seenOf("[data-is=first]");

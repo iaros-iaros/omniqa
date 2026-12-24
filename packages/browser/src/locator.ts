@@ -345,10 +345,12 @@ export class Locator extends QueryRoot {
    * What a user sees of the one element, to find it again by (`getBySeen`); null for an element that is no control of the page as
    * a user sees it. `by: "place"`: the item of its list is what is kept, and null where it is in no list. `around`: of an
    * element that is no control itself, the control around it; and null where what would be kept does not find that control
-   * on the page as it is (one of several that nothing tells apart): for a caller that replaces what it had by this.
+   * on the page as it is (one of several that nothing tells apart): for a caller that replaces what it had by this. `step`: the
+   * words of the step that acts on it: of one of several alike that nothing beside it tells apart, the texts around it that
+   * those words cover are kept too.
    */
-  async seen(o: { by?: "place"; around?: boolean; timeout?: number } = {}): Promise<Seen | null> {
-    return (await this.#one("locator.seen", o.timeout, "(el, o, injected) => injected.seen.describe(el, o)", { ...(o.by === undefined ? {} : { by: o.by }), around: o.around === true }, false)).value as Seen | null;
+  async seen(o: { by?: "place"; around?: boolean; step?: string; timeout?: number } = {}): Promise<Seen | null> {
+    return (await this.#one("locator.seen", o.timeout, "(el, o, injected) => injected.seen.describe(el, o)", { ...(o.by === undefined ? {} : { by: o.by }), ...(o.step === undefined ? {} : { step: o.step }), around: o.around === true }, false)).value as Seen | null;
   }
 
   /** What is kept of the one iframe, for `frameLocator`; null for an element that is no frame the page shows. */
