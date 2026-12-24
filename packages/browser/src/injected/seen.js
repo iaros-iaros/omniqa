@@ -193,7 +193,7 @@ export const seen = (() => {
     const card = cardAt(list, k);
     // The list it shares with another of them. Where it shares none now and did when recorded (`listed`: the other one has left),
     // the nearest one it is an item of.
-    const li = listIn(ctx, list[k].el, role, roleEls, K(list[k].name), list.map((t) => t.el)) || (listed ? listIn(ctx, list[k].el, role, roleEls, '', []) : null);
+    const li = sharedIn(ctx, list, k, role, roleEls) || (listed ? listIn(ctx, list[k].el, role, roleEls, '', []) : null);
     const item = li && li.items[li.index];
     return item && card !== item && card.contains(item) ? item : card;
   }
@@ -254,6 +254,14 @@ export const seen = (() => {
       if (p === document.body) break;
     }
     return null;
+  }
+  /**
+   * The list one of several alike shares with another of them. They are of one kind of control, and a list is told by all of its
+   * role that read the same (`listsOf`): the blocks that hold one of them are marked under their kind too, apart from those (no
+   * words of a row hold a tab).
+   */
+  function sharedIn(ctx, list, k, role, roleEls) {
+    return listIn(ctx, list[k].el, role, roleEls, typeOf(list[k].el) + '\t' + K(list[k].name), list.map((t) => t.el));
   }
   /** The elements of the rows that read as one does, by what they read. */
   function twinsBy(same) {
@@ -330,12 +338,16 @@ export const seen = (() => {
     if (w !== undefined) d.in = w;
     const near = anchorsOf(all, i);
     const roleEls = same.map((r) => r.el);
-    const twins = me.name === '' ? [] : same.filter((r) => K(r.name) === K(me.name));
-    const own = listIn(ctx, el, me.role, roleEls, K(me.name), twins.map((t) => t.el));
+    // Those alike are of its kind of control too, as a lookup takes them: a button and a link that stands in for one, both "Add",
+    // are each the only one, and counted as two neither is found again. The list it is in is a list of its role, whatever kinds
+    // of control its rows are, as a lookup by its item finds it.
+    const kin = same.filter((r) => typeOf(r.el) === type);
+    const twins = me.name === '' ? [] : kin.filter((r) => K(r.name) === K(me.name));
+    const own = listIn(ctx, el, me.role, roleEls, K(me.name), me.name === '' ? [] : same.filter((r) => K(r.name) === K(me.name)).map((t) => t.el));
     if (me.name === '') {
       d.after = near.after;
       d.before = near.before;
-      const wordless = same.filter((r) => r.name === '');
+      const wordless = kin.filter((r) => r.name === '');
       d.bare = { gap: near.gap, run: near.run, nth: wordless.indexOf(me) + 1, of: wordless.length };
       const icon = iconOf(el, ctx);
       if (icon) { d.bare.icon = icon; d.bare.alike = wordless.filter((r) => iconOf(r.el, ctx) === icon).length; }
@@ -347,7 +359,8 @@ export const seen = (() => {
       const scoped = twins.filter((t) => K(under(t.el, ctx)) === K(u) && samePart(within(t.el, ctx), w));
       const shows = showsOf(el);
       const t = (d.twin = { nth: ti + 1, of: twins.length, near: scoped.indexOf(me) + 1, nearOf: scoped.length, shows, alike: twins.filter((x) => showsOf(x.el) === shows).length });
-      if (own) t.listed = true;
+      // Another of them stands in another item of a list: what a lookup reads beside each is then its own item's (`boxAt`).
+      if (sharedIn(ctx, twins, ti, me.role, roleEls)) t.listed = true;
       // The words that tell it from all the others that read the same; else from those under its heading and in its part of the
       // page: two tables of the same people have an "edit" beside "Smith" each.
       const others = new Set(), nearby = new Set();

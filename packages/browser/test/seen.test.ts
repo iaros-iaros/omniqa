@@ -225,6 +225,31 @@ test("their number among the same counts only while they are as many", async () 
   assert.equal(await found(two), '2 read "Add", 3 when recorded');
 });
 
+test("those alike are counted as a lookup counts them, by role and kind of control: a button and a link that stands in for one are each the only one of its kind, and a description finds its own element", async () => {
+  // Both are buttons to a user and read "Add"; a lookup takes each among its own kind, and so does what is kept of it.
+  await page.setContent(`<main><h2>Sizes</h2><p><button data-is="one">Add</button> or <a role="button" href="#" data-is="two">Add</a></p></main>`);
+  const [one, two] = [await seenOf("[data-is=one]"), await seenOf("[data-is=two]")];
+  assert.deepEqual([one.twin, two.twin, one.type, two.type], [undefined, undefined, undefined, "a"]);
+  assert.deepEqual([await found(one), await found(two)], ["found one", "found two"]);
+  // Two of a kind and one of another between them: each of the two is its number among the two.
+  await page.setContent(`<main><h2>Sizes</h2><p><button data-is="one">Add</button> <a role="button" href="#" data-is="two">Add</a> <button data-is="three">Add</button></p></main>`);
+  const three = await seenOf("[data-is=three]");
+  assert.deepEqual([three.twin?.nth, three.twin?.of, three.twin?.nearOf, await found(three)], [2, 2, 2, "found three"]);
+  assert.equal(await found(await seenOf("[data-is=two]")), "found two");
+  // In a list whose rows hold one kind or the other: the item of each is an item of all three, and its words tell it from its kind.
+  await page.setContent(`<main><ul>${["Lamp", "Chair", "Desk"].map((n, k) => `<li><span>${n}</span>${k === 1 ? `<a role="button" href="#" data-is="${n}">Add</a>` : `<button data-is="${n}">Add</button>`}</li>`).join("")}</ul></main>`);
+  const [lamp, chair, desk] = [await seenOf("[data-is=Lamp]"), await seenOf("[data-is=Chair]"), await seenOf("[data-is=Desk]")];
+  assert.deepEqual([lamp.twin?.of, lamp.twin?.beside, chair.twin, desk.item?.nth, desk.item?.of], [2, [{ words: "Lamp", apart: 0 }], undefined, 3, 3]);
+  assert.deepEqual([await found(lamp), await found(chair), await found(desk)], ["found Lamp", "found Chair", "found Desk"]);
+  // Without words: a picture that one of each kind shows is its kind's only one, and finds it where the control before it is gone.
+  const dot = '<svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>';
+  await page.setContent(`<main><p><a href="#before" data-is="before">Before</a><button data-is="one">${dot}</button><a role="button" href="#" data-is="two">${dot}</a><a href="#after">After</a></p></main>`);
+  const drawn = await seenOf("[data-is=one]");
+  assert.deepEqual([drawn.bare?.nth, drawn.bare?.of, drawn.bare?.alike], [1, 1, 1]);
+  await change(() => (document.querySelector("[data-is=before]") as HTMLElement).remove());
+  assert.equal(await found(drawn), "found one");
+});
+
 test("an account's value in the words is a gap in what is kept, and the lookup reads around it", async () => {
   await page.setContent(`<header><a href="/account" data-is="account">Signed in as ada@example.com</a><a href="/out">Sign out</a></header>`);
   const account = await seenOf("[data-is=account]");
