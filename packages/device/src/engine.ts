@@ -1,8 +1,9 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describeTarget, fingerprintHolds, matchesAround, pngSize, refusePoint, ReplayMiss, targetName, type Act, type Action, type Decision, type DevicePlatform, type Engine, type Film, type Fingerprint, type Screenshot, type Snapshot, type SnapshotElement, type Target, type Verb } from "@omniqa/core";
+import { converted, describeTarget, elementName, fingerprintHolds, matchesAround, onElement, pngSize, refusePoint, ReplayMiss, type Act, type Action, type Decision, type DevicePlatform, type Engine, type Film, type Fingerprint, type Screenshot, type Seen, type Snapshot, type SnapshotElement, type Target, type Verb } from "@omniqa/core";
 import { browserOf, type DeviceClient, type DeviceNode, type DeviceRect, type DeviceSnapshotResult } from "./client.ts";
+import { describeRow, findRow, type Row } from "./seen.ts";
 
 export interface DeviceSnapshotElement extends SnapshotElement {
   /** identifier | kind | label (placeholder for a field): finds the same element in a later snapshot, whose refs differ. */
@@ -34,23 +35,57 @@ function titleOf(nodes: DeviceNode[], fallback: string): string {
 }
 
 /**
- * The executor's page from two snapshots: the rows come from agent-device's interactive view (every node it offers to act on that has a
- * name, a value or a state; a text that only repeats its parent's label is left out), the visible text, the screen name and the scroll
- * hints from the full tree. The interactive snapshot is taken last, so the rows carry refs of the latest snapshot.
+ * The nodes of agent-device's interactive view that are rows of the element table: every node it offers to act on that has a
+ * name, a value or a state; a text that only repeats its parent's label is left out.
+ */
+export function rowNodes(nodes: DeviceNode[]): DeviceNode[] {
+  const byIndex = new Map(nodes.map((n) => [n.index, n]));
+  return nodes.filter((n) => {
+    if (n.ref === undefined || n.systemBar !== undefined) return false;
+    const name = labelOf(n);
+    if (name === "" && !n.editable && n.checked === undefined) return false;
+    const parent = n.parentIndex === undefined ? undefined : byIndex.get(n.parentIndex);
+    return !(kindOf(n) === "text" && parent !== undefined && labelOf(parent) === name);
+  });
+}
+
+/** A row as a recording reads it: its kind, and its stable words (a field's placeholder, since a filled field is labelled with its text). */
+const rowOf = (n: DeviceNode): Row => ({ role: kindOf(n), name: stableLabel(n).replace(/\s+/g, " ").trim() });
+
+/**
+ * What a recording keeps of `node`, a row of the interactive view `nodes`: what a user sees of it (`describeRow`). Undefined for
+ * a node that is no row, and for one its own description does not find on the screen it was made on.
+ */
+export function describeNode(node: DeviceNode, nodes: DeviceNode[]): Seen | undefined {
+  const shown = rowNodes(nodes);
+  const i = shown.indexOf(node);
+  if (i === -1) return undefined;
+  const rows = shown.map(rowOf);
+  const seen = describeRow(rows, i);
+  const found = findRow(rows, seen);
+  return "at" in found && found.at === i ? seen : undefined;
+}
+
+/** The node a description means in the interactive view `nodes`, or why there is none, in the lookup's words. */
+export function findNode(nodes: DeviceNode[], seen: Seen): { node: DeviceNode } | { why: string } {
+  const shown = rowNodes(nodes);
+  const found = findRow(shown.map(rowOf), seen);
+  return "at" in found ? { node: shown[found.at] as DeviceNode } : found;
+}
+
+/**
+ * The executor's page from two snapshots: the rows come from agent-device's interactive view (`rowNodes`), the visible text, the
+ * screen name and the scroll hints from the full tree. The interactive snapshot is taken last, so the rows carry refs of the
+ * latest snapshot.
  */
 export function mapSnapshot(full: DeviceSnapshotResult, interactive: DeviceSnapshotResult, platform: DevicePlatform, app: string): DeviceSnapshot {
   const appId = full.appBundleId ?? app;
   const visible = full.nodes.filter((n) => n.systemBar === undefined);
   const title = titleOf(visible, full.appName ?? appId);
-  const byIndex = new Map(interactive.nodes.map((n) => [n.index, n]));
   const elements: DeviceSnapshotElement[] = [];
-  for (const n of interactive.nodes) {
-    if (n.ref === undefined || n.systemBar !== undefined) continue;
+  for (const n of rowNodes(interactive.nodes)) {
     const name = labelOf(n);
-    if (name === "" && !n.editable && n.checked === undefined) continue;
-    const parent = n.parentIndex === undefined ? undefined : byIndex.get(n.parentIndex);
-    if (kindOf(n) === "text" && parent !== undefined && labelOf(parent) === name) continue;
-    const element: DeviceSnapshotElement = { ref: n.ref, role: kindOf(n), name, node: nodeKey(n), index: n.index };
+    const element: DeviceSnapshotElement = { ref: n.ref as string, role: kindOf(n), name, node: nodeKey(n), index: n.index };
     if (n.editable) element.value = n.value ?? "";
     if (n.checked !== undefined) element.checked = n.checked;
     if (n.enabled === false) element.enabled = false;
@@ -180,7 +215,7 @@ export function treePath(n: DeviceNode, nodes: DeviceNode[]): string {
   return segments.join("/");
 }
 
-/** The nodes a recorded candidate names right now; words a recording kept with a gap (an account's value stood there) are matched around it. */
+/** The nodes a candidate of an earlier version's recording names right now (its accessibility identifier as `testid`, its tree path as `css`); words a recording kept with a gap (an account's value stood there) are matched around it. */
 export function matches(nodes: DeviceNode[], target: Target): DeviceNode[] {
   const is = (recorded: string, now: string | undefined): boolean => now !== undefined && matchesAround(recorded, now);
   switch (target.kind) {
@@ -197,23 +232,6 @@ export function matches(nodes: DeviceNode[], target: Target): DeviceNode[] {
     case "css":
       return nodes.filter((n) => treePath(n, nodes) === target.value);
   }
-}
-
-/** Ranked candidates for `n`, keeping those that name exactly it right now, plus its fingerprint. The web engine's ranks; the tree path takes the css slot. */
-export function describeNode(n: DeviceNode, nodes: DeviceNode[]): { targets: Target[]; fingerprint: Fingerprint } {
-  const label = labelOf(n);
-  const all: Target[] = [];
-  if (n.identifier) all.push({ kind: "testid", value: n.identifier });
-  if (label) all.push({ kind: "role", role: kindOf(n), name: label });
-  if (n.editable && stableLabel(n)) all.push({ kind: "label", value: stableLabel(n) });
-  if (n.placeholder) all.push({ kind: "placeholder", value: n.placeholder });
-  if (!n.editable && label) all.push({ kind: "text", value: label });
-  all.push({ kind: "css", value: treePath(n, nodes) });
-  const targets = all.filter((t) => {
-    const found = matches(nodes, t);
-    return found.length === 1 && found[0] === n;
-  });
-  return { targets, fingerprint: fingerprintOf(n) };
 }
 
 /** The box a snapshot's rects are measured in: its viewport, else the largest rect on screen outside the system bars (the macOS desktop and the Linux backend report no viewport). */
@@ -242,46 +260,65 @@ export function pointProblem(node: DeviceNode, x: number, y: number, nodes: Devi
   return undefined;
 }
 
-/** The ref, in a fresh interactive snapshot, of the first candidate that matches exactly one node whose fingerprint still holds. Screens render late, so a miss is declared only after `timeout` ms. */
-export async function resolveDeviceTarget(client: DeviceClient, targets: Target[], fingerprint: Fingerprint | undefined, timeout = 5_000): Promise<string> {
-  return (await resolveDeviceNode(client, targets, fingerprint, timeout)).ref as string;
+/**
+ * The node an action names in the interactive view `nodes`, or why there is none. An action kept by what a user sees is looked
+ * up by that (`findNode`); one of an earlier version's recording by its candidates: the first that matches exactly one node
+ * whose fingerprint still holds.
+ */
+export function nodeOf(nodes: DeviceNode[], action: Action): { node: DeviceNode } | { why: string } {
+  if (action.seen !== undefined) {
+    const found = findNode(nodes, action.seen);
+    return "node" in found && found.node.ref === undefined ? { why: `${action.seen.role} ${JSON.stringify(action.seen.name)} has no ref` } : found;
+  }
+  const { targets = [], fingerprint } = action;
+  if (targets.length === 0) return { why: "no candidate matched: no candidates recorded" };
+  const tried: string[] = [];
+  for (const target of targets) {
+    const found = matches(nodes, target);
+    if (found.length !== 1) {
+      tried.push(`${describeTarget(target)} matched ${found.length}`);
+      continue;
+    }
+    const node = found[0] as DeviceNode;
+    if (fingerprint !== undefined) {
+      const current = fingerprintOf(node);
+      // A role candidate matched kind and label, so only the kind and the recorded attrs must still hold (the web engine's rule).
+      const expected = target.kind === "role" ? { ...fingerprint, text: current.text } : fingerprint;
+      if (!fingerprintHolds(expected, current)) {
+        tried.push(`${describeTarget(target)} matched a ${current.tag} ${JSON.stringify(current.text)}`);
+        continue;
+      }
+    }
+    if (node.ref === undefined) {
+      tried.push(`${describeTarget(target)} has no ref`);
+      continue;
+    }
+    return { node };
+  }
+  return { why: `no candidate matched: ${tried.join("; ")}` };
 }
 
-/** That node itself: a film reads where it is. */
-async function resolveDeviceNode(client: DeviceClient, targets: Target[], fingerprint: Fingerprint | undefined, timeout: number): Promise<DeviceNode> {
-  if (targets.length === 0) throw new ReplayMiss("no candidate matched: no candidates recorded");
+/**
+ * That node in a fresh interactive snapshot, with the snapshot's nodes. Screens render late, so a miss is declared only after
+ * `timeout` ms.
+ */
+async function resolveDeviceNode(client: DeviceClient, action: Action, timeout: number): Promise<{ node: DeviceNode; nodes: DeviceNode[] }> {
   const deadline = Date.now() + timeout;
   for (;;) {
     const { nodes } = await client.capture.snapshot({ interactiveOnly: true });
-    const tried: string[] = [];
-    for (const target of targets) {
-      const found = matches(nodes, target);
-      if (found.length !== 1) {
-        tried.push(`${describeTarget(target)} matched ${found.length}`);
-        continue;
-      }
-      const node = found[0] as DeviceNode;
-      if (fingerprint !== undefined) {
-        const current = fingerprintOf(node);
-        // A role candidate matched kind and label, so only the kind and the recorded attrs must still hold (the web engine's rule).
-        const expected = target.kind === "role" ? { ...fingerprint, text: current.text } : fingerprint;
-        if (!fingerprintHolds(expected, current)) {
-          tried.push(`${describeTarget(target)} matched a ${current.tag} ${JSON.stringify(current.text)}`);
-          continue;
-        }
-      }
-      if (node.ref === undefined) {
-        tried.push(`${describeTarget(target)} has no ref`);
-        continue;
-      }
-      return node;
-    }
-    if (Date.now() >= deadline) throw new ReplayMiss(`no candidate matched: ${tried.join("; ")}`);
+    const found = nodeOf(nodes, action);
+    if ("node" in found) return { node: found.node, nodes };
+    if (Date.now() >= deadline) throw new ReplayMiss(found.why);
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }
 
-/** The agent-device engine: snapshots mapped to numbered rows, every action on a ref of the latest snapshot, recordings with the web engine's candidate ranks. */
+/** The ref, in a fresh interactive snapshot, of the element an action names. */
+export async function resolveDeviceTarget(client: DeviceClient, action: Action, timeout = 5_000): Promise<string> {
+  return (await resolveDeviceNode(client, action, timeout)).node.ref as string;
+}
+
+/** The agent-device engine: snapshots mapped to numbered rows, every action on a ref of the latest snapshot, an action's element recorded by what a user sees of it. */
 export function createDeviceEngine(o: DeviceEngineOptions): DeviceEngine {
   const { platform, app, url } = o;
   const client = bounded(o.client, o.answerMs ?? answerLimit());
@@ -296,6 +333,8 @@ export function createDeviceEngine(o: DeviceEngineOptions): DeviceEngine {
   let fullEdge: number | undefined;
   /** Image pixels per point of the last screenshot: a refusal gives the model its own point back in them. */
   let shot = 1;
+  /** The interactive view each snapshot's rows were made from: where `finds` looks a recorded action up. */
+  const viewOf = new WeakMap<Snapshot, DeviceNode[]>();
 
   /** One capture, scaled by `scale` when given. agent-device writes it to a file: read at once and removed, so the screenshot stays in memory. */
   async function capture(scale: number | undefined): Promise<string> {
@@ -427,7 +466,10 @@ export function createDeviceEngine(o: DeviceEngineOptions): DeviceEngine {
     async snapshot() {
       const full = await client.capture.snapshot();
       box = screenBox(full);
-      return mapSnapshot(full, await client.capture.snapshot({ interactiveOnly: true }), platform, app);
+      const interactive = await client.capture.snapshot({ interactiveOnly: true });
+      const snapshot = mapSnapshot(full, interactive, platform, app);
+      viewOf.set(snapshot, interactive.nodes);
+      return snapshot;
     },
 
     async screenshot(maxEdge: number): Promise<Screenshot> {
@@ -453,25 +495,43 @@ export function createDeviceEngine(o: DeviceEngineOptions): DeviceEngine {
         await shoot({ verb, ...valued(decision.value), name: element.name, refused: problem }, { x: decision.x, y: decision.y });
         throw refusePoint({ x: decision.x * shot, y: decision.y * shot }, element, problem);
       }
-      const { targets, fingerprint } = describeNode(node, nodes);
+      // What is kept of the element is read before anything is done to it.
+      const seen = describeNode(node, nodes);
+      if (seen === undefined) throw new Error(`${JSON.stringify(element.name)} (${element.role}) is no longer a row of the screen`);
       // The point that was confirmed; a press has none of its own and is drawn in the middle of its node.
       await shoot({ verb, ...valued(decision.value), name: element.name }, verb === "press" ? middle(node.rect) : { x: decision.x, y: decision.y });
       await act(node.ref, verb, decision.value);
-      const action: Action = { verb, targets, fingerprint };
+      const action: Action = { verb, seen };
       if (decision.value !== "") action.value = decision.value;
       return action;
     },
 
     // ponytail: no `ready`, so an element that comes after a recorded wait has the miss timeout like any other. The loop of the web engine's over resolveDeviceNode and the node's `enabled` once an app's slow screen needs it.
-    async replay(action: Action): Promise<void> {
-      if (action.targets === undefined) {
+    async replay(action: Action): Promise<Action | void> {
+      if (!onElement(action)) {
         await pageAction(action.verb, action.value ?? "");
         return;
       }
-      const node = await resolveDeviceNode(client, action.targets, action.fingerprint, missTimeout);
-      const name = targetName(action.targets);
+      const { node, nodes } = await resolveDeviceNode(client, action, missTimeout);
+      // An action of an earlier version's recording, found once more by its candidates, is answered as it is kept from now on;
+      // one whose candidate names a node that is no row of the table stays as it is.
+      const seen = action.seen === undefined ? describeNode(node, nodes) : undefined;
+      const kept = seen === undefined ? undefined : converted(action, seen, []);
+      const name = elementName(kept ?? action);
       await shoot({ verb: action.verb, ...valued(action.value ?? ""), ...(name === undefined ? {} : { name }) }, middle(node.rect));
       await act(node.ref as string, action.verb, action.value ?? "");
+      return kept;
+    },
+
+    // The rows of a snapshot this engine took: asked of the view it was made from, with no round trip to the device.
+    async finds(actions: Action[], snapshot: Snapshot): Promise<(string | undefined)[]> {
+      const nodes = viewOf.get(snapshot);
+      // A candidate of an earlier version's recording may name a node that is no row of the table: no row is answered for it.
+      const rows = new Set(snapshot.elements.map((e) => e.ref));
+      return actions.map((action) => {
+        const found = nodes === undefined || !onElement(action) ? undefined : nodeOf(nodes, action);
+        return found !== undefined && "node" in found && rows.has(found.node.ref as string) ? found.node.ref : undefined;
+      });
     },
 
     async open() {

@@ -1745,8 +1745,8 @@ more by those, keeps what a user sees of it in their place and writes the step b
 commits them as it commits a first recording, as `test: convert 3 recordings`; the test run of `omniqa sync` is such a run,
 and says `converted: the earlier recordings of 3 cases` under its tests.
 A step whose element those locators no longer find goes the way of a miss, and its heal is recorded in the new way. A
-second project converts only a layer of its own. A native app's recordings are as before
-([native apps](#native-apps-device-projects)).
+second project converts only a layer of its own. A native app's recordings are kept and converted the same way, by the
+rows of its screen ([native apps](#native-apps-device-projects)).
 
 ### A step's reaction
 
@@ -2037,9 +2037,19 @@ model over the DevTools protocol), and it opens the url as given: an environment
 reaches (an emulator reaches it at `10.0.2.2`); only the `android` project reverses a loopback port. The same
 test files run: the `agent` fixture opens the app before the test, reads the accessibility tree as the numbered element
 table (refs are re-read before every action, agent-device's expire with each snapshot) beside a screenshot of the screen, taps
-only at a point inside the bounds of a node that agent-device does not report covered, records the same ranked candidates
-(accessibility identifier as the test id, role plus label, label, placeholder, text, a tree path) and fingerprints, so replay
-and heals work unchanged and a recording keeps a layer per project as for mobile web. `click` taps, `fill` types, `press
+only at a point inside the bounds of a node that agent-device does not report covered, and records an element by what a
+user sees of it, as on the web: its kind (agent-device's: `button`, `text-field`, `cell`), its words (of a field its
+placeholder, since a filled field reads as its text), the row before it and the row after it whose words stand once on the
+screen, and which one it is where several of a kind read the same. No accessibility identifier and no path of the tree is
+kept: both change under a screen that looks the same. A replay looks the row up on the screen as it is: by its kind and
+words where one row has them; where several have them (the Remove of each row of a list), the one between the same two
+rows, and where several stand between those two, its number among them while they are as many. Anything else is a miss in
+the lookup's words (`no button reads "Add"`, `2 read "Remove", 3 when recorded, and none stands between text "Chair" and
+text "Desk" as it did`), which is planned again and reviewed: with its own row gone, the lookup never takes the next row's
+control, and a list whose rows changed around such a control costs that new plan. A recording an
+earlier version made by candidates (the accessibility identifier, role plus label, a tree path) loads as it is, and the
+run that finds its element by them once more writes it back the new way. Heals work unchanged and a recording keeps a
+layer per project as for mobile web. `click` taps, `fill` types, `press
 "Enter"` confirms the keyboard, `press "Escape"` dismisses it, `press "Back"` goes back, `navigate` reopens the app or opens a
 deep link (a web url only on the product's hosts, by the environment's url, and those `.omniqa/approved-hosts.yaml` says `tests: true` for), `scroll` swipes once (`bottom` and `top` too); `upload` is refused and the executor is told so. On a failure a `screenshot.png` lands in the
 test's `test-results` directory. `omniqa doctor` runs agent-device's doctor per device project and checks the device is

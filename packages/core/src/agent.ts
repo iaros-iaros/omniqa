@@ -215,8 +215,8 @@ export interface Engine {
    * find it: undefined for an action without an element, where the lookup finds none, and where that element is no row of this
    * snapshot. Asked before each decision of a step that has a recording: an executor shown the recording alone could only guess
    * which row a line means, and an action on that row is the recorded one, which no comparison of two descriptions can say of
-   * one among several alike. A hint: an engine that cannot say fails no step. One without it (a native app) is not asked, and the
-   * executor is shown the recording alone.
+   * one among several alike. A hint: an engine that cannot say fails no step. One without it is not asked, and the executor is shown the
+   * recording alone.
    */
   finds?(actions: Action[], snapshot: Snapshot): Promise<(string | undefined)[]>;
   /** Whether a request the page made since the last action has no answer yet: the page is still working on it. An engine without it (a native app's requests are not seen) is not asked. */
@@ -338,7 +338,7 @@ export const REVIEWER_SYSTEM = `You review a self-healing end-to-end test. A rec
 "test-rot": the product still offers the same behavior; only labels, structure or locators changed, and the new actions achieve the step's intent. The new recording replaces the old one.
 "behavior-changed": the intended behavior is gone or works differently; the test must fail so a human looks at the product.
 "unsure": the evidence does not settle it; the test fails and asks for a human.
-Each action names its element as a user sees it: its role and its words, what tells it from others that read the same (the words beside it, its place among them, its place in a list), the heading it stands under and the part of the page it is in. A recording of an earlier version, and one of a native app, names it by the locators that found it. A line under the re-planned actions says whether an element the re-plan acted on is the one a recorded action names, as a lookup on the page found it, or stands where that one stood under other words.
+Each action names its element as a user sees it: its role and its words, what tells it from others that read the same (the words beside it, its place among them, its place in a list), the heading it stands under and the part of the page it is in. A recording of an earlier version names it by the locators that found it. A line under the re-planned actions says whether an element the re-plan acted on is the one a recorded action names, as a lookup on the page found it, or stands where that one stood under other words.
 An element the re-plan acted on is the recorded one only where the evidence shows it: that line, or knowledge that says so. A control that only resembles the recorded one, under other words in another place of the page, is another control: where the control the step names is gone and the re-plan reached the step's goal through another, the product lost a control, which is "behavior-changed" however alike the two are. Say what the evidence shows, and never that an element was renamed, moved or removed unless it shows that.
 Be conservative: a step that no longer completes, or completes something different, is not test rot. Answer as JSON with the verdict and a two-sentence reasoning.`;
 
@@ -701,7 +701,7 @@ const valueRead = (a: Action): string | undefined => (a.verb === "click" ? undef
 /**
  * True when an action the executor just performed is the recorded one, as replay would have found it: same verb (sameVerb), value
  * (valueRead) and frame, and the same element. A plan keeps an element the recorded lookup finds on the page as the recording names
- * it, so two actions on one element name it alike (`sameSeen`). Of an earlier version's recording, and of a native app's: a recorded
+ * it, so two actions on one element name it alike (`sameSeen`). Of an earlier version's recording: a recorded
  * candidate is among the candidates that resolve to the chosen element now (a role candidate by role and name), its fingerprint
  * holding the way replay checks it (tag and attributes for a role candidate, the text too for any other).
  * `placeAlone` asks only whether the element acted on is where the recorded one was, whatever it reads today (`samePlace`; of an

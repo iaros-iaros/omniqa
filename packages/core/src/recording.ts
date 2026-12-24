@@ -24,7 +24,7 @@ export type Seen = {
   under?: string;
   /** The part of the page it is in, as assistive technology names it: `dialog "Choose media"`, `navigation`. */
   in?: string;
-  /** The named controls before and after it in reading order, each as `role name`: kept of a control that is alone in its words, or has none. */
+  /** The named controls before and after it in reading order, each as `role name`: kept of a control that is alone in its words, or has none. Of a native app's row, the nearest rows whose words stand once on the screen, kept of every row. */
   after?: string;
   before?: string;
   /** Where others read the same: what tells it from them. */
@@ -32,7 +32,7 @@ export type Seen = {
     /** Which of them on the page it is, and how many they are. */
     nth: number;
     of: number;
-    /** The same among those under its heading and in its part of the page. */
+    /** The same among those under its heading and in its part of the page; of a native app's row, among those between the same two rows. */
     near: number;
     nearOf: number;
     /** Whether it shows words, a picture or both, and how many of them show the same. */
