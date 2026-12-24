@@ -193,8 +193,8 @@ export async function openSession(o: SessionOptions): Promise<Session> {
     let tried = false;
     const engine: Engine = {
       ...target.engine,
-      async perform(decision, snapshot) {
-        const action = await target.engine.perform(decision, snapshot).catch((err: unknown) => {
+      async perform(decision, snapshot, step) {
+        const action = await target.engine.perform(decision, snapshot, step).catch((err: unknown) => {
           tried ||= !(err instanceof PointRefused);
           throw err;
         });

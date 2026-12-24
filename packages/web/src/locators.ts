@@ -202,11 +202,11 @@ const READ = 2_000;
 /**
  * What a recording keeps of the element `node` of `frame` (the snapshot's id), and a locator on that very element, which the
  * action is done through whatever the page does meanwhile. What is kept is what a user sees of it: its role, its words and
- * where it stands (`Seen`); no css path, no test id, no class name.
+ * where it stands (`Seen`); no css path, no test id, no class name. `step`: the words of the step that acts on it.
  */
-export async function describeElement(frame: FrameLike, node: number, by?: "place"): Promise<{ seen: Seen; locator: LocatorLike }> {
+export async function describeElement(frame: FrameLike, node: number, o: { by?: "place"; step?: string | undefined } = {}): Promise<{ seen: Seen; locator: LocatorLike }> {
   const locator = await frame.held((id: number) => window.__omniqa?.nodes.get(id) ?? null, node);
-  const seen = locator === null ? null : ((await locator.seen({ ...(by === undefined ? {} : { by }), timeout: READ })) as Seen | null);
+  const seen = locator === null ? null : ((await locator.seen({ ...o, timeout: READ })) as Seen | null);
   if (locator === null || seen === null) throw new Error(`element ${node} is no longer a control of the page`);
   return { seen, locator };
 }

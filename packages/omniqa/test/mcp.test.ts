@@ -265,6 +265,30 @@ test("an assert that waited for a result answers the session with what appeared,
   assert.deepEqual(Object.values(s.recording())[1], { claim: "a reply appeared", evidence: appeared });
 });
 
+test("a session's step is recorded with the words of the row it names, as a test's is", async (t) => {
+  const url = await serve(t, (_req, res) => {
+    res.setHeader("content-type", "text/html").end(`<!doctype html><title>Cart</title><style>button { position: fixed; left: 0; width: 200px; height: 100px }</style>
+<main><h1>Cart</h1>${["Lamp", "Chair", "Desk"].map((name, i) => `<span>${name}</span><button style="top: ${100 * i}px" onclick="this.textContent = 'Removed'">Remove</button>`).join("")}</main>`);
+  });
+  const project = await fakeProject(url, models, "Cart");
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const s = await openSession({
+    cwd: project,
+    title: "a guest removes a product",
+    log: () => undefined,
+    models: {
+      async complete<T>(_role: string, { prompt }: ModelRequest) {
+        const done = prompt.includes("Removed");
+        return { verb: done ? "done" : "click", ref: done ? "" : "e2", value: "", reason: "Chair's", ...(done ? { x: -1, y: -1 } : boxAt(prompt, 100)) } as T;
+      },
+    },
+  });
+  t.after(() => s.close());
+  await s.do("remove the Chair from the cart");
+  const [step] = Object.values(s.recording()) as { actions: { seen?: { between?: unknown } }[] }[];
+  assert.deepEqual(step?.actions.map((action) => action.seen?.between), [{ after: ["Chair"], before: [] }]);
+});
+
 test("the session's executor and verifier read a screenshot, scaled to the executor model's maxImageEdge", async () => {
   const file = join(dir, "omniqa.config.ts");
   const config = await readFile(file, "utf8");

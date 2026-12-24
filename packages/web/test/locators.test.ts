@@ -16,11 +16,11 @@ before(async () => {
 after(async () => browser.close());
 
 /** What a recording keeps of the row named `name`, and the locator on its element. */
-async function describeNamed(name: string, by?: "place") {
+async function describeNamed(name: string, o: { by?: "place"; step?: string } = {}) {
   const snap = await takeSnapshot(page);
   const row = snap.elements.find((e) => e.name === name);
   assert.ok(row, `no element named ${name}`);
-  return describeElement(page.mainFrame(), row.node, by);
+  return describeElement(page.mainFrame(), row.node, o);
 }
 /** The `data-is` of the element a description finds now, or why it finds none. */
 const found = (seen: Seen): Promise<string> => resolveSeen(page, seen, 0).then((locator) => locator.getAttribute("data-is").then((is) => `found ${is}`), (e: Error) => e.message);
@@ -49,11 +49,11 @@ test("describeElement names a field by its label, and by its placeholder where i
 
 test("describeElement keeps an element by its place in its list where a step names a place, and has nothing to keep of one that is in no list", async () => {
   await page.setContent(`<main><h2>Projects</h2><ul><li><a href="/p/1" data-is="first">Apollo</a></li><li><a href="/p/2" data-is="second">Gemini</a></li></ul><button>New project</button></main>`);
-  const first = await describeNamed("Apollo", "place");
+  const first = await describeNamed("Apollo", { by: "place" });
   assert.deepEqual([first.seen.by, first.seen.item?.nth, first.seen.item?.of], ["place", 1, 2]);
   await page.evaluate(() => document.querySelector("ul")?.insertAdjacentHTML("afterbegin", '<li><a href="/p/0" data-is="newest">Skylab</a></li>'));
   assert.equal(await found(first.seen), "found newest");
-  await assert.rejects(describeNamed("New project", "place"), /is no longer a control of the page/);
+  await assert.rejects(describeNamed("New project", { by: "place" }), /is no longer a control of the page/);
 });
 
 test("what is kept names an element as the table the executor reads names it: a link by all it shows, a button by its label, a plain element with the hand cursor by its words", async () => {

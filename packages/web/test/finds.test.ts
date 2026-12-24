@@ -149,6 +149,98 @@ test("finds answers for a frame of another site, and is not held by one whose sc
   await page.setContent("<p>done</p>");
 });
 
+/**
+ * One run of a step on a page that shows `html`, from what `data` holds: an executor that clicks the button the page marks (`data-now`)
+ * and is done, and a reviewer that calls another control than the recorded one test rot. What was asked (nothing where the step
+ * replayed), how often the recording was written, and what the page's `output` says at the end.
+ */
+async function walk(intent: string, html: string, data: Record<string, Entry>, redact?: (text: string) => string): Promise<{ asked: string[]; written: number; said: string }> {
+  const page = await shown(html);
+  const asked: string[] = [];
+  let written = 0;
+  const agent = createAgent({
+    engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir: "/", missTimeout: 200 }),
+    models: {
+      async complete<T>(role: string): Promise<T> {
+        asked.push(role);
+        if (role === "reviewer") return { verdict: "test-rot", reasoning: "the list has other rows" } as T;
+        if (asked.filter((r) => r === "executor").length > 1) return { verb: "done", ref: "", value: "", reason: "it is done", x: -1, y: -1 } as T;
+        const nth = await page.evaluate(() => [...document.querySelectorAll("button")].findIndex((b) => b.matches("[data-now]")) + 1);
+        const box = (await page.locator("[data-now]").boundingBox())!;
+        return { verb: "click", ref: `e${nth}`, value: "", reason: "the step's", x: box.x + box.width / 2, y: box.y + box.height / 2 } as T;
+      },
+    },
+    store: { get: (_, k) => data[k], async set(_, k, entry) { written++; data[k] = entry; } },
+    title: "t",
+    environment: "staging",
+    explore: true,
+    missTimeout: 200,
+    report: () => undefined,
+    ...(redact === undefined ? {} : { redact }),
+  });
+  await agent.do(intent);
+  return { asked, written, said: await page.locator("output").evaluate((o: HTMLElement) => o.innerText) };
+}
+/** Rows that stand side by side, words and a button each; the button of `now` is the step's. */
+const rows = (label: string, now: string, ...words: string[]): string => `<main><h1>All of them</h1>${words.map((w) => `<p>${w}</p><button${w === now ? " data-now" : ""} onclick="document.querySelector('output').textContent = this.previousElementSibling.textContent">${label}</button>`).join("")}</main><output></output>`;
+
+test("a step that says its row is recorded with the row's text, and replays with no model while the control at its number stands after it; where that is another row's, the step is planned again; an earlier version's recording is kept with the text once it is found", async () => {
+  const REMOVE = "remove the Chair from the cart", key = stepKey(0, REMOVE);
+  const kept = (data: Record<string, Entry>): unknown => (data[key] as { actions: Action[] }).actions.map(({ seen, targets }) => [seen?.name, seen?.between, targets]);
+  const between = { after: ["Chair"], before: [] };
+  const data: Record<string, Entry> = {};
+  assert.deepEqual(await walk(REMOVE, rows("Remove", "Chair", "Lamp", "Chair", "Desk"), data), { asked: ["executor", "executor"], written: 1, said: "Chair" });
+  assert.deepEqual(kept(data), [["Remove", between, undefined]]);
+  // The page as it was, and its rows turned around: the second of three stands after "Chair".
+  assert.deepEqual(await walk(REMOVE, rows("Remove", "", "Lamp", "Chair", "Desk"), data), { asked: [], written: 0, said: "Chair" });
+  assert.deepEqual(await walk(REMOVE, rows("Remove", "", "Desk", "Chair", "Lamp"), data), { asked: [], written: 0, said: "Chair" });
+  // The Chair moved to the front: the second of three is the Desk's, which 0.41.0 clicked with no model. The step is planned again.
+  const moved = structuredClone(data);
+  assert.deepEqual(await walk(REMOVE, rows("Remove", "Chair", "Chair", "Desk", "Lamp"), moved), { asked: ["executor", "executor", "reviewer"], written: 1, said: "Chair" });
+  assert.deepEqual(kept(moved), [["Remove", between, undefined]]);
+  // Another row in the Chair's place: the second of three is the Rug's, which 0.41.0 clicked with no model too. The model is asked
+  // (this one clicks what the page marks).
+  assert.deepEqual(await walk(REMOVE, rows("Remove", "Rug", "Lamp", "Rug", "Desk"), structuredClone(data)), { asked: ["executor", "executor", "reviewer"], written: 1, said: "Rug" });
+  // A new first row: four of them, and their number says nothing, as in 0.41.0.
+  assert.deepEqual(await walk(REMOVE, rows("Remove", "Chair", "Rug", "Lamp", "Chair", "Desk"), structuredClone(data)), { asked: ["executor", "executor", "reviewer"], written: 1, said: "Chair" });
+  const old: Record<string, Entry> = { [key]: { intent: REMOVE, actions: [{ verb: "click", targets: [css("main > button:nth-of-type(2)")], fingerprint: { tag: "button", text: "Remove" }, reaction: "screen" }] } };
+  assert.deepEqual(await walk(REMOVE, rows("Remove", "", "Lamp", "Chair", "Desk"), old), { asked: [], written: 1, said: "Chair" });
+  assert.deepEqual(kept(old), [["Remove", between, undefined]]);
+});
+
+/** The account's value a recording keeps as a gap. */
+const redactAda = (words: string): string => words.split("Ada Lovelace").join("[redacted]");
+
+test("a row said by an account's value keeps no text around its control, which reads as the next row's around the gap: the next run on the same page asks no model, as in 0.41.0", async () => {
+  const OPEN = "open the settings of Ada Lovelace's workspace", mine = "Ada Lovelace's workspace";
+  const page = (now: string): string => rows("Settings", now, mine, "Grace Hopper's workspace", "Alan Turing's workspace");
+  const data: Record<string, Entry> = {};
+  assert.deepEqual(await walk(OPEN, page(mine), data, redactAda), { asked: ["executor", "executor"], written: 1, said: mine });
+  assert.deepEqual((data[stepKey(0, OPEN)] as { actions: Action[] }).actions.map(({ seen }) => [seen?.name, seen?.between, seen?.twin?.nth, seen?.twin?.of]), [["Settings", undefined, 1, 3]]);
+  assert.deepEqual(await walk(OPEN, page(""), data, redactAda), { asked: [], written: 0, said: mine });
+});
+
+test("a step on what a product generates keeps none of its words: the next run, with other answers in the chat, asks no model and leaves the recording as it is", async () => {
+  const COPY = "copy the last answer";
+  const data: Record<string, Entry> = {};
+  const fox = "Once there was a fox who could not sleep.", train = "The last train left without a sound.";
+  assert.deepEqual(await walk(COPY, rows("Copy", fox, "Hello, what shall we talk about?", fox), data), { asked: ["executor", "executor"], written: 1, said: fox });
+  assert.doesNotMatch(JSON.stringify(data), /fox|Hello/);
+  assert.deepEqual(await walk(COPY, rows("Copy", "", "Good evening.", train), data), { asked: [], written: 0, said: train });
+});
+
+test("a step that says the question above a product's reply keeps the question and no word of the reply: seven runs, each with another reply, ask no model after the first and leave the recording as it is", async () => {
+  const COPY = "copy my question about how long delivery takes", question = "How long does delivery take?";
+  const replies = ["Two days within the city.", "Usually 48 hours, longer abroad.", "It depends on where you live.", "Two to four working days.", "Most parcels arrive within a week.", "Tomorrow, if you order before noon.", "We ship every morning."];
+  const data: Record<string, Entry> = {};
+  assert.deepEqual(await walk(COPY, rows("Copy", question, question, replies[0] as string), data), { asked: ["executor", "executor"], written: 1, said: question });
+  const recorded = JSON.stringify(data);
+  assert.deepEqual((data[stepKey(0, COPY)] as { actions: Action[] }).actions.map(({ seen }) => seen?.between), [{ after: [question], before: [] }]);
+  assert.doesNotMatch(recorded, /Two days|city/);
+  for (const reply of replies.slice(1)) assert.deepEqual(await walk(COPY, rows("Copy", "", question, reply), data), { asked: [], written: 0, said: question }, reply);
+  assert.equal(JSON.stringify(data), recorded);
+});
+
 test("a step planned after a miss names to the executor the row its recording leads to on the page, and a click on that row is the recorded action done: the step ends there and the reviewer has the words", async () => {
   const OPEN = "open the first clip";
   const key = stepKey(0, OPEN);

@@ -345,6 +345,20 @@ test("an unsure verdict fails and asks for a human", async () => {
   await assert.rejects(a.agent.do(INTENT), /needs human review at step 1.*could be either/);
 });
 
+test("the engine is given the step's words with every action it does: planned first, replayed, and planned again after a miss", async () => {
+  const given: string[] = [];
+  const telling = (pages: Snapshot[]): Engine => {
+    const { engine } = fakeEngine(pages);
+    return { ...engine, perform: (decision, snapshot, step) => (given.push(`perform: ${step}`), engine.perform(decision, snapshot)), replay: (action, before, step) => (given.push(`replay: ${step}`), engine.replay(action, before)) };
+  };
+  const first = agentWith({ pages: [], engine: telling([cartPage, page([], "Cart: 1 item")]), script: { executor: [d("click", "e1"), d("done")] } });
+  await first.agent.do(INTENT);
+  await agentWith({ pages: [], engine: telling([cartPage, page([], "Cart: 1 item")]), data: structuredClone(first.data) }).agent.do(INTENT);
+  const renamed = telling([page([el("e1", "button", "Add to basket")]), page([], "Basket: 1 item")]);
+  await agentWith({ pages: [], engine: renamed, data: structuredClone(first.data), script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] } }).agent.do(INTENT);
+  assert.deepEqual(given, ["perform", "replay", "replay", "perform"].map((call) => `${call}: ${INTENT}`));
+});
+
 test("--heal forces a re-plan on a miss even where exploration is off", async () => {
   const a = agentWith({
     pages: [page([el("e1", "button", "Add to basket")]), page([])],
