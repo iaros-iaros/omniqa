@@ -255,10 +255,17 @@ const PAY: Seen = { role: "button", name: "Pay now", under: "Checkout", in: "mai
 const REMOVE: Seen = { role: "button", name: "Remove", under: "Team", in: "table", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true, beside: [{ words: "Grace Hopper", apart: 1 }] }, item: { nth: 2, of: 3, lists: 1, row: 2, after: "", before: "", under: "Team", in: "table" } };
 const SEND: Seen = { role: "button", name: "", in: "form", after: "textbox Message", before: "link Help", bare: { gap: 2, run: 2, nth: 2, of: 2, icon: "1f", alike: 1 } };
 const FIRST: Seen = { role: "link", name: "Apollo", under: "Projects", in: "main", after: "", before: "link Gemini", item: { nth: 1, of: 2, lists: 1, row: 1, after: "", before: "link Mercury", under: "Projects", in: "main" } };
+/** One of a cart's rows, which stand side by side with no block around each: the Remove after "Chair", which its step says. */
+const FLAT: Seen = { role: "button", name: "Remove", under: "Cart", in: "main", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true }, between: { after: ["Chair"], before: [] }, item: { nth: 2, of: 3, lists: 1, row: 1, after: "", before: "", under: "Cart", in: "main" } };
 
-test("an action is said in a user's words: the element's role and words, the words beside one of several, its number among them, its neighbour where it has no words, its place where it is kept by that", () => {
+test("an action is said in a user's words: the element's role and words, the words beside one of several or the texts its step says around it, its number among them, its neighbour where it has no words, its place where it is kept by that", () => {
   assert.equal(describeAction({ verb: "click", seen: PAY }), 'click button "Pay now"');
   assert.equal(describeAction({ verb: "click", seen: REMOVE }), 'click button "Remove" beside "Grace Hopper"');
+  assert.equal(describeAction({ verb: "click", seen: FLAT }), 'click button "Remove" after "Chair"');
+  assert.equal(describeAction({ verb: "check", seen: { role: "checkbox", name: "", after: "", before: "", bare: { gap: 1, run: 3, nth: 1, of: 3 }, between: { after: [], before: ["Lamp"] } } }), 'check checkbox without words before "Lamp"');
+  assert.equal(describeAction({ verb: "click", seen: { ...FLAT, between: { after: ["M", "In stock"], before: ["L"] } } }), 'click button "Remove" after "M" and "In stock", before "L"');
+  // The texts say more than the item it is kept by without them.
+  assert.equal(describeAction({ verb: "click", seen: { ...FLAT, name: "", by: "item" } }), 'click button without words after "Chair"');
   assert.equal(describeAction({ verb: "click", seen: { role: "button", name: "Add", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3 } } }), 'click the 2nd of 3 buttons "Add"');
   assert.equal(describeAction({ verb: "click", seen: SEND }), 'click button without words after textbox "Message"');
   assert.equal(describeAction({ verb: "click", seen: { ...SEND, after: "" } }), 'click button without words before link "Help"');
@@ -268,6 +275,8 @@ test("an action is said in a user's words: the element's role and words, the wor
   // For a reader that has to tell it from a look-alike: where it stands, too.
   assert.equal(describeSeen(PAY, true), 'button "Pay now" (under "Checkout", in main)');
   assert.equal(describeSeen(FIRST, true), 'link "Apollo" (item 1 of its list, under "Projects", in main)');
+  assert.equal(describeSeen(FLAT, true), 'button "Remove" after "Chair" (item 2 of its list, under "Cart", in main)');
+  assert.equal(describeSeen({ ...FLAT, by: "item" }, true), 'button "Remove" after "Chair" (item 2 of its list, under "Cart", in main)');
   assert.equal(describeSeen({ ...FIRST, by: "place" }, true), 'link "Apollo", item 1 of its list (under "Projects", in main)');
   assert.deepEqual([elementName({ verb: "click", seen: PAY }), elementName({ verb: "click", seen: SEND }), elementName({ verb: "press", value: "Enter" }), elementName({ verb: "click", targets: [{ kind: "css", value: "a" }, { kind: "text", value: "Cart" }] })], ["Pay now", undefined, undefined, "Cart"]);
   assert.deepEqual([onElement({ verb: "click", seen: SEND }), onElement({ verb: "click", targets: [] }), onElement({ verb: "scroll", value: "down" })], [true, true, false]);
@@ -275,13 +284,24 @@ test("an action is said in a user's words: the element's role and words, the wor
 
 const redactAda = (text: string): string => text.replaceAll("ada@example.com", "[redacted]").replaceAll("Ada Lovelace", "[redacted]");
 
-test("what is kept of an element has a gap wherever an account value stood: in its words, in the heading and the neighbours, in the words beside it, of which one that was the value alone is left out", () => {
+test("what is kept of an element has a gap wherever an account value stood: in its words, in the heading and the neighbours, in the words beside it, of which one that was the value alone is left out; of the texts around it none is kept where one of them held a value", () => {
   const account: Seen = { role: "link", name: "Signed in as ada@example.com", under: "Hello, Ada Lovelace", in: 'navigation "ada@example.com"', after: "link ada@example.com", before: "button Sign out", item: { nth: 1, of: 2, lists: 1, row: 1, after: "link ada@example.com", before: "", under: "Hello, Ada Lovelace" } };
   assert.deepEqual(gapped({ verb: "click", seen: account }, redactAda).seen, { role: "link", name: "Signed in as [redacted]", under: "Hello, [redacted]", in: 'navigation "[redacted]"', after: "link [redacted]", before: "button Sign out", item: { nth: 1, of: 2, lists: 1, row: 1, after: "link [redacted]", before: "", under: "Hello, [redacted]" } });
   const row: Seen = { role: "button", name: "Edit", twin: { nth: 1, of: 2, near: 1, nearOf: 2, shows: "words", alike: 2, beside: [{ words: "Ada Lovelace", apart: 1 }, { words: "Admin since 2019", apart: 0 }] } };
   assert.deepEqual(gapped({ verb: "click", seen: row }, redactAda).seen?.twin?.beside, [{ words: "Admin since 2019", apart: 0 }]);
   const alone: Seen = { role: "button", name: "Edit", twin: { nth: 1, of: 2, near: 1, nearOf: 2, shows: "words", alike: 2, beside: [{ words: "Ada Lovelace", apart: 1 }] } };
   assert.equal("beside" in (gapped({ verb: "click", seen: alone }, redactAda).seen?.twin ?? {}), false);
+  // The texts kept around it are words of the page too. Around its gap, one that held a value reads as the next row's does
+  // ("Grace Hopper's workspace" is "[redacted]'s workspace" too), and a gap alone reads as any text: where a value stood in
+  // one of them the element is kept without any, by its number as 0.41.0 kept it.
+  const { between: _, ...numbered } = FLAT;
+  const seat = gapped({ verb: "click", seen: { ...FLAT, between: { after: ["Seat of Ada Lovelace"], before: [] } } }, redactAda);
+  assert.deepEqual(seat.seen, numbered);
+  assert.deepEqual(gapped(seat, redactAda), seat);
+  assert.deepEqual(gapped({ verb: "click", seen: { ...FLAT, between: { after: ["Chair"], before: ["Shared with ada@example.com"] } } }, redactAda).seen, numbered);
+  assert.deepEqual(gapped({ verb: "click", seen: { ...FLAT, between: { after: ["Chair", "Ada Lovelace"], before: [] } } }, redactAda).seen, numbered);
+  assert.deepEqual(gapped({ verb: "click", seen: { ...FLAT, between: { after: [], before: ["ada@example.com"] } } }, redactAda).seen, numbered);
+  assert.deepEqual(gapped({ verb: "click", seen: FLAT }, redactAda).seen, FLAT, "texts that hold no value are kept as they are");
   // An element whose words are the value alone keeps the gap: where it stands still tells it apart. Kept twice, it is the same.
   // An iframe on the way is named by words of the page too; one of an earlier version's recording is a css path and stays.
   assert.deepEqual(gapped({ verb: "click", seen: alone, frame: [{ name: "Account of Ada Lovelace", nth: 1, of: 2 }, "iframe.pay"] }, redactAda).frame, [{ name: "Account of [redacted]", nth: 1, of: 2 }, "iframe.pay"]);
@@ -301,6 +321,9 @@ test("two descriptions are one element where they are the same, or where each is
   // One of three that read the same, and another of them.
   assert.equal(sameSeen(REMOVE, { ...REMOVE, twin: { ...REMOVE.twin!, nth: 3, beside: [{ words: "Alan Turing", apart: 1 }] } }), false);
   assert.equal(sameSeen(REMOVE, structuredClone(REMOVE)), true);
+  // After one text, and after another: its number among the same is the same, and it is another.
+  assert.equal(sameSeen(FLAT, structuredClone(FLAT)), true);
+  assert.equal(sameSeen(FLAT, { ...FLAT, between: { after: ["Rug"], before: [] } }), false);
   // By its place it is whatever stands there: never the same as one named by its words.
   assert.equal(sameSeen({ ...FIRST, by: "place" }, FIRST), false);
 });
@@ -319,6 +342,20 @@ test("an element stands where a recorded one stood, whatever the two read: the s
   assert.equal(samePlace(PAY, { ...PAY, name: "Complete purchase", before: "link Help" }), false);
   assert.equal(samePlace(PAY, { ...PAY, name: "Complete purchase", under: "Your account" }), false);
   assert.equal(samePlace(PAY, { ...PAY, role: "link" }), false);
+  // One of several side by side is an item of their list like a row with a block of its own, and the item says where it stood.
+  assert.equal(samePlace(FLAT, { ...FLAT, name: "Delete" }), true);
+  assert.equal(samePlace(FLAT, { ...FLAT, name: "Delete", between: { after: ["Lamp"], before: [] }, item: { ...FLAT.item!, nth: 1 } }), false);
+  // The texts a step said tell which row its control was in. The second item of the cart after "Rug" is another row's, and so is
+  // one that keeps none (its step does not say the row it is in): neither stands where the Chair's stood.
+  const { between: _, ...numbered } = FLAT;
+  assert.equal(samePlace(FLAT, { ...FLAT, between: { after: ["Rug"], before: [] } }), false);
+  assert.equal(samePlace(FLAT, { ...FLAT, between: { after: [], before: ["Chair"] } }), false, "on the other side of it");
+  assert.equal(samePlace(FLAT, numbered), false);
+  // The row the step says, with another text its words cover and its button under new words. Every text the recording keeps has
+  // to be there; a recording without such texts says nothing of the row.
+  assert.equal(samePlace(FLAT, { ...FLAT, name: "Delete", between: { after: ["In the cart", "chair"], before: ["Rug"] } }), true);
+  assert.equal(samePlace({ ...FLAT, between: { after: ["Chair", "In stock"], before: [] } }, { ...FLAT, name: "Delete" }), false);
+  assert.equal(samePlace(numbered, { ...FLAT, between: { after: ["Rug"], before: [] } }), true);
   // Nothing but its words differs: the only control of its page, then and now. With another heading over it, nothing says where it stood.
   assert.equal(samePlace({ role: "button", name: "Go", after: "", before: "" }, { role: "button", name: "Start", after: "", before: "" }), true);
   assert.equal(samePlace({ role: "button", name: "Go", after: "", before: "" }, { role: "button", name: "Start", under: "Tour", after: "", before: "" }), false);
@@ -327,6 +364,16 @@ test("an element stands where a recorded one stood, whatever the two read: the s
   assert.equal(samePlace(add, { ...add, name: "Add to basket" }), true);
   assert.equal(samePlace(add, { ...add, name: "Add to basket", twin: { ...add.twin!, beside: [{ words: "Floor lamp", apart: -1 }] } }), false);
   assert.equal(samePlace(add, { ...add, name: "Add to basket", twin: { ...add.twin!, of: 4 } }), false);
+});
+
+test("the texts around an element in a shape this version does not write are read as none: its action is said, compared and kept without them, and they stay in the recording as they are", () => {
+  const { between: _, ...numbered } = FLAT;
+  for (const between of [{ after: "Chair", before: "Desk", apart: { after: 0 } }, { after: "Chair", before: "Desk" }, { after: ["Chair"] }, { after: ["Chair"], before: [2] }, { after: [], before: [] }, { texts: [{ words: "Ada Lovelace", side: "after" }] }, "Chair", 2, null]) {
+    const other = { ...FLAT, between } as unknown as Seen;
+    assert.equal(describeSeen(other), 'the 2nd of 3 buttons "Remove"', JSON.stringify(between));
+    assert.deepEqual([samePlace(other, numbered), samePlace(numbered, other), sameSeen(other, structuredClone(other)), sameSeen(other, numbered)], [true, true, true, false]);
+    assert.deepEqual(gapped({ verb: "click", seen: other }, redactAda).seen, other);
+  }
 });
 
 test("an action of an earlier version's recording is kept by what a user sees of its element: the locators, the fingerprint and the css of its frames go, whatever else it holds stays", () => {

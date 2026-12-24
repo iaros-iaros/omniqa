@@ -2722,6 +2722,12 @@ test("the reviewer is told of each recorded element whether the re-plan acted on
   // A list's new first item, where the recorded one was the first.
   const item = itemOf;
   assert.match(reviewerSees([click({ role: "link", name: "Apollo", under: "Projects", item: item(1) })], [click({ role: "link", name: "Skylab", under: "Projects", item: item(1) })]), /stood \(the same kind of control, link, in item 1 of the same list\); it reads "Skylab", and the recorded one read "Apollo"\./);
+  // One of several side by side, recorded with the text its step says around it: the Remove after "Chair". The row is gone and the
+  // fresh plan clicked the Remove of the row in its place, the same item of the list. By the recorded text it is another row's.
+  const chair: Seen = { role: "button", name: "Remove", under: "Cart", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true }, between: { after: ["Chair"], before: [] }, item: item(2) };
+  const { between: _, ...rug } = chair;
+  assert.match(reviewerSees([click(chair)], [click(rug)]), /\n1\. click button "Remove" after "Chair" \(item 2 of its list, under "Cart"\)\nRe-planned actions on the current page:\n1\. click the 2nd of 3 buttons "Remove" \(item 2 of its list, under "Cart"\)\nNo element the re-plan acted on is the one recorded action 1 names, or stands where it stood\.\n/);
+  assert.match(reviewerSees([click(chair)], [click({ ...chair, name: "Delete", between: { after: ["Chair"], before: ["Rug"] } })]), /stood \(the same kind of control, button, in item 2 of the same list\); it reads "Delete", and the recorded one read "Remove"\./);
   // The recorded element acted on in another way (checked, where it was clicked) is named as the one it is; an action the re-plan repeats needs no line.
   assert.match(reviewerSees([click(header)], [click(hero), { verb: "check", seen: header }]), /\nThe element re-planned action 2 acted on is the one recorded action 1 names: link "Try free" \(in banner\)\.\n/);
   assert.doesNotMatch(reviewerSees([click(header), click(hero)], [click(header)]), /recorded action 1/);
