@@ -345,6 +345,20 @@ test("an unsure verdict fails and asks for a human", async () => {
   await assert.rejects(a.agent.do(INTENT), /needs human review at step 1.*could be either/);
 });
 
+test("the engine is given the step's words with every action it does: planned first, replayed, and planned again after a miss", async () => {
+  const given: string[] = [];
+  const telling = (pages: Snapshot[]): Engine => {
+    const { engine } = fakeEngine(pages);
+    return { ...engine, perform: (decision, snapshot, step) => (given.push(`perform: ${step}`), engine.perform(decision, snapshot)), replay: (action, before, step) => (given.push(`replay: ${step}`), engine.replay(action, before)) };
+  };
+  const first = agentWith({ pages: [], engine: telling([cartPage, page([], "Cart: 1 item")]), script: { executor: [d("click", "e1"), d("done")] } });
+  await first.agent.do(INTENT);
+  await agentWith({ pages: [], engine: telling([cartPage, page([], "Cart: 1 item")]), data: structuredClone(first.data) }).agent.do(INTENT);
+  const renamed = telling([page([el("e1", "button", "Add to basket")]), page([], "Basket: 1 item")]);
+  await agentWith({ pages: [], engine: renamed, data: structuredClone(first.data), script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "renamed" }] } }).agent.do(INTENT);
+  assert.deepEqual(given, ["perform", "replay", "replay", "perform"].map((call) => `${call}: ${INTENT}`));
+});
+
 test("--heal forces a re-plan on a miss even where exploration is off", async () => {
   const a = agentWith({
     pages: [page([el("e1", "button", "Add to basket")]), page([])],
@@ -2722,6 +2736,12 @@ test("the reviewer is told of each recorded element whether the re-plan acted on
   // A list's new first item, where the recorded one was the first.
   const item = itemOf;
   assert.match(reviewerSees([click({ role: "link", name: "Apollo", under: "Projects", item: item(1) })], [click({ role: "link", name: "Skylab", under: "Projects", item: item(1) })]), /stood \(the same kind of control, link, in item 1 of the same list\); it reads "Skylab", and the recorded one read "Apollo"\./);
+  // One of several side by side, recorded with the text its step says around it: the Remove after "Chair". The row is gone and the
+  // fresh plan clicked the Remove of the row in its place, the same item of the list. By the recorded text it is another row's.
+  const chair: Seen = { role: "button", name: "Remove", under: "Cart", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true }, between: { after: ["Chair"], before: [] }, item: item(2) };
+  const { between: _, ...rug } = chair;
+  assert.match(reviewerSees([click(chair)], [click(rug)]), /\n1\. click button "Remove" after "Chair" \(item 2 of its list, under "Cart"\)\nRe-planned actions on the current page:\n1\. click the 2nd of 3 buttons "Remove" \(item 2 of its list, under "Cart"\)\nNo element the re-plan acted on is the one recorded action 1 names, or stands where it stood\.\n/);
+  assert.match(reviewerSees([click(chair)], [click({ ...chair, name: "Delete", between: { after: ["Chair"], before: ["Rug"] } })]), /stood \(the same kind of control, button, in item 2 of the same list\); it reads "Delete", and the recorded one read "Remove"\./);
   // The recorded element acted on in another way (checked, where it was clicked) is named as the one it is; an action the re-plan repeats needs no line.
   assert.match(reviewerSees([click(header)], [click(hero), { verb: "check", seen: header }]), /\nThe element re-planned action 2 acted on is the one recorded action 1 names: link "Try free" \(in banner\)\.\n/);
   assert.doesNotMatch(reviewerSees([click(header), click(hero)], [click(header)]), /recorded action 1/);

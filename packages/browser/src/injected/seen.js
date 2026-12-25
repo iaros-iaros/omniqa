@@ -1,6 +1,6 @@
 // OmniQA's own in-page code: an element described by what a user sees of it, and found again by that description.
 // What is kept of an element is its role, its words and where it stands: the heading it is under, the part of the page it is in,
-// the words beside it, its place among the ones alike. No css selector, no test id, no id and no class name is read or kept.
+// the words beside it or around it, its place among the ones alike. No css selector, no test id, no id and no class name is read or kept.
 // A lookup has no score: each rule finds exactly one element or refuses, and a refusal says why.
 // Runs inside the vendored bundle (injected.ts), in a scope of its own: the bundle sees `seen` alone.
 /* oxlint-disable unicorn/consistent-function-scoping -- one closure on purpose: the bundle's files share a scope, where a second `visible` or `norm` would stand in for the first */
@@ -30,6 +30,11 @@ export const seen = (() => {
     if (was === undefined || now === undefined) return was === now;
     if (!was.includes(GAP)) return K(was) === K(now);
     return new RegExp('^' + was.split(GAP).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$', 'is').test(now);
+  };
+  /** The texts a recording keeps around an element (`between`) where they are in the shape this code writes; undefined for another version's, which a lookup goes without. */
+  const aroundOf = (b) => {
+    const texts = (list) => Array.isArray(list) && list.every((t) => typeof t === 'string');
+    return b && typeof b === 'object' && texts(b.after) && texts(b.before) && b.after.length + b.before.length > 0 ? b : undefined;
   };
   const visible = (e) => !e.closest('[aria-hidden="true"],[inert]') && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   const sized = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -193,21 +198,79 @@ export const seen = (() => {
     const card = cardAt(list, k);
     // The list it shares with another of them. Where it shares none now and did when recorded (`listed`: the other one has left),
     // the nearest one it is an item of.
-    const li = listIn(ctx, list[k].el, role, roleEls, K(list[k].name), list.map((t) => t.el)) || (listed ? listIn(ctx, list[k].el, role, roleEls, '', []) : null);
+    const li = sharedIn(ctx, list, k, role, roleEls) || (listed ? listIn(ctx, list[k].el, role, roleEls, '', []) : null);
     const item = li && li.items[li.index];
     return item && card !== item && card.contains(item) ? item : card;
   }
-  /** What a card says beside the element itself, run by run, each with the node that says it; a picture by its alternative text. */
-  function runNodes(card, el) {
+  /**
+   * What a card says beside the element itself, run by run, each with the node that says it; a picture by its alternative text.
+   * With several `alike` in the element's place, what the page says around them, each run with how many of them come before it (`at`).
+   */
+  function runNodes(card, el, alike) {
     const out = [];
     const w = document.createTreeWalker(card, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-    for (let n = w.nextNode(); n; n = w.nextNode()) {
-      if (el.contains(n)) continue;
-      if (n.nodeType === 1) { if (n.tagName === 'IMG' && norm(n.alt) && visible(n)) out.push({ t: norm(n.alt).slice(0, MAX_WORDS), node: n }); continue; }
+    for (let n = w.nextNode(), inside = el, at = 0; n; n = w.nextNode()) {
+      if (alike && alike.has(n)) { at++; if (!inside || !inside.contains(n)) inside = n; }
+      if (inside && inside.contains(n)) continue;
+      if (n.nodeType === 1) { if (n.tagName === 'IMG' && norm(n.alt) && visible(n)) out.push({ t: norm(n.alt).slice(0, MAX_WORDS), node: n, at }); continue; }
       const t = norm(n.textContent);
-      if (t && n.parentElement && !n.parentElement.closest('script,style') && visible(n.parentElement)) out.push({ t: t.slice(0, MAX_WORDS), node: n });
+      if (t && n.parentElement && !n.parentElement.closest('script,style') && visible(n.parentElement)) out.push({ t: t.slice(0, MAX_WORDS), node: n, at });
     }
     return out;
+  }
+  const WORDS = /[\p{L}\p{M}\p{N}]+/gu;
+  const wordsOf = (s) => K(s).match(WORDS) || [];
+  /**
+   * Whether a step's words cover a text: more than half of the text's words are words of the step ("Remove the Chair from the
+   * cart" covers "Chair", and of "Order 1002" and "Order 1001" the one it says). A word of one character is one of them and
+   * covers nothing alone, but where the step writes it as the page does, capitals too: every step has an "a", "the last video" is
+   * not "Video 3", and "Choose the M" says the size "M".
+   * ponytail: a language written without spaces has one word a sentence here, so a step in it covers nothing and its element goes
+   * by its number alone, as before; `Intl.Segmenter` once a product's tests are written in one.
+   */
+  const namedBy = (step) => {
+    const said = new Set(wordsOf(step)), written = new Set(norm(step).match(WORDS) || []);
+    return (words) => {
+      const all = wordsOf(words), met = all.filter((x) => said.has(x));
+      return 2 * met.length > all.length && (met.some((x) => [...x].length > 1) || (norm(words).match(WORDS) || []).some((x) => written.has(x)));
+    };
+  };
+  /** The words around several alike, run by run, those that hold a letter, by the stretch they stand in: before the first of them, then after each. */
+  function stretchesOf(els) {
+    const out = [[], ...els.map(() => [])];
+    for (const r of runNodes(document.body, null, new Set(els))) if (/\p{L}/u.test(r.t)) out[r.at].push(r);
+    return out;
+  }
+  /** The block that holds the one `k` of several alike and those next to it: what the page says outside it is not around that one (a "Cart" in the navigation). */
+  function blockOf(els, k) {
+    let block = els[k];
+    while (![els[k - 1], els[k + 1]].every((x) => !x || block.contains(x))) block = block.parentElement;
+    return block;
+  }
+  /**
+   * The texts around the one `at` of several alike that the step's words cover (`named`, of words): those before it (`after`: it
+   * stands after them) and those after it (`before`); undefined where the step covers none.
+   * Rows that stand side by side with no block around each leave a row's control no card to read its words from: "Lamp $10
+   * [Remove] Chair $10 [Remove] Desk $10 [Remove]", where Chair's Remove stands after "Chair". On each side the texts are looked
+   * for no further than the next of those alike. A text without a letter is none, and neither is one that also stands past
+   * another of those alike. What a step says of the list covers no row's text ("Remove the first item from the cart"): a
+   * heading, but where each of them has one of its own, and what stands outside the block that holds it and the next of them
+   * (a "Cart" in the navigation). Nothing the step does not cover is kept: what a product writes beside a control (a price, the
+   * reply under a question) is another text on a later run.
+   * ponytail: the words of the document alone; of several alike, those inside a shadow root are told apart by their number alone,
+   * until `runNodes` goes into the shadow roots as `rows` does.
+   */
+  function wordsAround(els, at, named) {
+    const stretches = stretchesOf(els);
+    const inHeading = (r) => r.node.parentElement.closest(HEADINGS) !== null;
+    const titled = stretches.slice(1, -1).every((runs) => runs.some(inHeading));
+    const block = blockOf(els, at);
+    const covered = (k) => {
+      const others = new Set(stretches.flatMap((runs, j) => (j === k ? [] : runs.map((r) => K(r.t)))));
+      return [...new Set(stretches[k].filter((r) => !others.has(K(r.t)) && named(r.t) && block.contains(r.node) && (titled || !inHeading(r))).map((r) => r.t))];
+    };
+    const kept = { after: covered(at), before: covered(at + 1) };
+    return kept.after.length + kept.before.length === 0 ? undefined : kept;
   }
   /**
    * How many rows stand between some words and the element, in reading order: 0 and up where the words come first, -1 and down
@@ -254,6 +317,14 @@ export const seen = (() => {
       if (p === document.body) break;
     }
     return null;
+  }
+  /**
+   * The list one of several alike shares with another of them. They are of one kind of control, and a list is told by all of its
+   * role that read the same (`listsOf`): the blocks that hold one of them are marked under their kind too, apart from those (no
+   * words of a row hold a tab).
+   */
+  function sharedIn(ctx, list, k, role, roleEls) {
+    return listIn(ctx, list[k].el, role, roleEls, typeOf(list[k].el) + '\t' + K(list[k].name), list.map((t) => t.el));
   }
   /** The elements of the rows that read as one does, by what they read. */
   function twinsBy(same) {
@@ -316,8 +387,9 @@ export const seen = (() => {
   /**
    * The description of the row `i` of a look: its words, what tells it from others that read the same, and the item of the list
    * it is in, where it is in one. `place`: that item is what a lookup goes by, and there is no description where it is in no list.
+   * `named`: whether the step's words cover a text (`namedBy`), where there is a step.
    */
-  function describeAt(ctx, i, place) {
+  function describeAt(ctx, i, place, named) {
     const all = ctx.all;
     const me = all[i], el = me.el;
     const same = all.filter((r) => r.role === me.role);
@@ -330,15 +402,29 @@ export const seen = (() => {
     if (w !== undefined) d.in = w;
     const near = anchorsOf(all, i);
     const roleEls = same.map((r) => r.el);
-    const twins = me.name === '' ? [] : same.filter((r) => K(r.name) === K(me.name));
-    const own = listIn(ctx, el, me.role, roleEls, K(me.name), twins.map((t) => t.el));
+    // Those alike are of its kind of control too, as a lookup takes them: a button and a link that stands in for one, both "Add",
+    // are each the only one, and counted as two neither is found again. The list it is in is a list of its role, whatever kinds
+    // of control its rows are, as a lookup by its item finds it.
+    const kin = same.filter((r) => typeOf(r.el) === type);
+    const twins = me.name === '' ? [] : kin.filter((r) => K(r.name) === K(me.name));
+    const own = listIn(ctx, el, me.role, roleEls, K(me.name), me.name === '' ? [] : same.filter((r) => K(r.name) === K(me.name)).map((t) => t.el));
+    // Where nothing but its number tells it from those alike: the texts around it that the step's words cover, which say on a
+    // later run whether the one at its number is still the step's row.
+    const around = (alike) => {
+      const els = named ? alike.filter((r) => document.contains(r.el)).map((r) => r.el) : [];
+      const words = els.includes(el) ? wordsAround(els, els.indexOf(el), named) : undefined;
+      if (words) d.between = words;
+    };
     if (me.name === '') {
       d.after = near.after;
       d.before = near.before;
-      const wordless = same.filter((r) => r.name === '');
+      const wordless = kin.filter((r) => r.name === '');
       d.bare = { gap: near.gap, run: near.run, nth: wordless.indexOf(me) + 1, of: wordless.length };
       const icon = iconOf(el, ctx);
       if (icon) { d.bare.icon = icon; d.bare.alike = wordless.filter((r) => iconOf(r.el, ctx) === icon).length; }
+      // Others show its picture too, or it shows none. Without a step none of them is looked at: a description then costs what
+      // it cost in 0.41.0.
+      if (named && d.bare.alike !== 1) around(wordless.filter((r) => iconOf(r.el, ctx) === icon));
     } else if (twins.length === 1) {
       d.after = near.after;
       d.before = near.before;
@@ -347,7 +433,8 @@ export const seen = (() => {
       const scoped = twins.filter((t) => K(under(t.el, ctx)) === K(u) && samePart(within(t.el, ctx), w));
       const shows = showsOf(el);
       const t = (d.twin = { nth: ti + 1, of: twins.length, near: scoped.indexOf(me) + 1, nearOf: scoped.length, shows, alike: twins.filter((x) => showsOf(x.el) === shows).length });
-      if (own) t.listed = true;
+      // Another of them stands in another item of a list: what a lookup reads beside each is then its own item's (`boxAt`).
+      if (sharedIn(ctx, twins, ti, me.role, roleEls)) t.listed = true;
       // The words that tell it from all the others that read the same; else from those under its heading and in its part of the
       // page: two tables of the same people have an "edit" beside "Smith" each.
       const others = new Set(), nearby = new Set();
@@ -370,7 +457,10 @@ export const seen = (() => {
       };
       let b = pick(others);
       if (b.length === 0 && scoped.length < twins.length) { b = pick(nearby); if (b.length > 0) t.scoped = true; }
+      // Its card says nothing the others' do not, or it has none (the rows stand side by side): its number among those under its
+      // heading says which it is, and there is more than one of them.
       if (b.length > 0) t.beside = b;
+      else if (scoped.length > 1) around(twins);
     }
     const lists = own ? listsOf(ctx, same, me.role) : [];
     const mine = own && lists.find((l) => l.items === own.items);
@@ -394,6 +484,9 @@ export const seen = (() => {
    * `o.around`: an element that is no control itself is the control around it (the words inside a card, which an earlier
    * version's recording kept in the card's place), and there is no description where what would be kept does not find that
    * control on the page as it is.
+   * `o.step`: the step's own words. Of one of several alike that nothing beside it tells apart, the texts around it that those
+   * words cover are kept (`between`), on top of what is kept of it without a step: a recording that loses them (an account's
+   * value in one of them) finds its element as before.
    */
   function describe(el, o = {}) {
     const all = rows();
@@ -404,12 +497,12 @@ export const seen = (() => {
     if (i === undefined) return null;
     const made = () => {
       if (o.by === 'place') return describeAt(ctx, i, true);
-      const d = describeAt(ctx, i, false);
+      const { between, ...d } = describeAt(ctx, i, false, o.step ? namedBy(o.step) : undefined);
       const own = find(d);
       // Found by what it shows or by what stands beside it; one that only its number finds is kept by its item where it is in a list.
-      if (!d.item || (own.el === el && own.how !== WEAK)) return d;
       const placed = { ...d, by: 'item' };
-      return find(placed).el === el ? placed : d;
+      const kept = !d.item || (own.el === el && own.how !== WEAK) || find(placed).el !== el ? d : placed;
+      return between ? { ...kept, between } : kept;
     };
     const d = made();
     return d && o.around && find(d).el !== el ? null : d;
@@ -419,11 +512,41 @@ export const seen = (() => {
    * The one element a description means on the page as it is (`el`, and `how` it was found), or `why` there is none. A
    * description `by: "place"` names the item at its place of the same list, whatever stands there reads; one `by: "item"` the
    * control in that item that reads as it did, or has no words as it had none: a picture that has become "Delete" is another
-   * control, and its words are what a deny list is asked.
+   * control, and its words are what a deny list is asked. Of several alike, the one found is held to the texts its recording
+   * keeps around it (`between`).
    */
   function find(d) {
     const all = rows();
     const ctx = contextOf(all);
+    const found = lookup(d, all, ctx), kept = found.el && aroundOf(d.between);
+    return kept ? standing(d, kept, found, all, ctx) : found;
+  }
+  /**
+   * The element a lookup found, where it is still the one its recording means by the texts kept around it (`kept`, its `between`):
+   * at least one of them stands around it, on its side, and none around another of those alike. Else a miss that says where such
+   * a text stands now. The texts find nothing themselves: what else is kept of it does, its number among those alike, as
+   * without them. They say that the one at its number is another row's now (three rows in another order, another row in its
+   * place), and a step planned again then goes by its own words.
+   */
+  function standing(d, kept, found, all, ctx) {
+    const q = JSON.stringify;
+    const type = d.type === undefined ? USUAL[d.role] : d.type;
+    const kin = all.filter((r) => r.role === d.role && typeOf(r.el) === type && document.contains(r.el));
+    // Those alike, as they were when the texts were kept: that read the same, or without words that show the same picture.
+    const picture = d.name === '' ? iconOf(found.el, ctx) : '';
+    const els = kin.filter((r) => (d.name === '' ? r.name === '' && iconOf(r.el, ctx) === picture : sameWords(d.name, r.name))).map((r) => r.el);
+    const stretches = stretchesOf(els), at = els.indexOf(found.el);
+    const texts = [...kept.after.map((words) => ({ words, side: 'after', off: 0 })), ...kept.before.map((words) => ({ words, side: 'before', off: 1 }))];
+    // The ones of those alike each text stands around, on its side. The last one left has no other to bound its block: the page is around it.
+    const where = texts.map((t) => els.flatMap((_, k) => (stretches[k + t.off].some((run) => sameWords(t.words, run.t) && (els.length === 1 || blockOf(els, k).contains(run.node))) ? [k] : [])));
+    const those = d.name === '' ? 'without words' : 'that read ' + q(d.name);
+    const i = where.findIndex((ks) => ks.some((k) => k !== at));
+    if (i === -1) return where.some((ks) => ks.length > 0) ? found : { el: null, why: 'no text around those ' + those + ' reads ' + texts.map((t) => q(t.words)).join(' or ') };
+    const said = 'number ' + (where[i].find((k) => k !== at) + 1) + ' of the ' + els.length + ' ' + those + ' stands ' + texts[i].side + ' ' + q(texts[i].words) + (where[i].includes(at) ? ' too' : '');
+    return { el: null, why: said + ', and ' + (at === -1 ? 'none of them' : 'number ' + (at + 1)) + ' was found by ' + found.how };
+  }
+  /** A description found by what is kept of its element beside those texts: its words, what stands beside it, its picture, its number, its item. */
+  function lookup(d, all, ctx) {
     const at = (r) => ctx.index.get(r.el);
     const type = d.type === undefined ? USUAL[d.role] : d.type;
     const same = all.filter((r) => r.role === d.role && typeOf(r.el) === type);

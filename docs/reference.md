@@ -1482,8 +1482,9 @@ element reads other words today among them, goes to the reviewer exactly as a re
 [first run on another device](#the-devices-of-a-test), which records it as that device's own): test rot rewrites the
 recording (under the test: `healed  step 2 on desktop after 2 model calls (test rot: …)` with `this run planned the step afresh
 and differs from the recording at action 1: …`), a behaviour change fails the test, unsure fails and asks for a human. The
-reviewer is shown each element as a user sees it (its role and its words, the words beside it or its number where others
-read the same, its place in a list, the heading it is under and the part of the page it is in) and, for each recorded action
+reviewer is shown each element as a user sees it (its role and its words, the words beside it, the texts its step says
+around it or its number where others read the same, its place in a list, the heading it is under and the part of the page
+it is in) and, for each recorded action
 the plan did not repeat, whether an element the plan acted on is the one the recording names, as the lookup found it, or
 stands where that one stood under other words. An element
 of which neither is said is the recorded one only where the knowledge says so: where the control a step names is gone and the
@@ -1702,12 +1703,13 @@ id and no class name. Markup changes with every rework of a page; what a user go
 
 | Kept | What it says |
 |---|---|
-| `role`, `type` | what it is to a user: a button, a link, a textbox, a checkbox…, or `clickable` for a plain element the page shows the hand cursor on; `type` is its tag where the role does not say it (`input:email`, `div`) |
+| `role`, `type` | what it is to a user: a button, a link, a textbox, a checkbox…, or `clickable` for a plain element the page shows the hand cursor on; `type` is its tag where the role does not say it (`input:email`, `div`). Controls are alike only where both are the same: a `<button>` and a link with the role of one that both read "Add" are each the only one of its kind |
 | `name` | its words, as the element table names it: what it shows, its label, a field's label or placeholder (never what the field holds); empty for an icon |
 | `under`, `in` | the heading it stands under, and the part of the page it is in (`dialog "Choose media"`, `navigation "Top"`, `table`) |
 | `after`, `before` | the named controls before and after it, of a control that is alone in its words or has none |
 | `twin` | where others read the same: which of them it is and how many they are, whether it shows words or a picture, and the words beside it that none of the others has (`beside`, three at most, each with how many controls stand between) |
 | `bare` | of a control without words: a digest of the picture it shows, how many show the same, and its number among those without words |
+| `between` | of a control that reads as others do, or has no words as others have none, where nothing beside it tells it from them: the texts around it that its step's words cover, those before it (`after`: it stands after them) and those after it (`before`), each no further away than the next control alike. They find nothing: they say whether the control found without them is still the step's (more on it below) |
 | `item` | the item of the list it is in: which item, which control in it, and where the list stands |
 | `by: "item"` | the element is the control of its kind in its item of its list, while that control still has no words (or reads as it did): kept of one of many controls without a word that show the same picture, where nothing else tells them apart |
 | `frame` (beside `seen`) | each iframe on the way to it: what it is called (its `title` or `aria-label`) and which of its page's frames it is |
@@ -1726,13 +1728,71 @@ finds exactly one element or refuses.
    two named controls; in that item, the control of its kind, while it has no words as the recorded one had none. One that
    reads something now is another control (`the button at its place reads "Delete", and it had no words`).
 
+**Rows that stand side by side.** In a list whose rows have no block around each
+(`Lamp $10 [Remove]  Chair $10 [Remove]  Desk $10 [Remove]`), nothing in the page ties a row's words to its control. The
+Chair's Remove is the second of three that read "Remove", and that number is what finds it (rule 3). The same holds for a
+control that stands before its words with no label (`[ ] Lamp  [ ] Chair`) and for a button without words in every row
+(rule 4). The number is right while the rows are the same ones in the same order. With three other rows, or the same
+three in another order, the second Remove is another row's, and its number does not say so.
+
+So say the row in the step. Where the step's words cover a text around such a control, the recording keeps that text and
+the side it stands on: "Remove the Chair from the cart" keeps `"between": { "after": ["Chair"], "before": [] }`, the
+control stands after "Chair". A replay finds the control as before, by its number, and then asks the texts: the control
+is the step's only where at least one of them still stands around it, on its side, and none of them stands around
+another of the controls alike. Anything else is a miss, and the step is planned again by its own words.
+
+| The cart on a later run | 0.41.0 | Now |
+|---|---|---|
+| the same rows; `Desk Chair Lamp`; a new line or a new button in every row | the Chair's Remove, no model | the same |
+| a row more or a row fewer, wherever: their number says nothing | planned again | the same |
+| `Chair Desk Lamp`, the three in another order | the Desk's Remove, no model | planned again: `number 1 of the 3 that read "Remove" stands after "Chair", and number 2 was found by its place among the same` |
+| `Lamp Rug Desk`, another row in its place | the Rug's Remove, no model | planned again: `no text around those that read "Remove" reads "Chair"` |
+
+The texts only check. No control is found by them: where its number finds none, it is a miss with the texts as without
+them (a new first row plans the step again, whatever the step says). So a replay takes no control that 0.41.0 would not
+have taken, and some that 0.41.0 took in another row are planned again.
+
+- A step's words cover a text where they say more than half of its words, whatever their capitals ("the office chair"
+  covers `Blue office chair`, "the chair" does not). A word of one character covers a text only where the step writes it
+  as the page does: "Choose the M" covers a size `M`, and the "a" of a sentence covers no `A`.
+- On each side the texts are looked for no further than the next control alike (where one of them is left on the page,
+  as far as the page goes). A text without a letter (a price, a count) is none, and neither is one that also stands past
+  another of the controls alike.
+- What a step says of the list covers no row's text: a heading, but where each of the controls alike has one of its own,
+  and what stands outside the block that holds the control and the next ones alike (a "Cart" in the navigation).
+- Nothing else is kept: "copy the last answer" in a chat keeps no answer, and "copy my question about how long delivery
+  takes" keeps the question and no word of the reply under it, which is another text on every run. A step that says
+  another row ("open the one below the Desk") keeps that row's text only where it stands next to the control. Of several
+  in one row that nothing tells apart (two checkboxes after each name), the first after the row's words keeps them and
+  the others keep none.
+- A step that 0.41.0 recorded keeps no texts until it is recorded again, and a `between` that another version of OmniQA
+  wrote in another shape is read as none: such a control is found by what else is kept of it.
+
+What it costs, and where it does not help:
+
+- A step that says its row is planned again, once, where the control at its number does not stand after the row's text
+  any more, also where a user would see the same row: it has another name now (`Armchair`), or a second row reads
+  "Chair" (`number 3 of the 3 that read "Remove" stands after "Chair" too, …`). The plan is recorded with the texts as
+  they are then.
+- The words of a step can cover a status, its verb too ("Open the menu of the login issue" covers a status `Open`).
+  "Choose the M that is in stock" keeps `M` and `In stock`: the M's button stands while one of the two is around it, and
+  the step is planned again once another size is in stock too.
+- The row has lost its control and a new row follows it (`Lamp [Remove]  Chair  Rug [Remove]  Desk [Remove]`): the second
+  Remove of three is the Rug's, and it stands after "Chair" too. It is taken, as in 0.41.0.
+- Under which heading the control stands is asked as in 0.41.0 (rule 3): among those under its heading where they stood
+  under several, and not where all of them stood under one. The Chair moved from the cart to a list "Saved for later"
+  below it, with three buttons on the page as before: its Remove is the second of three, stands after "Chair", and takes
+  the Chair off that list.
+
 A refusal is a miss, in the lookup's own words: `replay missed action 1: no button reads "Pay now"`,
 `3 read "Remove", one when recorded`, `none that reads "Remove" has "Grace Hopper" beside it`. It goes where a miss always
 went: the executor plans the step again, and the reviewer decides between test rot and a behaviour change
 ([agentic runs and cached runs](#agentic-runs-and-cached-runs)). So a wrapper around the element, other class names, a new
-banner above it, a new control beside it and rows in another order change nothing for a replay, while a control under
-other words is a miss, which the reviewer is told with where the new one stands (`stands where the element of recorded
-action 1 stood`), and heals as test rot.
+banner above it, a new control beside it and rows in another order change nothing for a replay (but for a control that
+only its number tells from those alike, above), while a control under other words is a miss, which the reviewer is told
+with where the new one stands (`stands where the element of recorded action 1 stood`), and heals as test rot. That is
+never said of another row's control: where a recording keeps the texts its step says around the control ("Chair"), the
+Remove after "Rug" does not stand where it stood, whatever its number in the list.
 
 A page the lookup cannot read: a control inside a closed shadow root or drawn in a canvas has no row and no description, as
 before. One of several controls that nothing a user sees tells apart, in no list, is found by its number among them, and
@@ -1828,7 +1888,10 @@ as below). A confirmed action records [what a user sees of its element](#how-a-r
 takes no screenshot. Where an element's words hold an account's
 value or a secret (a link that reads `Sign out demo@…`), the recording keeps a gap there, `[redacted]`, in its words and in
 the words kept around it (its heading, its neighbours, the words beside it): a replay matches the words around the gap,
-whichever account is signed in, and words beside it that were the value alone are not kept. The screenshots the model reads go to the model
+whichever account is signed in, and words beside it that were the value alone are not kept. Neither are the texts a step
+says around a control (`between`), none of them, where one holds such a value: around the gap,
+`Ada Lovelace's workspace` reads as every other owner's, and that control is found as 0.41.0 finds it, by its number
+among those alike or by its item of its list. The screenshots the model reads go to the model
 provider with the page text, and no transcript, recording or run summary holds them. A failed test still leaves its own images
 under `test-results/` (the failure screenshot on the web, a native test's `screenshot.png`, in `test-results/<file>-<title>-<project>/`), which
 `omniqa init` gitignores.

@@ -51,8 +51,8 @@ export interface LocatorLike extends QueryRoot {
   /** Whether the one element is visible; false when none matches, no waiting. */
   isVisible(): Promise<boolean>;
   allInnerTexts(): Promise<string[]>;
-  /** What is kept of the one element (a `Seen`); null for one that is no control a user sees, and with `by: "place"` for one in no list. `around`: of the control around an element that is none itself, and null where what would be kept does not find it. */
-  seen(options?: { by?: "place"; around?: boolean; timeout?: number }): Promise<object | null>;
+  /** What is kept of the one element (a `Seen`); null for one that is no control a user sees, and with `by: "place"` for one in no list. `around`: of the control around an element that is none itself, and null where what would be kept does not find it. `step`: the words of the step that acts on it, which say what texts around one of several alike are kept with it. */
+  seen(options?: { by?: "place"; around?: boolean; step?: string | undefined; timeout?: number }): Promise<object | null>;
   /** What is kept of the one iframe; null for one the page does not show. */
   seenFrame(options?: { timeout?: number }): Promise<SeenFrame | null>;
   /** Why the locator finds no one element now, in words; null where it finds one. Not waited for. */

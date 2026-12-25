@@ -226,13 +226,14 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
    * recording is found by its locator candidates, and `kept` is that action as it is kept from now on (`convert`): what a user
    * sees of the element they found (of the control around it, where they found the words inside a card), and of each iframe on
    * the way, taken before anything is done to it. One whose own description would not find it again stays as it was recorded.
+   * `convert` has the words of the action's step.
    */
-  async function located(action: Action, ms: number, convert = false): Promise<{ locator: LocatorLike; kept?: Action }> {
+  async function located(action: Action, ms: number, convert?: { step: string | undefined }): Promise<{ locator: LocatorLike; kept?: Action }> {
     const frame = action.frame ?? [];
     if (action.seen !== undefined) return { locator: await resolveSeen(frameRoot(page, frame), action.seen, ms) };
     const locator = await resolveTarget(frameRoot(page, frame), action.targets ?? [], action.fingerprint, opts.testIdAttribute, ms);
-    if (!convert) return { locator };
-    const seen = (await locator.seen({ around: true, timeout: 2_000 }).catch(() => null)) as Seen | null;
+    if (convert === undefined) return { locator };
+    const seen = (await locator.seen({ ...convert, around: true, timeout: 2_000 }).catch(() => null)) as Seen | null;
     const hosts = await Promise.all(frame.map((host, i) => hostLocator(frameRoot(page, frame.slice(0, i)), host).seenFrame({ timeout: 2_000 }).catch(() => null)));
     return seen === null || hosts.includes(null) ? { locator } : { locator, kept: converted(action, seen, hosts as SeenFrame[]) };
   }
@@ -338,7 +339,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       return screenshot;
     },
 
-    async perform(decision: Decision, snapshot: Snapshot): Promise<Action> {
+    async perform(decision: Decision, snapshot: Snapshot, step?: string): Promise<Action> {
       const verb = decision.verb as Verb;
       if (decision.ref === "" || !ELEMENT_VERBS.has(verb)) {
         const action = await pageAction(verb, decision.value);
@@ -361,7 +362,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       }
       const { frame, kept } = await resolveFrame(element.frame, true);
       // What is kept of the element is read before anything is done to it, and the action is done on the element itself.
-      const { seen, locator } = await describeElement(frame, element.node);
+      const { seen, locator } = await describeElement(frame, element.node, { step });
       // The point the hit test confirmed; an action without one (a ref alone) lands in the middle of its element.
       await shoot({ verb, ...valued(decision.value), name: element.name }, decision.x < 0 ? await middle(locator) : { x: decision.x, y: decision.y });
       await act(locator, verb, decision.value);
@@ -372,12 +373,12 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       return action;
     },
 
-    async replay(action: Action, before?: () => Promise<unknown>): Promise<Action | void> {
+    async replay(action: Action, before?: () => Promise<unknown>, step?: string): Promise<Action | void> {
       if (!onElement(action)) {
         await pageAction(action.verb, action.value ?? "", before);
         return settle();
       }
-      const { locator, kept } = await located(action, missTimeout, true);
+      const { locator, kept } = await located(action, missTimeout, { step });
       const name = elementName(kept ?? action);
       await shoot({ verb: action.verb, ...valued(action.value ?? ""), ...(name === undefined ? {} : { name }) }, await middle(locator));
       await act(locator, action.verb, action.value ?? "", before);

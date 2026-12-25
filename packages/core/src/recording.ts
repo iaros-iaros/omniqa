@@ -47,6 +47,16 @@ export type Seen = {
   };
   /** A control without words: which of its role after the named one before it and how many stand between the two named ones, which of all without words on the page, and a digest of its picture with how many show the same. */
   bare?: { gap: number; run: number; nth: number; of: number; icon?: string; alike?: number };
+  /**
+   * Of one that reads as others do, or has no words as others have none, and that nothing beside it tells from them: the texts
+   * around it that its step's words cover ("Remove the Chair from the cart": "Chair"), those before it (`after`: it stands after
+   * them) and those after it (`before`), each no further away than the next of those alike. Nothing the step does not say is
+   * kept: what a product writes beside a control (a price, the reply under a question) is another text on a later run. A lookup
+   * finds the element as without them, by its number among those alike, and it stands only where one of these texts stands
+   * around it and none around another of them: rows that stand side by side with no block around each change places, and the
+   * step is then planned again.
+   */
+  between?: { after: string[]; before: string[] };
   /** The item of the list it is in: which item of how many, how many lists stood where that one stands, which control of its role in the item, and where the list stands (the heading and the part it is under, the named controls before and after it). */
   item?: { nth: number; of: number; lists: number; row: number; after: string; before: string; under?: string; in?: string };
   /**
@@ -195,9 +205,25 @@ export function gapped(action: Action, redact: (text: string) => string): Action
   return { ...action, ...(targets === undefined ? {} : { targets }), ...(fingerprint === undefined ? {} : { fingerprint }) };
 }
 
+const texts = (list: unknown): list is string[] => Array.isArray(list) && list.every((text) => typeof text === "string");
+
+/**
+ * The texts a recording keeps around an element, where they are in the shape this version writes. Another version's are read
+ * as none: an action is said, compared and found by what else is kept of its element, and they stay in the recording as they are.
+ */
+function aroundOf(seen: Seen): Seen["between"] {
+  const kept: unknown = seen.between;
+  if (typeof kept !== "object" || kept === null) return undefined;
+  const { after, before } = kept as Record<string, unknown>;
+  return texts(after) && texts(before) && after.length + before.length > 0 ? (kept as Seen["between"]) : undefined;
+}
+
 /**
  * What a user sees of an element as a recording keeps it: every word of it redacted. Its own words stay where nothing but the gap is
  * left (where it stands still tells it apart); words beside it of which nothing is left would stand beside any element, and go.
+ * So do the texts kept around it, all of them, where one held a value: around its gap it reads as the next row's does
+ * ("[redacted]'s workspace" is every owner's), and would stand around every one of those alike. A lookup goes by what else is
+ * kept, its number among them, as 0.41.0 did.
  */
 function gappedSeen(seen: Seen, redact: (text: string) => string, words: (text: string) => string | undefined): Seen {
   const kept = <T extends object>(part: T, keys: (keyof T)[]): T => ({ ...part, ...Object.fromEntries(keys.flatMap((key) => (typeof part[key] === "string" ? [[key, redact(part[key])]] : []))) });
@@ -208,6 +234,8 @@ function gappedSeen(seen: Seen, redact: (text: string) => string, words: (text: 
     const { beside: _, ...twin } = seen.twin;
     next.twin = beside.length === 0 ? twin : { ...twin, beside };
   }
+  const around = aroundOf(seen);
+  if (around !== undefined && [...around.after, ...around.before].some((text) => redact(text) !== text)) delete next.between;
   return next;
 }
 
@@ -231,9 +259,13 @@ const sameWords = (a: string | undefined, b: string | undefined): boolean => (a 
  * else between the same named neighbours, else the same one of as many that read alike. What the css path of an earlier
  * version's recording said of a control whose words changed, by what a user sees: the step did what the recorded action did,
  * and a reviewer is told that the words alone differ.
+ * Never where the recording keeps the texts its step said around the element (`between`) and one of them is not kept of this
+ * one, on its side: the second item of a cart after "Rug" is not where the one after "Chair" stood, whatever its number.
  */
 export function samePlace(recorded: Seen, now: Seen): boolean {
   if (isDeepStrictEqual({ ...recorded, name: "" }, { ...now, name: "" })) return true;
+  const [row, other] = [aroundOf(recorded), aroundOf(now)];
+  if (row !== undefined && (["after", "before"] as const).some((side) => row[side].some((text) => !(other?.[side] ?? []).some((kept) => sameWords(text, kept))))) return false;
   if (recorded.role !== now.role || recorded.type !== now.type || !sameWords(recorded.under, now.under) || !sameWords(recorded.in, now.in)) return false;
   const [a, b] = [recorded.item, now.item];
   // The only list under its heading then and now, or the list between the same two named controls.
@@ -268,15 +300,19 @@ const neighbour = (kept: string): string => {
 };
 
 /**
- * An element in a user's words: `button "Pay now"`, `button "Remove" beside "Grace Hopper"`, `the 2nd of 3 buttons "Add"`, `button
- * without words after textbox "Message"`, `link "Apollo", item 1 of its list under "Projects"`. `where` adds the heading it is
- * under, the part of the page it is in and its place in a list, for a reader that has to tell it from a look-alike.
+ * An element in a user's words: `button "Pay now"`, `button "Remove" beside "Grace Hopper"`, `button "Remove" after "Chair"`,
+ * `the 2nd of 3 buttons "Add"`, `button without words after textbox "Message"`, `link "Apollo", item 1 of its list under
+ * "Projects"`. `where` adds the heading it is under, the part of the page it is in and its place in a list, for a reader that
+ * has to tell it from a look-alike.
  */
 export function describeSeen(seen: Seen, where = false): string {
   const base = seen.name === "" ? `${seen.role} without words` : `${seen.role} ${JSON.stringify(seen.name)}`;
-  const listed = seen.item === undefined || seen.by !== undefined ? "" : `item ${seen.item.nth} of its list`;
+  const around = aroundOf(seen);
+  const listed = seen.item === undefined || (seen.by !== undefined && around === undefined) ? "" : `item ${seen.item.nth} of its list`;
   const place = !where ? "" : [listed, seen.under === undefined ? "" : `under ${JSON.stringify(seen.under)}`, seen.in === undefined ? "" : `in ${seen.in}`].filter((part) => part !== "").join(", ");
   const told = (): string => {
+    // The texts around it before the item it is kept by without them: they are its step's words for it, and say more.
+    if (around !== undefined) return `${base} ${(["after", "before"] as const).flatMap((side) => (around[side].length === 0 ? [] : [`${side} ${around[side].map((text) => JSON.stringify(text)).join(" and ")}`])).join(", ")}`;
     if (seen.by !== undefined && seen.item !== undefined) return `${base}, item ${seen.item.nth} of its list${seen.item.under === undefined || where ? "" : ` under ${JSON.stringify(seen.item.under)}`}`;
     if (seen.twin?.beside !== undefined) return `${base} beside ${seen.twin.beside.map((b) => JSON.stringify(b.words)).join(" and ")}`;
     if (seen.twin !== undefined) return `the ${ordinal(seen.twin.nth)} of ${seen.twin.of} ${seen.name === "" ? base : `${seen.role}s ${JSON.stringify(seen.name)}`}`;

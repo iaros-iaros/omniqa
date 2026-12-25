@@ -194,16 +194,17 @@ export interface Engine {
   snapshot(): Promise<Snapshot>;
   /** The screen as the user sees it, scaled down so that its long edge is at most `maxEdge` pixels. The agent asks again with a shorter edge while the image's base64 is over MAX_SCREENSHOT_BYTES, so each call sizes the image, and its scale, to the edge it is given. */
   screenshot(maxEdge: number): Promise<Screenshot>;
-  /** Execute a decision against the element it names and return the action to record, with what a user sees of that element (`Action.seen`). Its x and y arrive in page units (the agent has divided the model's point by the screenshot's scale); a point that does not land on the element throws PointRefused before anything runs, the point given back at the last screenshot's scale, so perform must follow the screenshot the decision was planned on. */
-  perform(decision: Decision, snapshot: Snapshot): Promise<Action>;
+  /** Execute a decision against the element it names and return the action to record, with what a user sees of that element (`Action.seen`). Its x and y arrive in page units (the agent has divided the model's point by the screenshot's scale); a point that does not land on the element throws PointRefused before anything runs, the point given back at the last screenshot's scale, so perform must follow the screenshot the decision was planned on. `step` is the words of the step it is done for: of what stands around the element, an engine may keep what those words say. */
+  perform(decision: Decision, snapshot: Snapshot, step?: string): Promise<Action>;
   /**
    * Re-execute a recorded action. Throws ReplayMiss when it cannot find the element. `before` is called when the action lands: once
    * its element is there and takes it, right before anything is done to it, and again where the action is tried again. An assert
    * counts from the page as it is then: what came while the engine waited for the element is none of the action's doing. With an
    * engine that does not call it, an assert counts from the page the step began on. An action of an earlier version's recording,
    * found by its locator candidates, is answered as this version keeps it (`converted`): the agent writes it in the old one's place.
+   * `step` is the words of its step, as in `perform`.
    */
-  replay(action: Action, before?: () => Promise<unknown>): Promise<Action | void>;
+  replay(action: Action, before?: () => Promise<unknown>, step?: string): Promise<Action | void>;
   /**
    * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action whose
    * recording waited for the page. Throws ReplayMiss when the element has not come by then; one that is still disabled is left
@@ -1120,7 +1121,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const at = pointed ? { x: decision.x / shot.scale, y: decision.y / shot.scale } : { x: -1, y: -1 };
       let action: Action;
       try {
-        const work = engine.perform({ ...decision, ...at }, snapshot);
+        const work = engine.perform({ ...decision, ...at }, snapshot, intent);
         // A wait is watched from its first moment: the engine's own part of it lasts while the network is busy, as it is for as long
         // as a chat asks its server for the reply.
         action = await (decision.verb === "wait" ? watched(work) : work);
@@ -1182,7 +1183,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * ponytail: an action that is looked at costs two reads of the screen more; on a device, where a read is slow, the read after one
    * action can serve as the one before the next.
    */
-  async function replay(actions: Action[], borrowed: boolean): Promise<{ seen: Action[]; recorded: Action[]; miss?: { missAt: number; message: string; before?: Snapshot } }> {
+  async function replay(actions: Action[], borrowed: boolean, intent: string): Promise<{ seen: Action[]; recorded: Action[]; miss?: { missAt: number; message: string; before?: Snapshot } }> {
     const seen: Action[] = [];
     const recorded = [...actions];
     for (let [i, action] of actions.entries()) {
@@ -1196,7 +1197,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         // The step's first action that acts has the page counted once more when it lands: a chat said hello while the replay waited
         // for its message field, and the greeting passed for the reply.
-        const work = engine.replay(action, starting && !PASSIVE.has(action.verb) ? count : undefined);
+        const work = engine.replay(action, starting && !PASSIVE.has(action.verb) ? count : undefined, intent);
         // A wait is watched as the executor's is. The assert after it may be recorded anew (it was reworded, or its proof came no
         // more), and typing dots that came and went within the wait were missing from what it recorded.
         const named = await (action.verb === "wait" ? watched(work) : work);
@@ -1275,7 +1276,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         if (pattern !== undefined) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${describeAction(action)} ${forEnvironment(pattern)}`));
         if (readOnly && actionMutates(action)) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${readOnlyRefusal(describeAction(action))}`));
       });
-      const { seen, recorded: current, miss } = await replay(recorded, borrowed);
+      const { seen, recorded: current, miss } = await replay(recorded, borrowed, intent);
       if (miss === undefined) return fill(n, intent, key, recorded, seen);
       if (!healOnMiss) {
         throw new Error(redact(`recording stale at ${where(n, intent)}: action ${miss.missAt + 1} ${describeAction(recorded[miss.missAt] as Action)} did not match (${miss.message}); ${howToExplore}`));
