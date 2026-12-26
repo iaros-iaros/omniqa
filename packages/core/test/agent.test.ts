@@ -9,11 +9,13 @@ import type { Models, ModelRequest } from "../src/model.ts";
 import { converted, openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type Seen, type StoredEntry, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
-import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, type Agent, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
+import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, verifierPrompt, type Agent, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
 import { pngWithMarkers } from "./png.ts";
 
 const el = (ref: string, role: string, name: string, extra: Partial<SnapshotElement> = {}): SnapshotElement => ({ ref, role, name, ...extra });
 const page = (elements: SnapshotElement[], text = ""): Snapshot => ({ url: "http://app/", title: "App", text, elements, canScrollDown: false, canScrollUp: false });
+/** The rows of the element table in a prompt. */
+const tableOf = (prompt: string): string[] => prompt.split("\n").filter((line) => /^e\d+ \| /.test(line));
 /** A decision as the executor answers it: with a ref, at (10, 10), inside every fake screenshot; without one, at -1. */
 const d = (verb: Decision["verb"], ref = "", value = "", reason = "because", at = ref === "" ? { x: -1, y: -1 } : { x: 10, y: 10 }): Decision => ({ verb, ref, value, reason, ...at });
 
@@ -432,6 +434,42 @@ test("executorPrompt renders the documented table", () => {
     "World",
   ].join("\n"));
   assert.match(executorPrompt("buy", [], snap), /Actions taken so far in this step:\nnone\n/);
+});
+
+test("rows that read the same say where they are in the executor's table, in the screenshot's pixels: buttons without words, links of the same words, whatever else a row shows; a row like no other says no place, nor does one its engine did not place, nor any row a verifier reads, and a row that moved is no change of the screen", () => {
+  const rows = [
+    el("e1", "button", "button", { at: { x: 1072, y: 1114 } }),
+    el("e2", "button", "button", { at: { x: 1134.6, y: 1114 } }),
+    el("e3", "button", "Regenerate", { at: { x: 1240, y: 1114 } }),
+    el("e4", "link", "Read more", { href: "http://app/a", at: { x: 200, y: 300 } }),
+    el("e5", "link", "Read more", { href: "http://app/b", at: { x: 200, y: 700 } }),
+    // a link that reads "button" is no button: another kind is another reading
+    el("e6", "link", "button", { at: { x: 40, y: 40 } }),
+    el("e7", "button", "Delete", { enabled: false, at: { x: 900, y: 300 } }),
+    el("e8", "button", "Delete"),
+  ];
+  const thread = page(rows, "Hello");
+  assert.deepEqual(tableOf(executorPrompt("give the last reply a thumbs-up", [], thread, undefined, undefined, undefined, { width: 640, height: 360, scale: 0.5 })), [
+    "e1 | button | button | at 536, 557",
+    "e2 | button | button | at 567, 557",
+    "e3 | button | Regenerate",
+    "e4 | link | Read more | href=/a | at 100, 150",
+    "e5 | link | Read more | href=/b | at 100, 350",
+    "e6 | link | button",
+    "e7 | button | Delete | disabled | at 450, 150",
+    "e8 | button | Delete",
+  ]);
+  assert.deepEqual(tableOf(executorPrompt("give the last reply a thumbs-up", [], thread, undefined, undefined, undefined, { width: 640, height: 360 })).filter((line) => line.includes(" | at ")), [], "without the screenshot's scale there are no pixels to say a place in");
+  assert.deepEqual(tableOf(verifierPrompt("the last reply has a thumbs-up", thread, { width: 640, height: 360 })).filter((line) => line.includes(" | at ")), [], "a verifier names no row");
+  assert.equal(reactionOf(thread, page(rows.map((e) => ({ ...e, at: { x: 1, y: 1 } })), "Hello")), "none");
+});
+
+test("a place in the executor's table is in the pixels of the screenshot it is sent with: the engine's page units times that screenshot's scale, as its own point is read", async () => {
+  const twins = page([el("e1", "button", "button", { at: { x: 200, y: 80 } }), el("e2", "button", "button", { at: { x: 260, y: 80 } })]);
+  const a = agentWith({ pages: [twins, page([], "Thanks for your feedback")], scale: 0.5, script: { executor: [d("click", "e2", "", "because", { x: 130, y: 40 }), d("done")] } });
+  await a.agent.do("give the reply a thumbs-up");
+  assert.match(a.calls[0]!.request.prompt, /\ne1 \| button \| button \| at 100, 40\ne2 \| button \| button \| at 130, 40\n/);
+  assert.deepEqual(a.performed.map((p) => [p.ref, p.x, p.y]), [["e2", 260, 80]]);
 });
 
 const CLAIM = "the cart shows one item";
@@ -1947,10 +1985,10 @@ test("the verifier is told that the screenshot decides for quotes of page text, 
   assert.match(VERIFIER_SYSTEM, /The screenshot decides for quotes of the page's text: one whose words the screenshot does not show \(behind a dialog, covered, cut off\) does not prove a claim, while the url, the title and the table's own attributes \(a field's value, a checkbox's state, a link's target, a label\) still count\.\n/);
 });
 
-test("the decision carries the point where the executor sees its element, and the executor is told the table has no positions and an unseen element calls for a scroll or blocked", () => {
+test("the decision carries the point where the executor sees its element, and the executor is told that rows that read the same say where they are and that an unseen element calls for a scroll or blocked", () => {
   assert.deepEqual(DECISION_SCHEMA.required, ["verb", "ref", "value", "x", "y", "reason"]);
   assert.deepEqual([DECISION_SCHEMA.properties?.x?.type, DECISION_SCHEMA.properties?.y?.type], ["integer", "integer"]);
-  assert.match(EXECUTOR_SYSTEM, /\nPoints: the table has no positions; the screenshot shows where things are\. An action on an element \(click, fill, select, check, upload, and press with a ref\) also answers x and y, the centre of that element as you see it in the screenshot/);
+  assert.match(EXECUTOR_SYSTEM, /\nPoints: the screenshot shows where things are\. Rows that read the same \(the same words, or none: a control without words is a row that says its kind twice, `button \| button`\) are different controls: each of them also says where its element is \(`at x, y`: its centre in the screenshot's pixels\), so that you can tell which row is the control you see\. An action on an element \(click, fill, select, check, upload, and press with a ref\) also answers x and y, the centre of that element as you see it in the screenshot/);
   assert.match(EXECUTOR_SYSTEM, /An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point\./);
   // a footer on a long page is one action away, not a model call per screen
   assert.match(EXECUTOR_SYSTEM, /\| scroll \(value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page\) \|/);
