@@ -311,8 +311,10 @@ export const seen = (() => {
    * row away. What holds a row of the role is marked once a look, and a block's items are counted once.
    * `as`, the kind of list it is: its items are ones the page marks as items (`item`), the controls themselves (`control`) or
    * plain blocks that hold them (`block`).
-   * `lone`, for a step that names a place: an only item is a list of one where the page itself says that it is an item of a list
-   * (`marked`), the nearest of the two. A second project that comes is then the first or the last of that list, and the one that
+   * `lone`, for a step that names a place: the nearest list whose items the page itself marks as items of a list (`marked`), and
+   * the nearest of any kind where it marks none. A project's name and its owner, two links of one item, are the nearest blocks
+   * that hold a link each, and `the first project` is counted among the projects. And an only item is a list of one where the
+   * page marks it, the nearest of the two. A second project that comes is then the first or the last of that list, and the one that
    * was there is not found by its words in its place. The blocks around such a list are not asked: a side bar and the content
    * hold a link each, and so do the sections of one project and of one team.
    * ponytail: a lone card built of plain elements is no list of one, and a step by place on it is kept as before: by its words,
@@ -325,6 +327,7 @@ export const seen = (() => {
   function listIn(ctx, el, role, roleEls, twinKey, twinEls, lone) {
     const holds = holdsOf(ctx, 'role ' + role, roleEls);
     const twins = twinEls.length > 1 ? holdsOf(ctx, 'twin ' + role + ' ' + twinKey, twinEls) : null;
+    let plain = null;
     for (let c = el, p = c.parentElement; p; c = p, p = p.parentElement) {
       let per = ctx.lists.get(p);
       if (!per) ctx.lists.set(p, (per = new Map()));
@@ -336,11 +339,13 @@ export const seen = (() => {
         per.set(key, entry);
       }
       const li = { parent: p, items: entry.items, index: entry.at.get(c), as: marked(c) ? 'item' : c === el ? 'control' : 'block' };
-      if (entry.items.length >= 2 && (!twins || entry.items.some((x) => x !== c && twins.has(x)))) return li;
-      if (lone && entry.items.length === 1 && marked(c)) return li;
+      if (entry.items.length >= 2 && (!twins || entry.items.some((x) => x !== c && twins.has(x)))) {
+        if (!lone || li.as === 'item') return li;
+        plain ??= li;
+      } else if (lone && entry.items.length === 1 && marked(c)) return li;
       if (p === document.body) break;
     }
-    return null;
+    return plain;
   }
   /**
    * The list one of several alike shares with another of them. They are of one kind of control, and a list is told by all of its

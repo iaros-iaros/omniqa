@@ -600,6 +600,27 @@ test("a place stays in a list of the kind it was counted in, items the page mark
   assert.deepEqual([await found(create), (await seenOf("[data-is=create]", { by: "place" })).item?.as], ["0 lists where its list was, 1 when recorded", "control"]);
 });
 
+test("a place is counted in the list the page marks as one before the blocks inside one of its items: a project's name and its owner, two links of one item, are no list of two", async () => {
+  /** Projects as items of a list, each with its name and its owner as links in a block of their own. */
+  const projects = (...all: [string, string][]) => page.setContent(`<main><h2>Projects</h2><ul>${all.map(([name, owner]) => `<li><div><a href="/p/${name}" data-is="${name}">${name}</a></div><div><a href="/u/${owner}" data-is="${name}-owner">${owner}</a></div></li>`).join("")}</ul></main>`);
+  await projects(["Apollo", "Ada"], ["Gemini", "Grace"]);
+  const [first, owner] = [await seenOf("[data-is=Apollo]", { by: "place" }), await seenOf("[data-is=Apollo-owner]", { by: "place" })];
+  // The first link and the second of the first project of two: not the first and the last of an item's two links.
+  assert.deepEqual([first.item?.nth, first.item?.of, first.item?.row, first.item?.lists], [1, 2, 1, 1]);
+  assert.deepEqual([owner.item?.nth, owner.item?.of, owner.item?.row, owner.item?.from], [1, 2, 2, undefined]);
+  await projects(["Skylab", "Alan"], ["Apollo", "Ada"], ["Gemini", "Grace"]);
+  assert.deepEqual([await found(first), await found(owner)], ["found Skylab", "found Skylab-owner"]);
+  // The two links side by side with no block around each: the same.
+  const inline = (...all: [string, string][]) => page.setContent(`<main><h2>Projects</h2><ul>${all.map(([name, its]) => `<li><a href="/p/${name}" data-is="${name}">${name}</a> by <a href="/u/${its}" data-is="${name}-owner">${its}</a></li>`).join("")}</ul></main>`);
+  await inline(["Apollo", "Ada"], ["Gemini", "Grace"]);
+  const named = await seenOf("[data-is=Apollo]", { by: "place" });
+  await inline(["Skylab", "Alan"], ["Apollo", "Ada"], ["Gemini", "Grace"]);
+  assert.equal(await found(named), "found Skylab");
+  // Blocks that no list of the page holds are a list as before: the nearest ones that hold a control each.
+  await page.setContent(`<main><h2>Plans</h2><div><div><a href="/basic" data-is="basic">Basic</a></div><div><a href="/pro" data-is="pro">Pro</a></div></div></main>`);
+  assert.deepEqual([(await seenOf("[data-is=pro]", { by: "end" })).item?.nth, (await seenOf("[data-is=pro]", { by: "end" })).item?.as], [2, "block"]);
+});
+
 test("a locator that waits for a place to stand still takes the item there once its own looks have found the same one for that long on end, begins again with every other that comes, and acts on none before", async () => {
   const changing = "its list is still changing: nothing has stood at its place for 300 ms on end";
   await messages("a", "b");
