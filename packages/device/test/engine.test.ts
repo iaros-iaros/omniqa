@@ -75,6 +75,18 @@ test("Android system bars and unnamed containers stay out; a text that repeats i
   assert.equal(s.url, "android://com.google.android.contacts/Contacts");
 });
 
+test("a row says where its node is, the middle of its rect in the units the snapshot's rects are in; one the app reports no bounds for says no place", () => {
+  const nodes = [
+    { index: 0, kind: "button", label: "Delete", ref: "e1", rect: { x: 300, y: 44, width: 90, height: 44 } },
+    { index: 1, kind: "button", label: "Delete", ref: "e2", rect: { x: 300, y: 88, width: 90, height: 45 } },
+    { index: 2, kind: "button", label: "Delete", ref: "e3" },
+    // Android clamps an invisible view's bounds to 0 × 0
+    { index: 3, kind: "button", label: "Delete", ref: "e4", rect: { x: 300, y: 132, width: 0, height: 0 } },
+  ];
+  const s = mapSnapshot({ nodes, appName: "Contacts", appBundleId: "com.google.android.contacts" }, { nodes }, "android", "com.google.android.contacts");
+  assert.deepEqual(s.elements.map((e) => [e.ref, e.at]), [["e1", { x: 345, y: 66 }], ["e2", { x: 345, y: 110.5 }], ["e3", undefined], ["e4", undefined]]);
+});
+
 /** A decision as the agent hands it to the engine: the point in points, -1 without one. */
 const d = (verb: Decision["verb"], ref = "", value = "", at?: { x: number; y: number }): Decision => ({ verb, ref, value, reason: "because", ...(at ?? { x: -1, y: -1 }) });
 async function engineOn(o: Parameters<typeof fakeContacts>[0] = {}) {

@@ -19,6 +19,8 @@ export interface SnapshotElement {
   href?: string;
   /** False when the control is disabled: it is on the page and takes no action. A row that is not disabled leaves it unset. */
   enabled?: boolean;
+  /** Where the element is on screen: the middle of it, in page units as `perform` receives a point. The executor's table says it of the rows that read the same as another (`pageSection`); a row its engine cannot place leaves it unset. */
+  at?: { x: number; y: number };
 }
 
 export interface Snapshot {
@@ -329,7 +331,7 @@ export const OVERLAY_HINT = " (an overlay is in the way: a cookie banner or a mo
 export const EXECUTOR_SYSTEM = `You operate a web page through a test runner to complete one step of an end-to-end test.
 You see a screenshot of the page as it is on screen, a numbered table of its interactive elements and its visible text. Reply with exactly one JSON action.
 Verbs: click (ref) | fill (ref, value = text to type, replacing the field) | select (ref, value = option label) | check (ref; value "off" to uncheck) | press (value = key such as Enter; ref optional) | upload (ref, value = file path) | navigate (value = url) | scroll (value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page) | wait (the page is still working: you are asked again once it has changed and come to rest, a minute at most) | done (the step is fully completed) | blocked (reason = why it cannot be completed on this page).
-Points: the table has no positions; the screenshot shows where things are. An action on an element (click, fill, select, check, upload, and press with a ref) also answers x and y, the centre of that element as you see it in the screenshot, in the screenshot's pixels from its top-left corner: it runs only when a click there lands on that element. Every other action answers x = -1 and y = -1. An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point.
+Points: the screenshot shows where things are. Rows that read the same (the same words, or none: a control without words is a row that says its kind twice, \`button | button\`) are different controls: each of them also says where its element is (\`at x, y\`: its centre in the screenshot's pixels), so that you can tell which row is the control you see. An action on an element (click, fill, select, check, upload, and press with a ref) also answers x and y, the centre of that element as you see it in the screenshot, in the screenshot's pixels from its top-left corner: it runs only when a click there lands on that element. Every other action answers x = -1 and y = -1. An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point.
 Rules: use refs from the table only. One action per reply. Take the most direct route. Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there. Say done as soon as the step's intent is satisfied, not before. A step that names one control is done once that control was used and the page has answered: never go on to what the answer brings (a button of the dialog that opened, a control of the next page), however close its name is to this step's words. That is the next step's. Say blocked instead of guessing when nothing on the page serves the intent. Do not repeat an action from the taken list unless the page changed. Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them. Act otherwise only where it does not, and what you did in place of a recorded action stands for it. The step's words say which element is meant, the recording only how it was reached: where the words describe another element of this page than a recorded line does (the step says the first item of a list and the recorded one is not the first today; the step names an item and the recorded place holds another), act on the one the words describe. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working. When the control a step names changed nothing on the page, do not reach the step's goal another way (another control, a scroll to where it would have led, a navigate to its address): answer blocked. A row marked disabled cannot be acted on. While the page is still working (it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did), answer wait, again if it still is, never blocked and never another control. Where the control is disabled because the page needs something first (a field to fill, a box to tick), do that.`;
 
 /** Added to the executor's verb list when a knowledge index is available. */
@@ -507,9 +509,22 @@ function shortHref(href: string, pageUrl: string): string {
   return href;
 }
 
-function pageSection(snapshot: Snapshot): string[] {
+/** What a row reads as, refs and states aside: its kind and its words. Every button without words reads `button | button`. */
+const readingOf = (e: SnapshotElement): string => `${e.role} | ${e.name}`;
+
+/**
+ * The page as a model reads it. `scale` is the executor's alone, the image pixels per page unit of the screenshot it reads the
+ * table beside: with it, each row that reads the same as another (`readingOf`) says where its element is, in that screenshot's pixels. Nothing else in the table tells such rows apart: an
+ * executor that saw the icon a step means worked out which of nine such rows it was from their order, until its answer was cut
+ * off at the output limit. A row that reads like no other says no place: its words find it.
+ */
+function pageSection(snapshot: Snapshot, scale?: number): string[] {
   const scroll = [snapshot.canScrollDown ? "can scroll down" : "", snapshot.canScrollUp ? "can scroll up" : ""].filter(Boolean).join(", ") || "nothing more to scroll";
-  return [`Page: ${snapshot.url} — ${snapshot.title}`, "Elements:", ...snapshot.elements.map((e) => elementLine(e, snapshot.url)), `Scroll: ${scroll}`, "Visible text:", snapshot.text];
+  const once = new Set<string>();
+  const alike = new Set<string>();
+  for (const e of snapshot.elements) (once.has(readingOf(e)) ? alike : once).add(readingOf(e));
+  const place = (e: SnapshotElement): string => (scale === undefined || e.at === undefined || !alike.has(readingOf(e)) ? "" : ` | at ${Math.round(e.at.x * scale)}, ${Math.round(e.at.y * scale)}`);
+  return [`Page: ${snapshot.url} — ${snapshot.title}`, "Elements:", ...snapshot.elements.map((e) => `${elementLine(e, snapshot.url)}${place(e)}`), `Scroll: ${scroll}`, "Visible text:", snapshot.text];
 }
 
 /** What is on screen as the executor reads it, refs and link targets aside: a ref is renumbered when a row comes in before it, and where a link leads is not shown. */
@@ -655,10 +670,10 @@ function recordedLines(recorded: Action[], taken: Action[], snapshot: Snapshot, 
 }
 
 /**
- * `previous` is the page the last action was performed on: without it the model cannot tell whether that action already did its job. `screenshot` is the size of the screenshot sent along, stated up front: the model answers its points in those pixels.
+ * `previous` is the page the last action was performed on: without it the model cannot tell whether that action already did its job. `screenshot` is the size of the screenshot sent along, stated up front: the model answers its points in those pixels, and with its `scale` the rows that read the same say their place in them.
  * `recorded` is how the step was recorded: by the step's words alone, a later run took another control that fits them than the recording has, and the reviewer failed a step that worked. `rows` is the row of `snapshot` each of those actions is on now, by its ref (`Engine.finds`).
  */
-export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number }, recorded: Action[] = [], rows: (string | undefined)[] = []): string {
+export function executorPrompt(intent: string, taken: Action[], snapshot: Snapshot, lastError?: string, previous?: Snapshot, knowledge?: string[], screenshot?: { width: number; height: number; scale?: number }, recorded: Action[] = [], rows: (string | undefined)[] = []): string {
   return [
     `Step: ${intent}`,
     ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]),
@@ -668,7 +683,7 @@ export function executorPrompt(intent: string, taken: Action[], snapshot: Snapsh
     ...(previous === undefined ? [] : [lastAction(previous, snapshot)]),
     ...(lastError === undefined ? [] : [`Last attempt failed: ${lastError}`]),
     ...(knowledge ?? []),
-    ...pageSection(snapshot),
+    ...pageSection(snapshot, screenshot?.scale),
   ].join("\n");
 }
 
@@ -1076,7 +1091,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const { width, height } = pngSize(shot.png);
       // Asked for each decision, of the table it reads: a ref is another row's once the page has changed.
       const rows = recorded.length === 0 ? undefined : await engine.finds?.(recorded, snapshot).catch(() => undefined);
-      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height }, recorded, rows), schema: DECISION_SCHEMA, images: [shot.png] });
+      const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height, scale: shot.scale }, recorded, rows), schema: DECISION_SCHEMA, images: [shot.png] });
+      // A click takes no value. One the model wrote anyway (a word of the step, the place it read off the table) is no part of
+      // the action: handed on, it was recorded with the click and shown with it from then on.
+      if (decision.verb === "click") decision.value = "";
       if (decision.verb === "done") return out({ status: "done", actions });
       if (decision.verb === "blocked") return out({ status: "blocked", actions, reason: decision.reason });
       if (decision.verb === "search") {
