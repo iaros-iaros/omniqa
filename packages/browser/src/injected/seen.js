@@ -306,6 +306,18 @@ export const seen = (() => {
     return !!p && ((e.tagName === 'LI' && (p.tagName === 'UL' || p.tagName === 'OL')) || (e.tagName === 'TR' && p.tagName === 'TBODY'));
   };
   /**
+   * Whether a list shows its items in the other order than the page holds them: each one stands above the one the page holds
+   * before it, or in its line and before it. A chat drawn from the bottom up, a row drawn from its end. Items without a box of
+   * their own (`display: contents`) say nothing of it, and are counted as the page holds them.
+   * ponytail: a whole list the other way round, and nothing else. One drawn from its end in several lines, and one whose items
+   * the page orders one by one (`order`), are counted as the page holds them, until the items are sorted by where they stand.
+   */
+  const turned = (p, items) => {
+    if (items.length < 2) return false;
+    const boxes = items.map((x) => x.getBoundingClientRect()), rtl = getComputedStyle(p).direction === 'rtl';
+    return boxes.every((b) => b.width > 0 && b.height > 0) && boxes.every((b, i) => i === 0 || b.bottom <= boxes[i - 1].top + 1 || (b.top < boxes[i - 1].bottom && b.bottom > boxes[i - 1].top && (rtl ? b.left >= boxes[i - 1].right - 1 : b.right <= boxes[i - 1].left + 1)));
+  };
+  /**
    * The list it is one of: the nearest block several of whose children hold a row of its role each, and, where others on the page
    * read as it does, one of them in another child. The two buttons of a table's cell are no list of the rows: the next Remove is a
    * row away. What holds a row of the role is marked once a look, and a block's items are counted once.
@@ -314,7 +326,8 @@ export const seen = (() => {
    * `lone`, for a step that names a place: the nearest list whose items the page itself marks as items of a list (`marked`), and
    * the nearest of any kind where it marks none. A project's name and its owner, two links of one item, are the nearest blocks
    * that hold a link each, and `the first project` is counted among the projects. And an only item is a list of one where the
-   * page marks it, the nearest of the two. A second project that comes is then the first or the last of that list, and the one that
+   * page marks it, the nearest of the two. Its items are in the order a user sees them (`turned`): the first message is the one at
+   * the top, whichever of them the page holds first. A second project that comes is then the first or the last of that list, and the one that
    * was there is not found by its words in its place. The blocks around such a list are not asked: a side bar and the content
    * hold a link each, and so do the sections of one project and of one team.
    * ponytail: a lone card built of plain elements is no list of one, and a step by place on it is kept as before: by its words,
@@ -331,10 +344,11 @@ export const seen = (() => {
     for (let c = el, p = c.parentElement; p; c = p, p = p.parentElement) {
       let per = ctx.lists.get(p);
       if (!per) ctx.lists.set(p, (per = new Map()));
-      const key = role + ' ' + c.tagName;
+      const key = (lone ? 'place ' : '') + role + ' ' + c.tagName;
       let entry = per.get(key);
       if (!entry) {
-        const items = [...p.children].filter((x) => x.tagName === c.tagName && holds.has(x));
+        let items = [...p.children].filter((x) => x.tagName === c.tagName && holds.has(x));
+        if (lone && turned(p, items)) items = items.toReversed();
         entry = { items, at: new Map(items.map((x, i) => [x, i])) };
         per.set(key, entry);
       }
@@ -373,9 +387,12 @@ export const seen = (() => {
     for (const r of same) {
       const li = listIn(ctx, r.el, role, roleEls, K(r.name), r.name === '' ? [] : by.get(K(r.name)), lone);
       if (!li || met.has(li.items)) continue;
-      let j = before(ctx, li.items[0]) - 1;
+      // What stands before the list and after it, as the page reads: its items may be in the order they are drawn in.
+      const [one, other] = [li.items[0], li.items[li.items.length - 1]];
+      const [top, end] = follows(other, one) ? [other, one] : [one, other];
+      let j = before(ctx, top) - 1;
       while (j >= 0 && ctx.all[j].name === '') j--;
-      let k = ended(ctx, li.items[li.items.length - 1]);
+      let k = ended(ctx, end);
       while (k < ctx.all.length && ctx.all[k].name === '') k++;
       met.set(li.items, { parent: li.parent, items: li.items, as: li.as, under: under(li.parent, ctx), in: within(li.parent, ctx), after: j >= 0 ? ctx.all[j].role + ' ' + ctx.all[j].name : '', before: k < ctx.all.length ? ctx.all[k].role + ' ' + ctx.all[k].name : '' });
     }

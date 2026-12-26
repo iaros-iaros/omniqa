@@ -621,6 +621,31 @@ test("a place is counted in the list the page marks as one before the blocks ins
   assert.deepEqual([(await seenOf("[data-is=pro]", { by: "end" })).item?.nth, (await seenOf("[data-is=pro]", { by: "end" })).item?.as], [2, "block"]);
 });
 
+test("a place is counted in the order a user sees the items of its list: of a chat that is drawn from the bottom up, the first message is the one at the top and the last the one at the bottom, whichever of them the page holds first", async () => {
+  /** A chat's messages as the page holds them, the newest first, drawn from the bottom up: the last one it holds stands at the top. */
+  const drawnUp = (...held: string[]) => page.setContent(`<main><h2>Messages</h2><ul style="display: flex; flex-direction: column-reverse; margin: 0; padding: 0; list-style: none">${held.map((is) => `<li><a href="#${is}" data-is="${is}">Message ${is}</a></li>`).join("")}</ul><button>Send</button></main>`);
+  await drawnUp("c", "b", "a");
+  const [first, last] = [await seenOf("[data-is=a]", { by: "place" }), await seenOf("[data-is=c]", { by: "end" })];
+  // What stands before the list and after it is said as the page reads, whichever way its items are drawn.
+  assert.deepEqual([first.item, last.item], [{ nth: 1, of: 3, lists: 1, row: 1, as: "item", after: "", before: "button Send", under: "Messages", in: "main" }, { nth: 3, of: 3, lists: 1, row: 1, as: "item", after: "", before: "button Send", under: "Messages", in: "main", from: "end" }]);
+  // A new message comes at the bottom, which the page holds before the others.
+  await drawnUp("d", "c", "b", "a");
+  assert.deepEqual([await found(first), await found(last)], ["found a", "found d"]);
+  // A row of cards drawn from the right: the first card is the one on the left.
+  const row = (...held: string[]) => page.setContent(`<main><h2>Plans</h2><div style="display: flex; flex-direction: row-reverse">${held.map((is) => `<div style="width: 120px"><a href="#${is}" data-is="${is}">Plan ${is}</a></div>`).join("")}</div></main>`);
+  await row("b", "a");
+  const left = await seenOf("[data-is=a]", { by: "place" });
+  assert.deepEqual([left.item?.nth, left.item?.from], [1, undefined]);
+  await row("c", "b", "a");
+  assert.equal(await found(left), "found a");
+  // A list drawn as the page holds it is counted as before.
+  await messages("a", "b", "c");
+  assert.deepEqual([(await seenOf("[data-is=a]", { by: "place" })).item?.nth, (await seenOf("[data-is=c]", { by: "end" })).item?.nth], [1, 3]);
+  // So is one whose items have no box of their own (`display: contents`): nothing says which way they are drawn.
+  await page.setContent(`<main><h2>Messages</h2><ul>${["a", "b", "c"].map((is) => `<li style="display: contents"><a href="#${is}" data-is="${is}">Message ${is}</a></li>`).join("")}</ul></main>`);
+  assert.deepEqual([(await seenOf("[data-is=a]", { by: "place" })).item?.nth, (await seenOf("[data-is=c]", { by: "end" })).item?.nth], [1, 3]);
+});
+
 test("a locator that waits for a place to stand still takes the item there once its own looks have found the same one for that long on end, begins again with every other that comes, and acts on none before", async () => {
   const changing = "its list is still changing: nothing has stood at its place for 300 ms on end";
   await messages("a", "b");
