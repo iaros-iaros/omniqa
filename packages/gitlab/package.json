@@ -1,6 +1,6 @@
 {
   "name": "@omniqa/gitlab",
-  "version": "0.42.1",
+  "version": "0.42.2",
   "private": true,
   "description": "OmniQA GitLab adapter: merge-request git host and change webhooks",
   "license": "Apache-2.0",

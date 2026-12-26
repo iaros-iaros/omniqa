@@ -13,14 +13,14 @@
     },
     "packages/browser": {
       "name": "@omniqa/browser",
-      "version": "0.42.1",
+      "version": "0.42.2",
       "devDependencies": {
         "devtools-protocol": "0.0.1704951",
       },
     },
     "packages/core": {
       "name": "@omniqa/core",
-      "version": "0.42.1",
+      "version": "0.42.2",
       "dependencies": {
         "@anthropic-ai/sdk": "^0.134.0",
         "yaml": "^2.9.1",
@@ -28,7 +28,7 @@
     },
     "packages/device": {
       "name": "@omniqa/device",
-      "version": "0.42.1",
+      "version": "0.42.2",
       "dependencies": {
         "@omniqa/core": "workspace:^",
         "agent-device": "0.21.28",
@@ -36,21 +36,21 @@
     },
     "packages/github": {
       "name": "@omniqa/github",
-      "version": "0.42.1",
+      "version": "0.42.2",
       "dependencies": {
         "@omniqa/core": "workspace:^",
       },
     },
     "packages/gitlab": {
       "name": "@omniqa/gitlab",
-      "version": "0.42.1",
+      "version": "0.42.2",
       "dependencies": {
         "@omniqa/core": "workspace:^",
       },
     },
     "packages/omniqa": {
       "name": "omniqa",
-      "version": "0.42.1",
+      "version": "0.42.2",
       "bin": {
         "omniqa": "./dist/cli.js",
       },
@@ -65,7 +65,7 @@
     },
     "packages/web": {
       "name": "@omniqa/web",
-      "version": "0.42.1",
+      "version": "0.42.2",
       "dependencies": {
         "@omniqa/browser": "workspace:^",
         "@omniqa/core": "workspace:^",
