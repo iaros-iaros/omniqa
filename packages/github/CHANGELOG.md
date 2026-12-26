@@ -1,5 +1,11 @@
 # @omniqa/github
 
+## 0.42.3
+
+### Patch Changes
+
+- @omniqa/core@0.42.3
+
 ## 0.42.2
 
 ### Patch Changes
