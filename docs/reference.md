@@ -1999,6 +1999,16 @@ looks once more, and a result that came as another block is recorded anew.
   same place, a result inside an iframe, a native app. A replay then waits for those words, so claim what the page says the
   same way each time (`the page says the picture is ready`). Where it says no such thing, `omniqa write` leaves the case to a
   human, who can put its group into the environment's `noReplay`: the model then judges the result on every run.
+- Words that were on the page before the step, and are there still when the assert begins, prove no result: a chat that
+  keeps the reply of the run before shows them at once, whether it answers or not. On such a run the verifier looks where a
+  model may (`explore`, `--heal`), and where none may the test fails as stale (`evidence "…" was on the page before the step,
+  which proves no result`). A verifier that is asked on such a run is told which words stood there, so that it does not take
+  the result of the run before for the new one; a test's first run has no recorded words yet and is told nothing. Words that
+  go with the step and come back with its result (a line that says `Saved` again once the saving is over) are waited for as
+  ever, and so is a quote of which one line is new. So a product that answers in the words of the run before costs a look of
+  the model on every run: claim what the page says only once the result is there.
+  What counts as shown is what was in view: an earlier result that the step scrolls into view still passes for the new one.
+  A native app, where nothing is counted, and an assert that follows a fixture go by the words alone.
 - A result can be a new block on the desktop and be drawn in place on the phone. Where a test's first run on
   [another device](#the-devices-of-a-test) finds no new block, the quote is recorded as that device's own evidence.
 

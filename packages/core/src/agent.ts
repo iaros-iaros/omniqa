@@ -681,8 +681,10 @@ export function askPrompt(question: string, hits: Hit[]): string {
 }
 
 /** `screenshot` is the size of the screenshot sent along, stated where the verifier answers a point in its pixels. */
-export function verifierPrompt(claim: string, snapshot: Snapshot, screenshot?: { width: number; height: number }): string {
-  return [`Claim: ${claim}`, ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]), ...pageSection(snapshot)].join("\n");
+/** `earlier`: the recorded words of a result that is waited for, which the page showed before the step and shows still: the verifier is told that they prove nothing. */
+export function verifierPrompt(claim: string, snapshot: Snapshot, screenshot?: { width: number; height: number }, earlier?: string): string {
+  const before = earlier === undefined ? [] : [`Before the step: the page already showed ${JSON.stringify(earlier)} before the step that this claim follows was done. Those words were there without the step and prove nothing of the claim: it holds only when something else on the page proves it, which may be the same words a second time.`];
+  return [`Claim: ${claim}`, ...before, ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]), ...pageSection(snapshot)].join("\n");
 }
 
 const NEEDS_REF = new Set<Decision["verb"]>(["click", "fill", "select", "check", "upload"]);
@@ -932,8 +934,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * which there have been more since. While that step has not acted yet (`starting`) each count is the one to count from: what comes
    * until then (a page that is still filling) is none of the step's doing. It may be the doing of the step before, whose tally is
    * `older` until then: a step that ends without having acted (it only waited) hands that one back, with what came and went meanwhile.
+   * `page` is what the page showed at that count, where it could be read then: words that stood there prove no result that is waited for.
    */
-  let tally: { base: Kinds["counts"]; rose: Set<string> } | undefined;
+  let tally: { base: Kinds["counts"]; rose: Set<string>; page: Snapshot | undefined } | undefined;
   let older: typeof tally;
   let starting = false;
 
@@ -941,7 +944,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   async function count(): Promise<Kinds["counts"] | undefined> {
     const counts = await engine.kinds?.().then((kinds) => kinds.counts, () => undefined);
     if (counts === undefined) return undefined;
-    if (starting) tally = { base: counts, rose: new Set() };
+    if (starting) tally = { base: counts, rose: new Set(), page: await engine.snapshot().catch(() => undefined) };
     const since = starting ? older : tally;
     if (since !== undefined) for (const kind of Object.keys(counts)) if (risen(kind, counts, since.base) > 0) since.rose.add(kind);
     return counts;
@@ -1365,10 +1368,12 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // Where the engine counts the page's elements, what is recorded and waited for is that one more block has come.
       const counted = wait > 0 ? tally : undefined;
       const appeared = recorded === undefined ? undefined : readAppeared(recorded.evidence);
-      /** What of a recorded appearance did not come in its time. */
+      /** What of a recorded appearance did not come in its time, or that the recorded words stood there before the step. */
       let late: string | undefined;
       // Replay off: the verifier judges every run; waiting for the recorded evidence first lets a late page settle.
       let shown = false;
+      /** The recorded words stood on the page before the step and stand there still. */
+      let wasThere = false;
       if (recorded !== undefined) {
         // A replay has the assert's whole time for its evidence, and after a wait the time a page that still works has: the run that
         // recorded it had stayed until the result was there, and a replayed wait is over in seconds. Where the verifier judges anyway,
@@ -1382,13 +1387,24 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // verifier joins several rows with "; ", so every part must be visible. A redacted account value or secret is a gap: the text
         // around it must be visible, and an evidence that is nothing but redaction proves nothing, so the verifier looks again.
         const needles = recorded.evidence.split(/\n|; |\[redacted\]/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
-        const visible = () => {
-          const haystack = normalizeText(pageSection(snapshot).join("\n"));
+        const shows = (page: Snapshot): boolean => {
+          const haystack = normalizeText(pageSection(page).join("\n"));
           return needles.length > 0 && needles.every((needle) => haystack.includes(needle));
         };
+        const visible = () => shows(snapshot);
+        // A result that is waited for comes with its step. Words the page showed before the step acted, and shows still, came with
+        // nothing: a chat that keeps what it said passed at once on the reply of the run before, and so did one that never answered.
+        // They prove nothing on this run: the verifier looks where a model may be asked, and the run is stale where none may.
+        // Words that went with the step (a line that says "Saved" again once the saving is over) come back with its result.
+        // ponytail: such a run asks the model or fails, also where the product did answer in the same words once more, and only
+        // what was in view counts as shown; how often the whole page says the words, before the step and now, is the upgrade.
+        // An engine that counts nothing (a native app) and an assert with no step to count from (none before it, or a fixture in
+        // between) go by the words alone, as they did.
+        wasThere = appeared === undefined && counted?.page !== undefined && shows(counted.page) && visible();
         const come = async (): Promise<boolean> => {
           // One that cannot be counted here (a native app on the browser's recording, a timeout taken out) is not waited for.
           if (appeared !== undefined) return counted !== undefined && (await rest(deadline, (counts) => lacking(appeared, counts, counted.base) === undefined)) !== undefined;
+          if (wasThere) return false;
           while (!visible() && Date.now() < deadline) {
             await new Promise((resolve) => setTimeout(resolve, 100));
             snapshot = await engine.snapshot();
@@ -1401,6 +1417,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
           snapshot = await engine.snapshot();
           late = `${lacking(appeared, (await count()) ?? {}, counted.base) ?? "the page did not come to rest"} within ${Math.round((deadline - until + wait) / 1000)} s`;
         }
+        if (wasThere) late = `evidence ${JSON.stringify(recorded.evidence)} was on the page before the step, which proves no result`;
         if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is no longer visible`}; ${howToExplore}`));
       } else if (!o.explore) {
         throw new Error(`no recording for ${where(n, claim)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
@@ -1414,7 +1431,11 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         const at = Date.now();
         const said = await models.complete<Verification>("executor", {
           system: withProduct(`${VERIFIER_SYSTEM}${counted === undefined ? "" : `\n${VERIFIER_POINT}`}${platformLine}`),
-          prompt: verifierPrompt(claim, snapshot, counted === undefined ? undefined : pngSize(shot.png)),
+          // Words that stood there before the step are named to the verifier, which sees the page as it is and nothing of what it was:
+          // asked whether "the assistant answered the question", a model took the reply of the run before for the answer (in 12 looks
+          // of 13 on a made-up chat, and in none of 33 once it was told).
+          // ponytail: a first run has no recorded words and is told nothing; its own quote held against the page before the step is the upgrade.
+          prompt: verifierPrompt(claim, snapshot, counted === undefined ? undefined : pngSize(shot.png), wasThere ? recorded?.evidence : undefined),
           schema: counted === undefined ? VERIFICATION_SCHEMA : POINTED_SCHEMA,
           images: [shot.png],
         });
@@ -1479,6 +1500,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // there were before is no part of the comparison: an account's list grows from run to run, and is another one on another device.
         if (appeared !== undefined && (proof === undefined ? !borrows(key) : isDeepStrictEqual({ ...proof, before: 0 }, { ...appeared, before: 0 }))) shown = true;
       }
+      // The verifier quotes the words that stood there once more: the recording says what it said, and nothing was healed.
+      if (v.holds && wasThere && redact(v.evidence) === recorded?.evidence) shown = true;
       // Evidence that is another device's (`borrows`) says nothing of a change: the claim fails here, and the error says what proved it there.
       if (!v.holds && recorded !== undefined && borrows(key)) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}; the claim held on the device the test was written on (${describeEvidence(recorded.evidence)})`));
       // A recorded claim whose evidence is gone and that no longer holds is the assert's "behavior changed": the changelog sync hands it to the fixer.

@@ -160,6 +160,41 @@ test("a reply is recorded as having come and by no word of it, and a run in whic
   assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
 });
 
+const SAME = "We do, every Sunday until six.";
+/** The chat with its Send button, which answers in the same words `reply` ms after the message, or never; `kept`: it shows the question and the answer of the run before. */
+const canned = (kept: boolean, reply?: number) => `<!doctype html><title>Chat</title>${CHAT.replace('</div></div></main>', `</div>${kept ? `<div class="message right"><p>Do you ship on Sundays?</p></div><div class="message left"><p>${SAME}</p></div>` : ""}</div></main>`)}<button>Send</button>
+<script>
+document.querySelector("button").onclick = () => { send(); ${reply === undefined ? "" : `setTimeout(() => reply(${JSON.stringify(`<p>${SAME}</p>`)}), ${reply});`} };
+</script>`;
+
+test("a reply recorded by its words, in a chat that keeps the reply of the run before: those words prove no reply, and the run is stale whether the chat answers or not; in a chat that shows no earlier reply the run passes once they have come", async () => {
+  const data: Record<string, Record<string, Entry>> = { t: {
+    [stepKey(0, SEND)]: { intent: SEND, actions: [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Send" }], fingerprint: { tag: "button", text: "Send" }, reaction: "screen" }] },
+    [stepKey(1, REPLY)]: { claim: REPLY, evidence: SAME },
+  } };
+  /** The two steps with no model to ask, and how often the chat says the answer once they are over. */
+  const run = async (html: string) => {
+    const page = await browser.newPage();
+    await page.setContent(html);
+    const agent = createAgent({
+      engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir: "/" }),
+      models: { complete: () => Promise.reject(new Error("a cached run asks no model")) },
+      store: { get: (t, k) => data[t]?.[k], at: (t, i) => Object.entries(data[t] ?? {}).flatMap(([k, entry]) => (k.startsWith(`${i}:`) ? [entry] : [])), async set(t, k, e) { (data[t] ??= {})[k] = e; } },
+      title: "t",
+      environment: "staging",
+      explore: false,
+      report: () => undefined,
+    });
+    await agent.do(SEND);
+    await agent.assert(REPLY, { timeout: 5_000 });
+    return page.locator(".messages").evaluate((list: HTMLElement, words: string) => list.innerText.split(words).length - 1, SAME);
+  };
+  const stale = { message: `recording stale at step 2 ("a reply to the message appeared"): evidence ${JSON.stringify(SAME)} was on the page before the step, which proves no result; run with --heal or --allow-explore staging` };
+  await assert.rejects(run(canned(true, 600)), stale);
+  await assert.rejects(run(canned(true)), stale);
+  assert.equal(await run(canned(false, 600)), 1);
+});
+
 /**
  * A chat whose assistant types for a second and a half before it says hello, and only then can a message be written and sent, unless
  * the field is `open` from the start. The answer to it comes `answers` ms after the message, or when the test has the page `answer()`.
