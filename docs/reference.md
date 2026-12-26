@@ -1854,8 +1854,19 @@ already broken, or a change that only happened to fall into the wait) is put rig
 ### What the executor sees
 
 Every executor call carries a screenshot of the screen beside the numbered element table and the visible text, and, for a
-step that has a recording, how it was done then ([agentic runs and cached runs](#agentic-runs-and-cached-runs)); the table has
-no positions. On the web the screenshot is taken again until two in a row are the same picture, for a second and a half at
+step that has a recording, how it was done then ([agentic runs and cached runs](#agentic-runs-and-cached-runs)). A row of the
+table says its element's kind and its words, and the screenshot shows where things are. Rows that read the same as another
+row also say where their element is, its centre in the screenshot's pixels:
+
+```
+e23 | button | button | at 538, 557
+e24 | button | button | at 566, 557
+```
+
+A button without words is the row `button | button`, and under each reply of a chat there are several: nothing else the
+executor reads tells the thumbs-up from the speaker beside it. A row that reads like no other says no place.
+
+On the web the screenshot is taken again until two in a row are the same picture, for a second and a half at
 most, and the table is read again where it moved: a page in the middle of a transition (one step of a form sliding out for the next) is painted as it
 was while its elements are the new ones already, and a model shown that picture answers for the old page. An action on an element (`click`, `fill`, `select`, `check`, `upload`, and `press` with a ref) also names the point
 where the model sees the element in the screenshot, and the engine confirms on the live page that a click there lands on that
@@ -1877,9 +1888,8 @@ no longer on the page`). On the web a point on another row of the table, or insi
 point (567, 557) is not on e23 "button": it is on e24 "button"
 ```
 
-Rows that read the same are told apart by nothing else the executor reads: each button without words under a chat's
-replies is a row `button | button`, the model sees the icon it means and names one of those rows for it, and the row
-its point is on is the one it answers next. A point on the element under something else says what covers it, and on the
+An executor that names one of several rows that read the same and points at another of them answers the row its point
+is on next. A point on the element under something else says what covers it, and on the
 web adds how to keep a cookie banner or a modal away:
 
 ```
