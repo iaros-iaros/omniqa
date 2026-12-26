@@ -583,6 +583,18 @@ function stood(seen: Seen): string {
 }
 
 /**
+ * What the element acted on reads beside the recorded one that stood there. Of two without words, whether they show the same
+ * picture, where a digest of each one's is kept (`bare.icon`): under a chat's reply a speaker and a thumbs-up stand in the same
+ * place as far as a recording keeps it, and told only that neither reads anything, a reviewer healed a click on the speaker in
+ * six tries of fifteen of a step that names the thumbs-up.
+ */
+function reads(recorded: Seen, now: Seen): string {
+  if (recorded.name !== "" || now.name !== "") return `it reads ${JSON.stringify(now.name)}, and the recorded one read ${JSON.stringify(recorded.name)}`;
+  const [was, is] = [recorded.bare?.icon, now.bare?.icon];
+  return `neither has words${was === undefined || is === undefined ? "" : was === is ? ", and both show the same picture" : ", and the two show different pictures"}`;
+}
+
+/**
  * What code knows of each recorded element the re-plan did not act on as recorded: an element the re-plan acted on is the one
  * the recording names, as the lookup on the page found it (`plan` keeps such an element as the recording names it), or it
  * stands where that one stood under other words (`samePlace`), or neither. Of an earlier version's recording: a recorded
@@ -607,7 +619,7 @@ function ties(recorded: Action[], replanned: Action[]): string[] {
     }
     for (const [j, p] of acted) {
       if (r.seen === undefined || p.seen === undefined || !isDeepStrictEqual(r.frame ?? [], p.frame ?? []) || !samePlace(r.seen, p.seen)) continue;
-      return [`The element re-planned action ${j + 1} acted on stands where the element of recorded action ${i + 1} stood (${stood(r.seen)}); it reads ${JSON.stringify(p.seen.name)}, and the recorded one read ${JSON.stringify(r.seen.name)}.`];
+      return [`The element re-planned action ${j + 1} acted on stands where the element of recorded action ${i + 1} stood (${stood(r.seen)}); ${reads(r.seen, p.seen)}.`];
     }
     return [r.seen === undefined ? `No element the re-plan acted on is found by a locator of recorded action ${i + 1}.` : `No element the re-plan acted on is the one recorded action ${i + 1} names, or stands where it stood.`];
   });
