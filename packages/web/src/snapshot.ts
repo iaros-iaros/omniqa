@@ -3,6 +3,8 @@ import type { Snapshot, SnapshotElement } from "@omniqa/core";
 import { snapshot } from "./vendor/snapshot.js";
 
 export interface WebSnapshotElement extends SnapshotElement {
+  /** The middle of the element's box in the top page's viewport, in CSS pixels, through every iframe that leads to it. */
+  at: { x: number; y: number };
   /** Id in `window.__omniqa.nodes` of the element's own frame. */
   node: number;
   /** Ids of the iframe hosts from the top document down, each in its parent frame's cache. */
@@ -14,12 +16,13 @@ export interface WebSnapshot extends Snapshot {
   elements: WebSnapshotElement[];
 }
 
-/** A visible iframe of another origin, which the page's script cannot read: its host as a row names one, and where what the frame shows belongs. */
+/** A visible iframe of another origin, which the page's script cannot read: its host as a row names one, where what the frame shows belongs, and where the frame's own viewport starts in that of the document around it (`at`). */
 interface Hole {
   frame: number[];
   host: number;
   row: number;
   text: number;
+  at: { x: number; y: number };
 }
 
 /** The script's own limits (vendor/snapshot.js), held for the whole page: a frame's rows and words count as the page's. */
@@ -44,8 +47,8 @@ export function soon<T>(work: Promise<T>, ms = FRAME_WAIT): Promise<T | null> {
 
 /**
  * One document as the script reads it, same-origin iframes included, and each frame of another origin in it as that frame's
- * own script reads it, to any depth: its rows put where the iframe stands, their `frame` chains led by the iframe's hosts,
- * and its words where the iframe is in the text. A frame that is gone, or does not answer in time (`FRAME_WAIT`: each
+ * own script reads it, to any depth: its rows put where the iframe stands, their `frame` chains led by the iframe's hosts and
+ * their places counted from where the iframe puts its viewport, and its words where the iframe is in the text. A frame that is gone, or does not answer in time (`FRAME_WAIT`: each
  * frame its own, the frames in it theirs), is left as the iframe it was.
  */
 async function read(frame: FrameLike, top = true): Promise<WebSnapshot | null> {
@@ -60,7 +63,7 @@ async function read(frame: FrameLike, top = true): Promise<WebSnapshot | null> {
       .catch(() => null);
     if (inner === null) continue;
     const hosts = [...hole.frame, hole.host];
-    page.elements.splice(hole.row, 0, ...inner.elements.map((e) => ({ ...e, frame: [...hosts, ...e.frame] })));
+    page.elements.splice(hole.row, 0, ...inner.elements.map((e) => ({ ...e, frame: [...hosts, ...e.frame], at: { x: hole.at.x + e.at.x, y: hole.at.y + e.at.y } })));
     page.text = [page.text.slice(0, hole.text), inner.text, page.text.slice(hole.text)].map((part) => part.trim()).filter((part) => part !== "").join("\n");
   }
   return page;

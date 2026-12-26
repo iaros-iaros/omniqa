@@ -366,6 +366,11 @@ test("a step in a frame of another site, and in a frame inside it: the row is cl
   await engine.screenshot(1920);
   let snap = await takeSnapshot(page);
   const ref = (name: string): string => snap.elements.find((e) => e.name === name)!.ref;
+  // A row of a frame of another site says where it is in the page's viewport too: by each frame on its way, the one inside the other.
+  for (const name of ["Pay now", "Confirm"]) {
+    const [at, box] = [snap.elements.find((e) => e.name === name)!.at, await centre(snap, ref(name))];
+    assert.ok(at !== undefined && Math.abs(at.x - box.x) < 0.01 && Math.abs(at.y - box.y) < 0.01, `${name} says ${JSON.stringify(at)} and its box's middle is ${JSON.stringify(box)}`);
+  }
   const pay = await engine.perform(decide("click", ref("Pay now"), "", await centre(snap, ref("Pay now"))), snap);
   assert.equal(await page.frameLocator("#pay").locator("button").textContent(), "Paid");
   assert.deepEqual([pay.frame?.length, pay.seen?.role, pay.seen?.name], [1, "button", "Pay now"]);
@@ -625,6 +630,22 @@ test("a point on another row's element is refused with that row named: of button
   const words = (await page.locator("#words").boundingBox())!;
   assert.equal(await refused(edit, { x: words.x + 5, y: words.y + words.height / 2 }), `${edit} "button": the topmost element there is p "Saved items"`, "no row is there");
   assert.equal(await page.locator("#words").textContent(), "Saved items", "nothing ran");
+});
+
+test("a row says where its element is: the middle of its box in the page's viewport, of one in an iframe too, by that iframe's place, border and padding", async () => {
+  await page.setContent(`<main><p style="margin:20px">Saved items</p>
+    <button><svg width="20" height="20"><rect width="20" height="20"/></svg></button> <button><svg width="20" height="20"><circle cx="10" cy="10" r="8"/></svg></button>
+    <div style="cursor:pointer;width:120px;margin-left:300px">Archive</div>
+    <iframe style="display:block;border:3px solid;padding:5px;margin:20px 0 0 40px;width:300px;height:60px" srcdoc="<button><svg width='20' height='20'></svg></button> <button><svg width='20' height='20'></svg></button>"></iframe>
+  </main>`);
+  await page.frameLocator("iframe").locator("button").first().waitFor();
+  const snap = (await engine.snapshot()) as WebSnapshot;
+  assert.deepEqual(snap.elements.map((e) => [e.role, e.frame.length]), [["button", 0], ["button", 0], ["clickable", 0], ["button", 1], ["button", 1]]);
+  for (const row of snap.elements) {
+    const box = await centre(snap, row.ref);
+    assert.ok(row.at !== undefined && Math.abs(row.at.x - box.x) < 0.01 && Math.abs(row.at.y - box.y) < 0.01, `${row.ref} says ${JSON.stringify(row.at)} and its box's middle is ${JSON.stringify(box)}`);
+  }
+  assert.equal(new Set(snap.elements.map((e) => `${e.at?.x}, ${e.at?.y}`)).size, 5, "each at a place of its own");
 });
 
 test("on a viewport wider than the cap, a point read off the scaled screenshot and divided by its scale lands; one off the element is refused with the model's own point", async () => {

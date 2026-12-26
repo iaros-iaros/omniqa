@@ -30,16 +30,20 @@
 // iframe of another origin is reported as a hole, for the driver to fill with that frame's own snapshot; an element that
 // is no control by its markup and shows the hand cursor (a div with a click handler) is listed with role "clickable"; a
 // disabled control is listed too, with `enabled: false`, where the original left it out; the selector of a control is
-// kept beside the node cache (`controls`).
+// kept beside the node cache (`controls`); a row says where its element is (`at`), and a hole where its frame's own
+// viewport starts.
 
 /**
  * Numbered table of visible interactive elements plus the visible text of the page. Runs inside the page.
  * `node` is a stable per-window id kept in `window.__omniqa.nodes`; `frame` lists the ids of the iframe
  * hosts from the top document down to the element's document, each in its own parent window.
  * @returns {{ url: string, title: string, text: string, canScrollDown: boolean, canScrollUp: boolean,
- *   elements: Array<{ ref: string, node: number, frame: number[], tag: string, role: string, name: string,
+ *   elements: Array<{ ref: string, node: number, frame: number[], tag: string, role: string, name: string, at: { x: number, y: number },
  *   value?: string, checked?: boolean, options?: string[], enabled?: false }>,
- *   holes: Array<{ frame: number[], host: number, row: number, text: number }> } | null}
+ *   holes: Array<{ frame: number[], host: number, row: number, text: number, at: { x: number, y: number } }> } | null}
+ * `at` is the middle of a row's element in the viewport of the document this script runs in, in CSS pixels: of an element
+ * inside same-origin iframes by where each of them puts its own viewport (its box, its border and its padding, as the hit
+ * test goes down into one).
  * `holes` are the visible iframes of another origin, which this script cannot read: the host as a row's `frame` and
  * `node` name it, and where in `elements` and in `text` what the frame shows belongs (snapshot.ts takes it there).
  */
@@ -68,6 +72,14 @@ export function snapshot() {
   const inViewport = (rect, win) => {
     const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
     return rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight;
+  };
+  // Where the viewport of the frame being read starts in this script's own: (0, 0) until an iframe is entered.
+  let left = 0, top = 0;
+  const middle = (rect) => ({ x: left + rect.x + rect.width / 2, y: top + rect.y + rect.height / 2 });
+  // ponytail: an iframe the page scales or turns (a css transform) puts its rows elsewhere than its box says; its matrix if one ever does.
+  const inside = (iframe) => {
+    const box = iframe.getBoundingClientRect(), style = iframe.ownerDocument.defaultView.getComputedStyle(iframe);
+    return { x: left + box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft), y: top + box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop) };
   };
   const byId = (e, id) => {
     const root = e.getRootNode();
@@ -111,10 +123,11 @@ export function snapshot() {
   const consider = (e, frame) => {
     if (elements.length >= MAX_ELEMENTS) return;
     if (!safe(e) || !visible(e)) return;
-    if (!inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView)) return;
+    const rect = e.getBoundingClientRect();
+    if (!inViewport(rect, e.ownerDocument.defaultView)) return;
     const r = role(e);
     if (!r || (r === 'gridcell' && e.querySelector('button,[role="button"]'))) return;
-    const row = { ref: '', node: identity(e), frame, tag: e.tagName.toLowerCase(), role: r, name: (name(e) || r).replace(/\s+/g, ' ').trim() };
+    const row = { ref: '', node: identity(e), frame, tag: e.tagName.toLowerCase(), role: r, name: (name(e) || r).replace(/\s+/g, ' ').trim(), at: middle(rect) };
     if (e.tagName === 'A' && e.href) row.href = e.href;
     const ariaChecked = e.getAttribute('aria-checked');
     if (e.tagName === 'SELECT') {
@@ -142,13 +155,14 @@ export function snapshot() {
     if (!visible(e)) return;
     // A label is its control, which has a row; where the page hides the control, the label is what a user clicks.
     if (e.tagName === 'LABEL' && e.control && visible(e.control)) return;
-    if (!inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView)) return;
+    const rect = e.getBoundingClientRect();
+    if (!inViewport(rect, e.ownerDocument.defaultView)) return;
     // Its words are what it shows (a menu it hides and a style sheet inside it are none of them), else what names its
     // picture. A card's words can be a paragraph: the first of them name it. One without a word is no row: nothing would
     // name it to the executor, and nothing but its place in the page would find it again.
     const shown = (e.innerText || '').trim();
     const words = (shown || name(e)).replace(/\s+/g, ' ').trim().slice(0, MAX_NAME).trim();
-    if (words) elements.push({ ref: '', node: identity(e), frame, tag: e.tagName.toLowerCase(), role: 'clickable', name: words, ...(disabled(e) && { enabled: false }) });
+    if (words) elements.push({ ref: '', node: identity(e), frame, tag: e.tagName.toLowerCase(), role: 'clickable', name: words, at: middle(rect), ...(disabled(e) && { enabled: false }) });
   };
   const considerText = (node) => {
     if (textLength >= MAX_TEXT) return;
@@ -188,10 +202,13 @@ export function snapshot() {
       const shown = visible(e) && inViewport(e.getBoundingClientRect(), e.ownerDocument.defaultView);
       if (doc && doc.body && shown) {
         prune(e.contentWindow);
+        const outer = [left, top];
+        ({ x: left, y: top } = inside(e));
         for (const child of doc.body.childNodes) visit(child, [...frame, identity(e)], false, hand(doc.body));
+        [left, top] = outer;
       } else if (!doc && shown) {
         // A document of another origin is not this script's to read: where its rows and its words belong is kept.
-        holes.push({ frame, host: identity(e), row: elements.length, word: words.length });
+        holes.push({ frame, host: identity(e), row: elements.length, word: words.length, at: inside(e) });
       }
       return;
     }
@@ -211,6 +228,6 @@ export function snapshot() {
     canScrollUp: scrollY > 0,
     elements,
     // `text` is how many characters of the text come before the frame.
-    holes: holes.map((h) => ({ frame: h.frame, host: h.host, row: h.row, text: Math.min(MAX_TEXT, words.slice(0, h.word).join('\n').length) })),
+    holes: holes.map((h) => ({ frame: h.frame, host: h.host, row: h.row, at: h.at, text: Math.min(MAX_TEXT, words.slice(0, h.word).join('\n').length) })),
   };
 }
