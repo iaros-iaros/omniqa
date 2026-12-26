@@ -1871,8 +1871,16 @@ label (an `sr-only` input in a card) is checked through the label a user clicks.
 nothing: the executor reads one line naming what is there, never where the element is, and plans again on a fresh screenshot
 (it may scroll, close what is in the way or answer `blocked`). A point on another element names that one (`… the topmost
 element there is p "Cart: 0 items"`) and one on an element the page has since removed or rendered again says so (`… it is
-no longer on the page`); a point on the element under something else says what covers it, and on the web adds how to keep a
-cookie banner or a modal away:
+no longer on the page`). On the web a point on another row of the table, or inside it, names that row:
+
+```
+point (567, 557) is not on e23 "button": it is on e24 "button"
+```
+
+Rows that read the same are told apart by nothing else the executor reads: each button without words under a chat's
+replies is a row `button | button`, the model sees the icon it means and names one of those rows for it, and the row
+its point is on is the one it answers next. A point on the element under something else says what covers it, and on the
+web adds how to keep a cookie banner or a modal away:
 
 ```
 point (812, 440) is not on e3 "Add to cart": it is covered by div "We use cookies…" (an overlay is in the way: a cookie banner or a modal the product hides behind a cookie or a localStorage item is seeded through cookies: or localStorage: of the environment in product.yaml)
