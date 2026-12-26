@@ -181,9 +181,11 @@ export function kindsOf({ testIdAttribute, at }: { testIdAttribute: string; at?:
 /**
  * The snapshot's ids of the element and of the ones around it (through slots and shadow hosts), the innermost first; one it never
  * listed has none. A control ends the way, by the snapshot's own rule of what one is: it has a row of its own where the page shows
- * it, and where it has none (hidden, out of sight) the card around it is not that control. Runs in the page.
+ * it, and where it has none (hidden, out of sight) the card around it is not that control. An element that has left the page is in
+ * no row, and says so in the words the driver's loop looks for its element again on. Runs in the page.
  */
 export function idsAround(el: Element): number[] {
+  if (!el.isConnected) throw new Error("Node is detached from document");
   const ids: number[] = [];
   const cache = window.__omniqa;
   if (cache === undefined) return ids;
@@ -227,11 +229,15 @@ const READ = 2_000;
 /**
  * What a recording keeps of the element `node` of `frame` (the snapshot's id), and a locator on that very element, which the
  * action is done through whatever the page does meanwhile. What is kept is what a user sees of it: its role, its words and
- * where it stands (`Seen`); no css path, no test id, no class name. `step`: the words of the step that acts on it.
+ * where it stands (`Seen`); no css path, no test id, no class name. `by`: of a step whose words name a place, the item of its
+ * list, counted from the list's start (`place`) or from its end (`end`); an element in no list has no such place and is kept by
+ * its words. `step`: the words of the step that acts on it.
  */
-export async function describeElement(frame: FrameLike, node: number, o: { by?: "place"; step?: string | undefined } = {}): Promise<{ seen: Seen; locator: LocatorLike }> {
+export async function describeElement(frame: FrameLike, node: number, o: { by?: "place" | "end"; step?: string | undefined } = {}): Promise<{ seen: Seen; locator: LocatorLike }> {
   const locator = await frame.held((id: number) => window.__omniqa?.nodes.get(id) ?? null, node);
-  const seen = locator === null ? null : ((await locator.seen({ ...o, timeout: READ })) as Seen | null);
+  const read = async (how: { by?: "place" | "end"; step?: string | undefined }): Promise<Seen | null> => (locator === null ? null : ((await locator.seen({ ...how, timeout: READ })) as Seen | null));
+  const { by, ...words } = o;
+  const seen = (by === undefined ? null : await read({ by })) ?? (await read(words));
   if (locator === null || seen === null) throw new Error(`element ${node} is no longer a control of the page`);
   return { seen, locator };
 }
@@ -255,11 +261,21 @@ export const isDisabled = (el: Element): boolean => el.matches(":disabled") || e
 export const readNow = <R>(locator: LocatorLike, fn: (el: any) => R): Promise<R | undefined> => locator.evaluate(fn, undefined, { timeout: READ }).catch(() => undefined);
 
 /**
+ * How long the same element must have stood at a place, in ms, before it is what a step means that names the place. A list that
+ * is still being filled has a last item and a first one at every look, and the next one is on its way.
+ * ponytail: a list that adds an item later than that is still taken too early, and so is one that writes a new item's words into
+ * the elements it has. That the page waits for no answer any more (`pending` of engine.ts) would tell that a list is complete, if
+ * a product needs it.
+ */
+const STILL = 500;
+
+/**
  * The element a description of what a user sees means on the page as it is. Pages render late, so a miss is declared only after
- * `timeout` ms, in the lookup's own words: `no button reads "Pay now"`, `3 read "Remove", one when recorded`.
+ * `timeout` ms, in the lookup's own words: `no button reads "Pay now"`, `3 read "Remove", one when recorded`. What stands at a
+ * place is taken once it has stood there for STILL ms, and the locator holds to that when it acts.
  */
 export async function resolveSeen(root: LocatorRoot, seen: Seen, timeout = 5_000): Promise<LocatorLike> {
-  const locator = root.getBySeen(seen);
+  const locator = root.getBySeen(seen, seen.by === "place" ? { still: STILL } : {});
   const deadline = Date.now() + timeout;
   for (;;) {
     const why = await locator.missing();

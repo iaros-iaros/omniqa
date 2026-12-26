@@ -27,7 +27,8 @@ export interface ElementHandleLike extends JSHandleLike {
  * recorded, and what a person writes in a hook or a fixture.
  */
 export interface QueryRoot {
-  getBySeen(seen: Seen): LocatorLike;
+  /** `still`: of a description by a place, what stands there only once the locator has found the same element there for that many ms on end. */
+  getBySeen(seen: Seen, options?: { still?: number }): LocatorLike;
   getFrameBySeen(frame: SeenFrame): LocatorLike;
   locator(selector: string): LocatorLike;
   getByRole(role: string, options?: { name?: string | RegExp; exact?: boolean }): LocatorLike;
@@ -38,10 +39,10 @@ export interface QueryRoot {
   frameLocator(frame: string | SeenFrame): FrameLocatorLike;
 }
 
-/** `before` runs once the element is there and takes the action, right before the action, and again where it is tried again. */
+/** `before` runs once the element is there and takes the action, right before the action, and again where it is tried again: with the very element the action is then done on. */
 interface ActionOptions {
   timeout?: number;
-  before?: () => Promise<unknown>;
+  before?: (element: ElementHandleLike) => Promise<unknown>;
 }
 
 export interface LocatorLike extends QueryRoot {
@@ -51,8 +52,8 @@ export interface LocatorLike extends QueryRoot {
   /** Whether the one element is visible; false when none matches, no waiting. */
   isVisible(): Promise<boolean>;
   allInnerTexts(): Promise<string[]>;
-  /** What is kept of the one element (a `Seen`); null for one that is no control a user sees, and with `by: "place"` for one in no list. `around`: of the control around an element that is none itself, and null where what would be kept does not find it. `step`: the words of the step that acts on it, which say what texts around one of several alike are kept with it. */
-  seen(options?: { by?: "place"; around?: boolean; step?: string | undefined; timeout?: number }): Promise<object | null>;
+  /** What is kept of the one element (a `Seen`); null for one that is no control a user sees, and with `by` (its place, counted from its list's start or from its end) for one in no list. `around`: of the control around an element that is none itself, and null where what would be kept does not find it. `step`: the words of the step that acts on it, which say what texts around one of several alike are kept with it. */
+  seen(options?: { by?: "place" | "end"; around?: boolean; step?: string | undefined; timeout?: number }): Promise<object | null>;
   /** What is kept of the one iframe; null for one the page does not show. */
   seenFrame(options?: { timeout?: number }): Promise<SeenFrame | null>;
   /** Why the locator finds no one element now, in words; null where it finds one. Not waited for. */

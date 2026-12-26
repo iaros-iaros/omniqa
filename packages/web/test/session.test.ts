@@ -80,14 +80,14 @@ test("a session page captures console and network, logs in and closes", async ()
   assert.match(snap.text, /Welcome, guest/);
   const button = snap.elements.find((e) => e.name === "Boom");
   assert.ok(button);
-  await page.engine.perform({ verb: "click", ref: button.ref, value: "", x: 100, y: 50, reason: "" }, snap);
+  await page.engine.perform({ verb: "click", ref: button.ref, value: "", x: 100, y: 50, by: "name", reason: "" }, snap);
   // The click's fetches land before the login's navigation would cancel them.
   await new Promise((r) => setTimeout(r, 300));
   await page.logIn("free");
   assert.match((await page.engine.snapshot()).text, /Logged in as a@b/);
   await assert.rejects(page.logIn("nope"), /account "nope" is not in product\.yaml/);
   // The session's engine knows the product it was opened on and the linked hosts its owner switched on: the model's navigate goes nowhere else.
-  await assert.rejects(page.engine.perform({ verb: "navigate", ref: "", value: `${deadUrl.replace("127.0.0.1", "localhost")}/elsewhere`, x: -1, y: -1, reason: "" }, snap), /^Error: navigate stays on the product \(127\.0\.0\.1\) and the hosts \.omniqa\/approved-hosts\.yaml says tests: true for \(partner\.test\): /);
+  await assert.rejects(page.engine.perform({ verb: "navigate", ref: "", value: `${deadUrl.replace("127.0.0.1", "localhost")}/elsewhere`, x: -1, y: -1, by: "name", reason: "" }, snap), /^Error: navigate stays on the product \(127\.0\.0\.1\) and the hosts \.omniqa\/approved-hosts\.yaml says tests: true for \(partner\.test\): /);
   await new Promise((r) => setTimeout(r, 200));
   const logs = await page.close();
   assert.ok(logs.console.includes("console.error: boom"), logs.console.join("\n"));

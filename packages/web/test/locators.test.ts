@@ -16,14 +16,14 @@ before(async () => {
 after(async () => browser.close());
 
 /** What a recording keeps of the row named `name`, and the locator on its element. */
-async function describeNamed(name: string, o: { by?: "place"; step?: string } = {}) {
+async function describeNamed(name: string, o: { by?: "place" | "end"; step?: string } = {}) {
   const snap = await takeSnapshot(page);
   const row = snap.elements.find((e) => e.name === name);
   assert.ok(row, `no element named ${name}`);
   return describeElement(page.mainFrame(), row.node, o);
 }
-/** The `data-is` of the element a description finds now, or why it finds none. */
-const found = (seen: Seen): Promise<string> => resolveSeen(page, seen, 0).then((locator) => locator.getAttribute("data-is").then((is) => `found ${is}`), (e: Error) => e.message);
+/** The `data-is` of the element a description finds now, or why it finds none: at the first look, and for a place in the time its list takes to stand still. */
+const found = (seen: Seen): Promise<string> => resolveSeen(page, seen, seen.by === "place" ? 5_000 : 0).then((locator) => locator.getAttribute("data-is").then((is) => `found ${is}`), (e: Error) => e.message);
 
 test("describeElement keeps what a user sees of a row's element, its role, its words and where it stands, and holds the element itself: no test id, no id, no class name and no css path", async () => {
   await page.setContent(`<main><h1>Lamps</h1><button data-testid="add" id="add-1" class="btn btn-primary" aria-label="Add to cart" data-is="add">Add</button><a href="/cart" class="nav-link">Cart</a></main>`);
@@ -47,13 +47,17 @@ test("describeElement names a field by its label, and by its placeholder where i
   assert.deepEqual([await found(email.seen), await found(search.seen)], ["found email", "found search"]);
 });
 
-test("describeElement keeps an element by its place in its list where a step names a place, and has nothing to keep of one that is in no list", async () => {
+test("describeElement keeps an element by its place in its list where a step names a place, counted from the end where the step counts from there, and one that is in no list by its words", async () => {
   await page.setContent(`<main><h2>Projects</h2><ul><li><a href="/p/1" data-is="first">Apollo</a></li><li><a href="/p/2" data-is="second">Gemini</a></li></ul><button>New project</button></main>`);
-  const first = await describeNamed("Apollo", { by: "place" });
-  assert.deepEqual([first.seen.by, first.seen.item?.nth, first.seen.item?.of], ["place", 1, 2]);
+  const [first, last] = [await describeNamed("Apollo", { by: "place" }), await describeNamed("Gemini", { by: "end" })];
+  assert.deepEqual([first.seen.by, first.seen.item?.nth, first.seen.item?.of, first.seen.item?.from], ["place", 1, 2, undefined]);
+  assert.deepEqual([last.seen.by, last.seen.item?.nth, last.seen.item?.of, last.seen.item?.from], ["place", 2, 2, "end"]);
   await page.evaluate(() => document.querySelector("ul")?.insertAdjacentHTML("afterbegin", '<li><a href="/p/0" data-is="newest">Skylab</a></li>'));
-  assert.equal(await found(first.seen), "found newest");
-  await assert.rejects(describeNamed("New project", { by: "place" }), /is no longer a control of the page/);
+  assert.deepEqual([await found(first.seen), await found(last.seen)], ["found newest", "found second"]);
+  await page.evaluate(() => document.querySelector("ul")?.insertAdjacentHTML("beforeend", '<li><a href="/p/3" data-is="added">Vostok</a></li>'));
+  assert.deepEqual([await found(first.seen), await found(last.seen)], ["found newest", "found added"]);
+  const lone = await describeNamed("New project", { by: "place" });
+  assert.deepEqual([lone.seen.name, lone.seen.by, lone.seen.item], ["New project", undefined, undefined]);
 });
 
 test("what is kept names an element as the table the executor reads names it: a link by all it shows, a button by its label, a plain element with the hand cursor by its words", async () => {

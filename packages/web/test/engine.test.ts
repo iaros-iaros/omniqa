@@ -9,9 +9,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { devices } from "@omniqa/browser";
 import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { isFirefox, launchBrowser } from "./helpers.ts";
-import { gapped, PointRefused, pngSize, ReplayMiss, type Act, type Action, type Decision, type Engine } from "@omniqa/core";
+import { createAgent, gapped, PointRefused, pngSize, ReplayMiss, type Act, type Action, type Decision, type Engine } from "@omniqa/core";
 import { createShop } from "../../../examples/shop/shop.js";
-import { createWebEngine, explained, jpegWidth } from "../src/engine.ts";
+import { createWebEngine, explained, jpegWidth, unplaced } from "../src/engine.ts";
 import { takeSnapshot, type WebSnapshot } from "../src/snapshot.ts";
 
 let browser: BrowserLike;
@@ -43,7 +43,7 @@ const APP = `<!doctype html><title>Shop</title>
 </main>`;
 
 /** A decision as the agent hands it to the engine: the point in CSS pixels, -1 without one. */
-const decide = (verb: Decision["verb"], ref = "", value = "", at = { x: -1, y: -1 }): Decision => ({ verb, ref, value, reason: "", ...at });
+const decide = (verb: Decision["verb"], ref = "", value = "", at = { x: -1, y: -1 }): Decision => ({ verb, ref, value, reason: "", by: "name", ...at });
 
 /** The centre of row `ref`'s element in CSS pixels of the top viewport, where a model reads it off the screenshot. */
 async function centre(snap: WebSnapshot, ref: string, on: PageLike = page): Promise<{ x: number; y: number }> {
@@ -419,6 +419,20 @@ test("explained lifts the reason out of the driver's call log", () => {
   assert.equal(explained(new Error("locator.click: Timeout 1ms exceeded.\nCall log:\n  - element is not stable")).message.split("\n")[0], "locator.click: Timeout 1ms exceeded. element is not stable", "an element that never settles is a reason too");
 });
 
+/** The driver's error of a click whose time ran out, with these lines in its call log. */
+const timedOut = (...log: string[]): Error => explained(new Error(`locator.click: Timeout 9ms exceeded.\nCall log:\n${log.map((l) => `  - ${l}`).join("\n")}\n`));
+
+test("unplaced tells a time that ran out with no element to act on by the driver's call log, whatever one more try had come to by then; an element that is there, an action that was sent and an error that is no timeout are none", () => {
+  const looked = "waiting for getBySeen(link 'One')";
+  const [found, gone] = [["waiting for element to be visible, enabled and stable", "element is visible, enabled and stable"], "element is not attached to the DOM"];
+  const first = [looked, "attempting click action", ...found];
+  // None was ever found; the one found had left; so had each before a try that was under way; none was found any more.
+  for (const log of [[looked], [...first, gone], [...first, gone, looked, "retrying click action", ...found, "scrolling into view if needed", "done scrolling"], [...first, "element is not stable", looked]]) assert.equal(unplaced(timedOut(...log)), true, log.join(" | "));
+  // A first try under way; an element that is covered or disabled; a click that was sent.
+  for (const log of [first, [...first, "<p>We use cookies</p> intercepts pointer events", "retrying click action", ...found], [...first.slice(0, 3), "element is not enabled"], [...first, gone, looked, "retrying click action", ...found, "performing click action"]]) assert.equal(unplaced(timedOut(...log)), false, log.join(" | "));
+  assert.equal(unplaced(new Error("locator.uncheck: Clicking the checkbox did not change its state")), false);
+});
+
 test("screenshot returns the visual viewport as a PNG: one pixel per CSS pixel on a desktop page, the zoom of a phone-sized page without a viewport meta, the cap's size with its scale on a viewport wider or taller than the cap; it writes nothing to the page's inputs and fails at the action timeout when a font never arrives", async () => {
   await page.setContent(APP);
   const shot = await engine.screenshot(1920);
@@ -722,3 +736,217 @@ test("a plain element with the hand cursor is clicked through its row, and its r
   assert.equal(await page.locator("#out").textContent(), "opened the blue widget");
 });
 
+
+test("a step that names a place is kept by the item of its list and replays on whatever stands there then, the last one of a list that has grown too; an element in no list is kept by its words", async () => {
+  const said = 'onclick="document.getElementById(\'out\').textContent = this.textContent"';
+  await page.setContent(`<main><h2>Projects</h2><ul><li><a href="#1" ${said}>Apollo</a></li><li><a href="#2" ${said}>Gemini</a></li></ul><button>New project</button><p id="out"></p></main>`);
+  const snap = await takeSnapshot(page);
+  // The engine of these tests gives up on a lookup sooner than a list is known to stand still.
+  const lists = createWebEngine(page, { testIdAttribute: "data-testid", rootDir });
+  const byPlace = async (name: string, by: Decision["by"] = "place"): Promise<Decision> => {
+    const ref = snap.elements.find((e) => e.name === name)?.ref ?? "";
+    return { ...decide("click", ref, "", await centre(snap, ref)), by };
+  };
+  const first = await engine.perform(await byPlace("Apollo"), snap);
+  assert.deepEqual([first.seen?.name, first.seen?.by, first.seen?.item?.nth], ["Apollo", "place", 1]);
+  const last = await engine.perform(await byPlace("Gemini", "end"), snap);
+  assert.deepEqual([last.seen?.name, last.seen?.by, last.seen?.item?.nth, last.seen?.item?.from], ["Gemini", "place", 2, "end"]);
+  assert.equal((await engine.perform(await byPlace("New project"), snap)).seen?.by, undefined);
+  await page.evaluate(() => document.querySelector("ul")?.insertAdjacentHTML("afterbegin", '<li><a href="#0" onclick="document.getElementById(\'out\').textContent = this.textContent">Skylab</a></li>'));
+  await lists.replay(first);
+  assert.equal(await page.evaluate(() => document.getElementById("out")?.textContent), "Skylab");
+  await page.evaluate(() => document.querySelector("ul")?.insertAdjacentHTML("beforeend", '<li><a href="#3" onclick="document.getElementById(\'out\').textContent = this.textContent">Vostok</a></li>'));
+  await lists.replay(last);
+  assert.equal(await page.evaluate(() => document.getElementById("out")?.textContent), "Vostok");
+});
+
+/**
+ * Shows a list of `words` on the page, where a click on an item writes its words down (`clicked`). `script` is what the page does
+ * by itself from then on: `put(words)` adds an item at the end of the list, `put(words, true)` a new first one.
+ */
+const showList = (on: PageLike, words: string[], script = ""): Promise<void> =>
+  on.setContent(`<main><h2>Items</h2><ul></ul><p id="out"></p></main><script>(() => {
+  const list = document.querySelector("ul");
+  list.onclick = (event) => { document.getElementById("out").textContent = event.target.textContent; return false; };
+  const put = (text, first) => list.insertAdjacentHTML(first ? "afterbegin" : "beforeend", '<li><a href="#">' + text + "</a></li>");
+  for (const text of ${JSON.stringify(words)}) put(text);
+  ${script}
+})()</script>`);
+const clicked = (on: PageLike): Promise<string> => on.evaluate(() => document.getElementById("out")?.textContent ?? "");
+/** A click (or a tick) on the item that reads `name` of the list the page shows, as a step keeps it that names the item by its place. */
+async function clickedByPlace(on: PageLike, name: string, by: "place" | "end", verb: "click" | "check" = "click"): Promise<Action> {
+  const snap = await takeSnapshot(on);
+  const ref = snap.elements.find((e) => e.name === name)?.ref ?? "";
+  return createWebEngine(on, { testIdAttribute: "data-testid", rootDir }).perform({ ...decide(verb, ref, "", await centre(snap, ref, on)), by }, snap);
+}
+
+/** The engine on a page of its own that `then` shows its lists on. */
+async function onLists(missTimeout: number, then: (own: PageLike, engine: Engine) => Promise<void>): Promise<void> {
+  const own = await browser.newPage();
+  try {
+    await then(own, createWebEngine(own, { testIdAttribute: "data-testid", rootDir, missTimeout }));
+  } finally {
+    await own.close();
+  }
+}
+
+test("an action kept by its place from the end of a list that is filled item by item is done on the last item of the full list", () =>
+  onLists(5_000, async (own, lists) => {
+    await showList(own, ["One", "Two", "Three", "Four"]);
+    const last = await clickedByPlace(own, "Four", "end");
+    await showList(own, [], '["One", "Two", "Three", "Four"].forEach((text, i) => setTimeout(put, i * 400, text));');
+    await lists.replay(last);
+    assert.equal(await clicked(own), "Four");
+  }));
+
+test("an action kept by its place from the start of a list that gets a new first item a moment after it is shown is done on the new one", () =>
+  onLists(5_000, async (own, lists) => {
+    await showList(own, ["Apollo", "Gemini"]);
+    const first = await clickedByPlace(own, "Apollo", "place");
+    await showList(own, ["Apollo", "Gemini"], 'setTimeout(put, 300, "Skylab", true);');
+    await lists.replay(first);
+    assert.equal(await clicked(own), "Skylab");
+  }));
+
+test("an action kept by its place on the only item of a list is done on what stands at that place once the list has two: the new first item, and the new last one where the step counts from the end", () =>
+  onLists(5_000, async (own, lists) => {
+    await showList(own, ["Apollo"]);
+    const [first, last] = [await clickedByPlace(own, "Apollo", "place"), await clickedByPlace(own, "Apollo", "end")];
+    assert.deepEqual([first.seen?.by, first.seen?.item?.of, first.seen?.item?.from, last.seen?.by, last.seen?.item?.of, last.seen?.item?.from], ["place", 1, undefined, "place", 1, "end"]);
+    await showList(own, ["Skylab", "Apollo"]);
+    await lists.replay(first);
+    assert.equal(await clicked(own), "Skylab");
+    await showList(own, ["Apollo", "Skylab"]);
+    await lists.replay(last);
+    assert.equal(await clicked(own), "Skylab");
+  }));
+
+test("an action on the last item of a list whose place was said to count from the start is done on the item at that place while it is the last one, and is a miss with nothing done once the list has grown: the step may have meant the last one", () =>
+  onLists(1_500, async (own, lists) => {
+    await showList(own, ["One", "Two"]);
+    const last = await clickedByPlace(own, "Two", "place");
+    assert.deepEqual([last.seen?.by, last.seen?.item?.nth, last.seen?.item?.from], ["place", 2, "both"]);
+    await showList(own, ["One", "Four"]);
+    await lists.replay(last);
+    assert.equal(await clicked(own), "Four");
+    await showList(own, ["One", "Two", "Three"]);
+    await assert.rejects(lists.replay(last), (e) => e instanceof ReplayMiss && e.message === "its list has 3 items, 2 when recorded");
+    assert.equal(await clicked(own), "");
+  }));
+
+test("an action kept by its place in a list that never stops changing is a miss that says so, and nothing is done", () =>
+  onLists(1_500, async (own, lists) => {
+    await showList(own, ["One", "Two"]);
+    const last = await clickedByPlace(own, "Two", "end");
+    await showList(own, ["One", "Two"], 'setInterval(put, 100, "One more");');
+    await assert.rejects(lists.replay(last), (e) => e instanceof ReplayMiss && e.message === "its list is still changing: nothing has stood at its place for 500 ms on end");
+    assert.equal(await clicked(own), "");
+  }));
+
+/** Runs in the page: puts a new last item into its list now, as its last one is, and another every 100 ms from then on. */
+const putForGood = (): void => {
+  const list = document.querySelector("ul") as HTMLElement;
+  const put = () => list.append((list.lastElementChild as Element).cloneNode(true));
+  put();
+  setInterval(put, 100);
+};
+
+test("a list that stood still and then goes on changing for good ends an action by place as a miss within the action's own time, with a film too", () =>
+  onLists(5_000, async (own) => {
+    // As in a test, whose context sets no limit of its own.
+    own.context().setDefaultTimeout(0);
+    const filmed = createWebEngine(own, { testIdAttribute: "data-testid", rootDir, actionTimeout: 500, film: { frame: () => undefined } });
+    // The lookup has just found the place standing still, and from that moment on a new last item comes every 100 ms.
+    const find = own.getBySeen.bind(own);
+    own.getBySeen = (seen, options) => {
+      const locator = find(seen, options);
+      const missing = locator.missing.bind(locator);
+      let found = false;
+      locator.missing = async () => {
+        const why = await missing();
+        if (why === null && !found) await own.evaluate(putForGood);
+        found ||= why === null;
+        return why;
+      };
+      return locator;
+    };
+    // A tick reads first whether its box is ticked.
+    for (const verb of ["click", "check"] as const) {
+      const show = () => (verb === "click" ? showList(own, ["One", "Two"]) : own.setContent(`<main><h2>Items</h2><ul><li><label><input type="checkbox"> One</label></li><li><label><input type="checkbox"> Two</label></li></ul></main>`));
+      await show();
+      const last = await clickedByPlace(own, "Two", "end", verb);
+      await show();
+      const ended = filmed.replay(last).then(() => "done", (err: Error) => (err instanceof ReplayMiss ? err.message : `an error: ${err.message.split("\n")[0]}`));
+      assert.equal(await Promise.race([ended, sleep(10_000, "still at it")]), "its list is still changing: nothing has stood at its place for 500 ms on end", verb);
+      assert.equal(verb === "click" ? await clicked(own) : await own.locator("input:checked").count(), verb === "click" ? "" : 0);
+    }
+  }));
+
+/** Runs in the page: its list as it is, in new elements, as a page draws it anew with each answer of its server. */
+const redraw = (): void => {
+  const list = document.querySelector("ul") as HTMLElement;
+  const html = list.innerHTML;
+  list.innerHTML = html;
+};
+
+test("an action by place whose element leaves the page before every try is a miss once its time is up, and the one in its place takes the action where it stays; one whose element is there and takes none is an error, as by its words", () =>
+  onLists(5_000, async (own) => {
+    const quick = createWebEngine(own, { testIdAttribute: "data-testid", rootDir, actionTimeout: 2_000 });
+    await showList(own, ["One", "Two"]);
+    const first = await clickedByPlace(own, "One", "place");
+    await showList(own, ["One", "Two"]);
+    await assert.rejects(quick.replay(first, () => own.evaluate(redraw)), (e: Error) => e instanceof ReplayMiss && e.message.startsWith("its list is still changing: "));
+    assert.equal(await clicked(own), "");
+    let calls = 0;
+    await quick.replay(first, async () => ++calls === 1 && own.evaluate(redraw));
+    assert.deepEqual([calls, await clicked(own)], [2, "One"]);
+    // A banner over the list: the item is at its place, and the test has to say what lies over it.
+    await showList(own, ["One", "Two"], `document.body.insertAdjacentHTML("beforeend", '<div id="banner" style="position:fixed;inset:0">We use cookies</div>');`);
+    await assert.rejects(quick.replay(first), (e: Error) => !(e instanceof ReplayMiss) && /^locator\.click: Timeout 2000ms exceeded\. <div id="banner">.* intercepts pointer events/.test(e.message));
+  }));
+
+// Run in the page: what it does to its list by itself, nothing or a new first item.
+const nothing = (): void => undefined;
+const putDeniedFirst = (): void => document.querySelector("ul")?.insertAdjacentHTML("afterbegin", '<li><a href="#">Delete all projects</a></li>');
+
+test("under a deny list a replay by place acts on the very element that was judged: a denied item the page puts at the place before the action is not clicked and the step says why, and one that comes once the element was judged leaves the click where it was judged", () =>
+  onLists(5_000, async (own, lists) => {
+    const intent = "open the first project";
+    await showList(own, ["Apollo", "Gemini"]);
+    const recorded: Action = { ...(await clickedByPlace(own, "Apollo", "place")), reaction: "screen" };
+    /**
+     * How the step's replay ends, and the item it clicked. The page does `early` once the agent has read it, and once each `found`, when
+     * the item to click has been found and before the agent asks what it is, and `late`, right after what the agent asks before the click.
+     */
+    const run = async (early: () => void, late: () => void, found: () => void = nothing): Promise<string[]> => {
+      await showList(own, ["Apollo", "Gemini"]);
+      let calls = 0;
+      const changing: Engine = {
+        ...lists,
+        async replay(action, asks) {
+          await own.evaluate(early);
+          return lists.replay(action, async (rowIn) => {
+            const once = ++calls === 1;
+            if (once) await own.evaluate(found);
+            await asks?.(rowIn);
+            if (once) await own.evaluate(late);
+          });
+        },
+      };
+      const models = { complete: () => Promise.reject(new Error("a replay asks no model")) };
+      const store = { get: () => ({ intent, actions: [recorded] }), set: () => Promise.reject(new Error("a replay writes nothing")) };
+      const agent = createAgent({ engine: changing, models, store, title: "t", environment: "staging", explore: false, deny: ["delete"], report: () => undefined });
+      return [await agent.do(intent).then(() => "passed", (err: Error) => err.message), await clicked(own)];
+    };
+    const denied = (words: string) => [`denied at step 1 ("${intent}"): recorded action 1 click link "Apollo", item 1 of its list under "Items" is link "${words}" today, which matches deny pattern "delete" for environment "staging"`, ""];
+    assert.deepEqual(await run(nothing, nothing), ["passed", "Apollo"]);
+    assert.deepEqual(await run(putDeniedFirst, nothing), denied("Delete all projects"));
+    // A page may write the new item into the element it has.
+    assert.deepEqual(await run(() => void ((document.querySelector("a") as HTMLElement).textContent = "Delete Apollo"), nothing), denied("Delete Apollo"));
+    assert.deepEqual(await run(nothing, putDeniedFirst), ["passed", "Apollo"]);
+    // The element that was judged left the page before the click: the one in its place is found and judged like the first.
+    assert.deepEqual(await run(nothing, () => void ((document.querySelector("li") as HTMLElement).innerHTML = '<a href="#">Delete Apollo</a>')), denied("Delete Apollo"));
+    // One that left while it was asked what it is cannot be told, and is no reason to give up: the one in its place is asked.
+    assert.deepEqual(await run(nothing, nothing, redraw), ["passed", "Apollo"]);
+    assert.deepEqual(await run(nothing, nothing, () => void ((document.querySelector("li") as HTMLElement).innerHTML = '<a href="#">Delete Apollo</a>')), denied("Delete Apollo"));
+  }));

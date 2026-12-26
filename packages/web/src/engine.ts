@@ -1,7 +1,7 @@
 import { resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { FrameLike, LocatorLike, PageLike, RequestLike } from "./driver.ts";
-import { converted, elementName, onElement, refusePoint, type Act, type Action, type Decision, type Engine, type Film, type Kinds, type Screenshot, type Seen, type SeenFrame, type Snapshot, type Verb } from "@omniqa/core";
+import type { ElementHandleLike, FrameLike, LocatorLike, PageLike, RequestLike } from "./driver.ts";
+import { converted, elementName, onElement, refusePoint, ReplayMiss, type Act, type Action, type Decision, type Engine, type Film, type Kinds, type Screenshot, type Seen, type SeenFrame, type Snapshot, type Verb } from "@omniqa/core";
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
 import { describeElement, describeFrame, frameRoot, hitTest, hostLocator, idsAround, isDisabled, kindsOf, locatorFor, readNow, resolveSeen, resolveTarget, type Elsewhere } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
@@ -48,6 +48,18 @@ export function explained(err: Error): Error {
   if (why === undefined) return err;
   err.message = [`${first} ${why}`, ...log].join("\n");
   return err;
+}
+
+/**
+ * Whether an action's time ran out with no element to do it on, so that nothing was done: the last thing the driver's call log says, but
+ * for how far one more try had come by then, is that the element was looked for, or that the one found had left the page. A first
+ * try that is still under way has its element.
+ */
+export function unplaced(err: Error): boolean {
+  const underWay = /^retrying \w+ action$|^waiting for element to be |^element is (?!not )|^scrolling into view|^done scrolling$/;
+  const [, , ...log] = err.message.trimEnd().split("\n").map((l) => l.trim().replace(/^- /, ""));
+  const last = log.filter((l) => !underWay.test(l)).pop();
+  return last !== undefined && (last === log[0] || last === "element is not attached to the DOM");
 }
 const SCROLL_PX = 560;
 /** The wheel per scroll value. bottom and top are one wheel far past any page, which the browser stops at the end of what scrolls under the pointer: a footer ten screens down is one action, not a model call per screen (seen on the dogfood: 16 scrolls to a footer, 8 actions a step in the writer's session). */
@@ -138,14 +150,14 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     const picture = await page.screenshot({ type: "jpeg", quality: 70, scale: "css", caret: "initial", timeout }).then(async (jpeg) => ({ data: jpeg.toString("base64"), type: "image/jpeg" as const, scale: await pixelsOf(jpegWidth(jpeg)) }), () => undefined);
     await opts.film.frame({ ...what, ...(picture === undefined ? {} : { picture, ...(at === undefined || at === null ? {} : { point: { x: at.x * picture.scale, y: at.y * picture.scale } }) }) });
   }
-  /** The middle of an element's box, where a replayed action lands. */
+  /** The middle of an element's box, where a replayed action lands. One that left since it was found, or a place that no longer stands still, is not waited for: the action does that, in its own time. */
   const middle = async (locator: LocatorLike): Promise<{ x: number; y: number } | null> => {
-    const box = opts.film === undefined ? null : await locator.boundingBox().catch(() => null);
+    const box = opts.film === undefined ? null : await locator.boundingBox({ timeout: 2_000 }).catch(() => null);
     return box === null ? null : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
 
-  /** `before` is a replay's: what the agent does once the element takes the action, right before it lands. */
-  async function act(locator: LocatorLike, verb: Verb, value: string, before?: () => Promise<unknown>): Promise<void> {
+  /** `before` is a replay's: what the agent does once the element takes the action, right before it lands on that element. */
+  async function act(locator: LocatorLike, verb: Verb, value: string, before?: (element: ElementHandleLike) => Promise<unknown>): Promise<void> {
     asked.clear();
     try {
       switch (verb) {
@@ -285,20 +297,19 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
    * ponytail: such a candidate whose one element is hidden ends the search without a row, where a replay goes on to the next: the
    * executor is then told nothing of that action, as before.
    */
-  async function rowOf(action: Action, { elements }: WebSnapshot): Promise<string | undefined> {
-    const frame = action.frame ?? [];
-    const root = frameRoot(page, frame);
+  async function rowOf(action: Action, snapshot: WebSnapshot): Promise<string | undefined> {
+    const root = frameRoot(page, action.frame ?? []);
     for (const locator of action.seen !== undefined ? [root.getBySeen(action.seen)] : (action.targets ?? []).map((target) => locatorFor(root, target, opts.testIdAttribute))) {
-      if ((await locator.count()) !== 1) continue;
-      const hosts = await Promise.all(frame.map((host, i) => readNow(hostLocator(frameRoot(page, frame.slice(0, i)), host), (el: Element) => window.__omniqa?.ids.get(el))));
-      const rows = elements.filter((e) => isDeepStrictEqual(e.frame, hosts));
-      for (const id of (await readNow(locator, idsAround)) ?? []) {
-        const row = rows.find((e) => e.node === id);
-        if (row !== undefined) return row.ref;
-      }
-      return undefined;
+      if ((await locator.count()) === 1) return rowAround((await readNow(locator, idsAround)) ?? [], action, snapshot);
     }
     return undefined;
+  }
+
+  /** The ref of the first row of `snapshot` among an element and the ones around it (`ids`, by `idsAround`), inside the iframes that `action` leads through. */
+  async function rowAround(ids: number[], { frame = [] }: Action, { elements }: WebSnapshot): Promise<string | undefined> {
+    const hosts = await Promise.all(frame.map((host, i) => readNow(hostLocator(frameRoot(page, frame.slice(0, i)), host), (el: Element) => window.__omniqa?.ids.get(el))));
+    const rows = elements.filter((e) => isDeepStrictEqual(e.frame, hosts));
+    return ids.map((id) => rows.find((e) => e.node === id)?.ref).find((ref) => ref !== undefined);
   }
 
   /** In the page: the words of the submit button and the address of the form `node` is in (the focused element when it is null); none outside a form. Closure-free for evaluate. */
@@ -370,7 +381,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       }
       const { frame, kept } = await resolveFrame(element.frame, true);
       // What is kept of the element is read before anything is done to it, and the action is done on the element itself.
-      const { seen, locator } = await describeElement(frame, element.node, { step });
+      const { seen, locator } = await describeElement(frame, element.node, { ...(decision.by === "name" ? {} : { by: decision.by }), step });
       // The point the hit test confirmed; an action without one (a ref alone) lands in the middle of its element.
       await shoot({ verb, ...valued(decision.value), name: element.name }, decision.x < 0 ? await middle(locator) : { x: decision.x, y: decision.y });
       await act(locator, verb, decision.value);
@@ -381,7 +392,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       return action;
     },
 
-    async replay(action: Action, before?: () => Promise<unknown>, step?: string): Promise<Action | void> {
+    async replay(action: Action, before?: Parameters<Engine["replay"]>[1], step?: string): Promise<Action | void> {
       if (!onElement(action)) {
         await pageAction(action.verb, action.value ?? "", before);
         return settle();
@@ -389,7 +400,13 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       const { locator, kept } = await located(action, missTimeout, { step });
       const name = elementName(kept ?? action);
       await shoot({ verb: action.verb, ...valued(action.value ?? ""), ...(name === undefined ? {} : { name }) }, await middle(locator));
-      await act(locator, action.verb, action.value ?? "", before);
+      // Which row it is is asked of the element the driver is about to act on. A second lookup could find what came to its place since.
+      await act(locator, action.verb, action.value ?? "", before === undefined ? undefined : (element) => before(async (snapshot) => rowAround(await element.evaluate(idsAround), action, snapshot as WebSnapshot))).catch(async (err: Error) => {
+        // Whatever stands at its place is meant, and on a page that draws its list anew all the time each one had left before the action
+        // was done on it. A place with nothing to act on is a miss, as it is to the lookup, and the step is planned again.
+        if (action.seen?.by !== "place" || !unplaced(err)) throw err;
+        throw new ReplayMiss((await locator.missing()) ?? `its list is still changing: what stood at its place had left the page by the time of the ${action.verb}`);
+      });
       await settle();
       return kept;
     },
