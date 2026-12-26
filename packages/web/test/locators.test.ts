@@ -182,7 +182,8 @@ async function hitAt(name: string, at?: (box: { x: number; y: number; width: num
   const box = await (await frame.evaluateHandle((n) => window.__omniqa?.nodes.get(n) ?? null, row.node)).asElement()?.boundingBox();
   assert.ok(box, `${name} has no box`);
   const point = at?.(box) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  return on.evaluate(hitTest, { ...point, frame: row.frame, node: row.node });
+  const hit = await on.evaluate(hitTest, { ...point, frame: row.frame, node: row.node });
+  return hit !== null && "there" in hit ? hit.there : hit;
 }
 
 test("hitTest passes a point on the element, on its child, through an open shadow root and a slot and inside a bordered, padded same-origin iframe, and names the iframe on its border", async () => {

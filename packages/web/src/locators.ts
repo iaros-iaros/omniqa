@@ -31,6 +31,17 @@ export function fingerprintOf(el: Element): Fingerprint {
 }
 
 /**
+ * What is at a point that is not on the element asked for: `there`, as `div "We use cookies…"` ("" when nothing is), and the
+ * snapshot's ids of that element and of the ones around it, the innermost first and up to a control (as `idsAround` walks), in
+ * the document the iframes `hosts` lead to from the one that was asked (their ids, like a row's `frame`).
+ */
+export interface Elsewhere {
+  there: string;
+  hosts: number[];
+  around: number[];
+}
+
+/**
  * Whether a click at (x, y), in CSS pixels of the top window's viewport, lands on the element `node` of the frame the iframe hosts
  * `frame` lead to (the snapshot's ids): null when the topmost element there is that element, inside it (through shadow hosts and
  * slots) or a <label> whose control it is, unless other interactive content (a link, a button…) of the label is hit first; otherwise
@@ -38,11 +49,14 @@ export function fingerprintOf(el: Element): Fingerprint {
  * iframe it cannot enter is what is there, never the element around it, unless it is the one the element's own hosts lead
  * through (a frame of another origin): then the answer is where to go on, `enter` hosts further down the chain at the point
  * (x, y) of that frame's viewport, for the driver to ask this again in that frame (`hitTestThrough` of engine.ts). Never says
- * where the element is.
+ * where the element is. With what is there go the snapshot's ids of it and of the elements around it (`Elsewhere`), by which the
+ * driver finds the row of the table the point is on.
  * ponytail: a transformed (scaled or rotated) or zoomed iframe offsets its content by its box only; map the point through the frame's transform and zoom if a product ever needs it.
  */
-export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: number[]; node: number }): string | null | { enter: number; x: number; y: number } {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return "";
+export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: number[]; node: number }): Elsewhere | null | { enter: number; x: number; y: number } {
+  // The iframes the point leads down through, by their snapshot ids: the document what is there is in.
+  const hosts: number[] = [];
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return { there: "", hosts, around: [] };
   let target: Element | null = null;
   // The host on the element's way whose document is another origin's, and how many hosts lead into it.
   let foreign: Element | null = null;
@@ -92,9 +106,10 @@ export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: nu
     px -= box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
     py -= box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
     if (inner === null) return { enter: entered, x: px, y: py };
+    hosts.push((el.ownerDocument.defaultView as Window).__omniqa?.ids.get(el) ?? -1);
     doc = inner;
   }
-  if (hit === null) return "";
+  if (hit === null) return { there: "", hosts, around: [] };
   // Up the click's path, through slots and shadow hosts. A click into an iframe stays in it, and one on interactive content inside a <label> does not activate the label's control.
   let interactive = false;
   for (let n: Node | null = target === null || hit.tagName === "IFRAME" ? null : hit; n !== null; n = (n as Element).assignedSlot ?? (n.nodeType === 11 ? (n as ShadowRoot).host : n.parentNode)) {
@@ -103,10 +118,20 @@ export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: nu
     if ((n as Element).tagName === "LABEL" && !interactive && (n as HTMLLabelElement).control === target) return null;
     if ((n as Element).matches("a[href],button,input,select,textarea,iframe,label")) interactive = true;
   }
+  // The walk of `idsAround`, written out: this function goes into the page alone.
+  const cache = (hit.ownerDocument.defaultView as Window).__omniqa;
+  const around: number[] = [];
+  if (cache !== undefined) {
+    for (let n: Node | null = hit; n !== null; n = (n as Element).assignedSlot ?? (n.nodeType === 11 ? (n as ShadowRoot).host : n.parentNode)) {
+      const id = cache.ids.get(n as Element);
+      if (id !== undefined) around.push(id);
+      if (n.nodeType === 1 && (n as Element).matches(cache.controls)) break;
+    }
+  }
   const tag = hit.tagName.toLowerCase();
-  if (tag === "html" || tag === "body") return tag;
+  if (tag === "html" || tag === "body") return { there: tag, hosts, around };
   const text = ((hit as HTMLElement).innerText || hit.getAttribute("aria-label") || hit.getAttribute("placeholder") || hit.getAttribute("title") || "").replace(/\s+/g, " ").trim();
-  return text === "" ? tag : `${tag} ${JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}…` : text)}`;
+  return { there: text === "" ? tag : `${tag} ${JSON.stringify(text.length > 40 ? `${text.slice(0, 40)}…` : text)}`, hosts, around };
 }
 
 /**
