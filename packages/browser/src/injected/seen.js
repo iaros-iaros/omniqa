@@ -309,6 +309,8 @@ export const seen = (() => {
    * The list it is one of: the nearest block several of whose children hold a row of its role each, and, where others on the page
    * read as it does, one of them in another child. The two buttons of a table's cell are no list of the rows: the next Remove is a
    * row away. What holds a row of the role is marked once a look, and a block's items are counted once.
+   * `as`, the kind of list it is: its items are ones the page marks as items (`item`), the controls themselves (`control`) or
+   * plain blocks that hold them (`block`).
    * `lone`, for a step that names a place: an only item is a list of one where the page itself says that it is an item of a list
    * (`marked`), the nearest of the two. A second project that comes is then the first or the last of that list, and the one that
    * was there is not found by its words in its place. The blocks around such a list are not asked: a side bar and the content
@@ -333,8 +335,9 @@ export const seen = (() => {
         entry = { items, at: new Map(items.map((x, i) => [x, i])) };
         per.set(key, entry);
       }
-      if (entry.items.length >= 2 && (!twins || entry.items.some((x) => x !== c && twins.has(x)))) return { parent: p, items: entry.items, index: entry.at.get(c) };
-      if (lone && entry.items.length === 1 && marked(c)) return { parent: p, items: entry.items, index: 0 };
+      const li = { parent: p, items: entry.items, index: entry.at.get(c), as: marked(c) ? 'item' : c === el ? 'control' : 'block' };
+      if (entry.items.length >= 2 && (!twins || entry.items.some((x) => x !== c && twins.has(x)))) return li;
+      if (lone && entry.items.length === 1 && marked(c)) return li;
       if (p === document.body) break;
     }
     return null;
@@ -369,7 +372,7 @@ export const seen = (() => {
       while (j >= 0 && ctx.all[j].name === '') j--;
       let k = ended(ctx, li.items[li.items.length - 1]);
       while (k < ctx.all.length && ctx.all[k].name === '') k++;
-      met.set(li.items, { parent: li.parent, items: li.items, under: under(li.parent, ctx), in: within(li.parent, ctx), after: j >= 0 ? ctx.all[j].role + ' ' + ctx.all[j].name : '', before: k < ctx.all.length ? ctx.all[k].role + ' ' + ctx.all[k].name : '' });
+      met.set(li.items, { parent: li.parent, items: li.items, as: li.as, under: under(li.parent, ctx), in: within(li.parent, ctx), after: j >= 0 ? ctx.all[j].role + ' ' + ctx.all[j].name : '', before: k < ctx.all.length ? ctx.all[k].role + ' ' + ctx.all[k].name : '' });
     }
     return [...met.values()];
   }
@@ -500,6 +503,9 @@ export const seen = (() => {
     if (mine.under !== undefined) d.item.under = mine.under;
     if (mine.in !== undefined) d.item.in = mine.in;
     if (by) d.by = 'place';
+    // A place is counted among items the page marks, among controls or among plain blocks, and it is kept which: where the
+    // projects of a list are gone, the two links that an empty page offers in their place are a list too, and no list of projects.
+    if (by) d.item.as = mine.as;
     // The last item of several is the fourth and the last, and an executor answers now and then that "the last message" counts from
     // the start: its place keeps both counts there, for a lookup to refuse where they point at two items. An only item is its
     // list's first and its last, and is kept as it was said to count.
@@ -596,8 +602,9 @@ export const seen = (() => {
       if (!d.item) return miss('no place was recorded');
       // The kind of control is asked of what stands there, not of the list: a form's fields are a list of several kinds.
       const ofRole = all.filter((r) => r.role === d.role);
-      // A place is looked for in the lists it was counted in: an only item that the page marks as one is a list of one to it.
-      const fit = listsOf(ctx, ofRole, d.role, d.by === 'place').filter((l) => sameWords(d.item.under, l.under) && sameWords(d.item.in, l.in));
+      // A place is looked for in the lists it was counted in: an only item that the page marks as one is a list of one to it, and
+      // a list of another kind than its own is another list. One kept without a kind (`by: "item"`) is found in a list of any.
+      const fit = listsOf(ctx, ofRole, d.role, d.by === 'place').filter((l) => sameWords(d.item.under, l.under) && sameWords(d.item.in, l.in) && (d.item.as === undefined || d.item.as === l.as));
       const anchored = fit.filter((l) => sameWords(d.item.after, l.after) && sameWords(d.item.before, l.before));
       // The only list under its heading, as it was when recorded; or the one that stands between the same two named rows. Its number
       // among several is no proof, and one neighbour is none either: sections change places.

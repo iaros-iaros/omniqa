@@ -436,7 +436,7 @@ test("a description finds its own element on the page it was made on: of several
 test("a step that names a place is kept by the item of its list, whatever stands there reads", async () => {
   await page.setContent(`<main><h2>Projects</h2><ul><li><a href="/p/1" data-is="first">Apollo</a></li><li><a href="/p/2" data-is="second">Gemini</a></li></ul><h2>Archive</h2><ul><li><a href="/p/8">Mercury</a></li><li><a href="/p/9">Vostok</a></li></ul></main>`);
   const first = await seenOf("[data-is=first]", { by: "place" });
-  assert.deepEqual([first.name, first.by, first.item], ["Apollo", "place", { nth: 1, of: 2, lists: 1, row: 1, after: "", before: "link Mercury", under: "Projects", in: "main" }]);
+  assert.deepEqual([first.name, first.by, first.item], ["Apollo", "place", { nth: 1, of: 2, lists: 1, row: 1, as: "item", after: "", before: "link Mercury", under: "Projects", in: "main" }]);
   // By its words it is found where its words went; by its place, the item that stands first now.
   const named = await seenOf("[data-is=first]");
   await change(() => (document.querySelector("ul") as HTMLElement).insertAdjacentHTML("afterbegin", '<li><a href="/p/0" data-is="newest">Skylab</a></li>'));
@@ -459,7 +459,7 @@ test("a place counted from the end of its list is the item as far from the last 
   // The last three as a step counts them from the end, and the third as one counts it from the start.
   const [last, second, third, fromStart] = [await seenOf("[data-is=d]", { by: "end" }), await seenOf("[data-is=c]", { by: "end" }), await seenOf("[data-is=b]", { by: "end" }), await seenOf("[data-is=c]", { by: "place" })];
   // Its number and its list's length are counted from the start as any item's, and the end the step counts from is kept beside them.
-  assert.deepEqual([last.name, last.by, last.item], ["Message d", "place", { nth: 4, of: 4, lists: 1, row: 1, after: "", before: "", under: "Messages", in: "main", from: "end" }]);
+  assert.deepEqual([last.name, last.by, last.item], ["Message d", "place", { nth: 4, of: 4, lists: 1, row: 1, as: "item", after: "", before: "", under: "Messages", in: "main", from: "end" }]);
   assert.deepEqual([fromStart.item?.nth, "from" in (fromStart.item as object)], [3, false]);
   const all = async () => [await found(last), await found(second), await found(third), await found(fromStart)];
   assert.deepEqual(await all(), ["found d", "found c", "found b", "found c"]);
@@ -516,7 +516,7 @@ test("an only item is a list of one to a step that names a place, where the page
   const projects = (...all: string[]) => page.setContent(`<main><h2>Projects</h2><ul>${all.map((is) => `<li><a href="/p/${is}" data-is="${is}">Project ${is}</a></li>`).join("")}</ul></main>`);
   await projects("a");
   const [first, last, named] = [await seenOf("[data-is=a]", { by: "place" }), await seenOf("[data-is=a]", { by: "end" }), await seenOf("[data-is=a]")];
-  assert.deepEqual([first.name, first.by, first.item], ["Project a", "place", { nth: 1, of: 1, lists: 1, row: 1, after: "", before: "", under: "Projects", in: "main" }]);
+  assert.deepEqual([first.name, first.by, first.item], ["Project a", "place", { nth: 1, of: 1, lists: 1, row: 1, as: "item", after: "", before: "", under: "Projects", in: "main" }]);
   assert.deepEqual([last.by, last.item], ["place", { ...first.item, from: "end" }]);
   // Kept by its words it is in no list, as before: only a place counts one item as a list.
   assert.deepEqual([named.by, named.item], [undefined, undefined]);
@@ -560,7 +560,7 @@ test("a list of one is the nearest that the page marks, whatever the blocks arou
   // The side bar and the content are two blocks that hold links, until the list has two items of its own.
   await shell("a");
   const [first, last] = [await seenOf("[data-is=a]", { by: "place" }), await seenOf("[data-is=a]", { by: "end" })];
-  assert.deepEqual(first.item, { nth: 1, of: 1, lists: 1, row: 1, after: "link New project", before: "", under: "Projects" });
+  assert.deepEqual(first.item, { nth: 1, of: 1, lists: 1, row: 1, as: "item", after: "link New project", before: "", under: "Projects" });
   await shell("b", "a");
   assert.deepEqual([await found(first), await found(last)], ["found b", "found a"]);
   await shell("a", "b");
@@ -579,6 +579,25 @@ test("a list of one is the nearest that the page marks, whatever the blocks arou
   const plan = await seenOf("[data-is=basic]", { by: "place" });
   await blocks(["Free", ["free"]], ["Basic", ["basic"]], ["Pro", ["pro"]]);
   assert.equal(await found(plan), "found basic");
+});
+
+test("a place stays in a list of the kind it was counted in, items the page marks, the controls themselves or plain blocks: with every project gone, the two links an empty page offers are no list of projects", async () => {
+  /** The projects of an account, and what the page offers where there are none. */
+  const projects = (...all: string[]) => page.setContent(`<main><h2>Projects</h2>${all.length === 0 ? `<div><p>No projects yet</p><div><a href="/new" data-is="create">Create a project</a></div><div><a href="/import" data-is="import">Import</a></div></div>` : `<ul>${all.map((is) => `<li><a href="/p/${is}" data-is="${is}">Project ${is}</a></li>`).join("")}</ul>`}</main>`);
+  await projects("a", "b");
+  const first = await seenOf("[data-is=a]", { by: "place" });
+  assert.equal(first.item?.as, "item");
+  await projects("c", "a", "b");
+  assert.equal(await found(first), "found c");
+  await projects();
+  assert.equal(await found(first), "0 lists where its list was, 1 when recorded");
+  // The other way round: a place counted among plain blocks is not found in a list the page marks, nor among bare links.
+  const create = await seenOf("[data-is=create]", { by: "place" });
+  assert.equal(create.item?.as, "block");
+  await projects("a", "b");
+  assert.equal(await found(create), "0 lists where its list was, 1 when recorded");
+  await page.setContent(`<main><h2>Projects</h2><p><a href="/new" data-is="create">Create a project</a> <a href="/import" data-is="import">Import</a></p></main>`);
+  assert.deepEqual([await found(create), (await seenOf("[data-is=create]", { by: "place" })).item?.as], ["0 lists where its list was, 1 when recorded", "control"]);
 });
 
 test("a locator that waits for a place to stand still takes the item there once its own looks have found the same one for that long on end, begins again with every other that comes, and acts on none before", async () => {
