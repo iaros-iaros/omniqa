@@ -626,7 +626,13 @@ export const seen = (() => {
       const ofRole = all.filter((r) => r.role === d.role);
       // A place is looked for in the lists it was counted in: an only item that the page marks as one is a list of one to it, and
       // a list of another kind than its own is another list. One kept without a kind (`by: "item"`) is found in a list of any.
-      const fit = listsOf(ctx, ofRole, d.role, d.by === 'place').filter((l) => sameWords(d.item.under, l.under) && sameWords(d.item.in, l.in) && (d.item.as === undefined || d.item.as === l.as));
+      const lists = listsOf(ctx, ofRole, d.role, d.by === 'place').filter((l) => sameWords(d.item.in, l.in) && (d.item.as === undefined || d.item.as === l.as));
+      let fit = lists.filter((l) => sameWords(d.item.under, l.under));
+      // A heading that says how many its list holds is another text once the list has grown, and the same heading: "Messages (3)"
+      // and "Messages (4)", "3 messages" and "4 messages". Where no list stands under the recorded words, a place is looked for
+      // under them with the count left out: a number in brackets, and the number that is the list's length.
+      const counted = (u, n) => (u === undefined ? u : u.replace(/\(\d+\)/g, '()').replace(/\d+/g, (x) => (Number(x) === n ? '#' : x)));
+      if (fit.length === 0 && d.by === 'place') fit = lists.filter((l) => sameWords(counted(d.item.under, d.item.of), counted(l.under, l.items.length)));
       const anchored = fit.filter((l) => sameWords(d.item.after, l.after) && sameWords(d.item.before, l.before));
       // The only list under its heading, as it was when recorded; or the one that stands between the same two named rows. Its number
       // among several is no proof, and one neighbour is none either: sections change places.

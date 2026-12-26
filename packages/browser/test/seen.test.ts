@@ -646,6 +646,30 @@ test("a place is counted in the order a user sees the items of its list: of a ch
   assert.deepEqual([(await seenOf("[data-is=a]", { by: "place" })).item?.nth, (await seenOf("[data-is=c]", { by: "end" })).item?.nth], [1, 3]);
 });
 
+/** Lists under their headings, each `[its heading, its items]`: an item reads the heading's first word and its letter. */
+const headed = (...all: [string, string[]][]) => page.setContent(`<main>${all.map(([heading, items]) => `<h2>${heading}</h2><ul>${items.map((is) => `<li><a href="#${is}" data-is="${is}">${heading.split(" ")[0]} ${is}</a></li>`).join("")}</ul>`).join("")}</main>`);
+
+test("a heading that says how many its list holds is the same heading under another number: the messages under `Messages (3)` are the ones under `Messages (4)`", async () => {
+  await headed(["Messages (3)", ["a", "b", "c"]], ["Drafts (3)", ["x", "y", "z"]]);
+  const [first, last] = [await seenOf("[data-is=a]", { by: "place" }), await seenOf("[data-is=c]", { by: "end" })];
+  assert.equal(first.item?.under, "Messages (3)");
+  await headed(["Messages (4)", ["n", "a", "b", "c"]], ["Drafts (3)", ["x", "y", "z"]]);
+  assert.deepEqual([await found(first), await found(last)], ["found n", "found c"]);
+  // The other list is the one that has three now: a number says nothing of which list it is, and its name does.
+  await headed(["Drafts (3)", ["x", "y", "z"]], ["Messages (4)", ["a", "b", "c", "d"]]);
+  assert.deepEqual([await found(first), await found(last)], ["found a", "found d"]);
+  // Written without brackets, the number that is the list's length is its count: `3 messages`, then `4 messages`.
+  await headed(["3 messages", ["a", "b", "c"]], ["1 drafts", ["x"]]);
+  const third = await seenOf("[data-is=c]", { by: "end" });
+  await headed(["4 messages", ["a", "b", "c", "d"]], ["1 drafts", ["x"]]);
+  assert.equal(await found(third), "found d");
+  // Another number in a heading is a part of its name: the list under `Top 10` is not the one under `Top 20`.
+  await headed(["Top 10", ["a", "b"]], ["Drafts", ["x"]]);
+  const top = await seenOf("[data-is=a]", { by: "place" });
+  await headed(["Top 20", ["a", "b"]], ["Drafts", ["x"]]);
+  assert.equal(await found(top), "0 lists where its list was, 1 when recorded");
+});
+
 test("a locator that waits for a place to stand still takes the item there once its own looks have found the same one for that long on end, begins again with every other that comes, and acts on none before", async () => {
   const changing = "its list is still changing: nothing has stood at its place for 300 ms on end";
   await messages("a", "b");
