@@ -773,11 +773,11 @@ const showList = (on: PageLike, words: string[], script = ""): Promise<void> =>
   ${script}
 })()</script>`);
 const clicked = (on: PageLike): Promise<string> => on.evaluate(() => document.getElementById("out")?.textContent ?? "");
-/** A click (or a tick) on the item that reads `name` of the list the page shows, as a step keeps it that names the item by its place. */
-async function clickedByPlace(on: PageLike, name: string, by: "place" | "end", verb: "click" | "check" = "click"): Promise<Action> {
+/** A click (or a tick, or with `off` an untick) on the item that reads `name` of the list the page shows, as a step keeps it that names the item by its place. */
+async function clickedByPlace(on: PageLike, name: string, by: "place" | "end", verb: "click" | "check" = "click", value = ""): Promise<Action> {
   const snap = await takeSnapshot(on);
   const ref = snap.elements.find((e) => e.name === name)?.ref ?? "";
-  return createWebEngine(on, { testIdAttribute: "data-testid", rootDir }).perform({ ...decide(verb, ref, "", await centre(snap, ref, on)), by }, snap);
+  return createWebEngine(on, { testIdAttribute: "data-testid", rootDir }).perform({ ...decide(verb, ref, value, await centre(snap, ref, on)), by }, snap);
 }
 
 /** The engine on a page of its own that `then` shows its lists on. */
@@ -903,6 +903,27 @@ test("an action by place whose element leaves the page before every try is a mis
     // A banner over the list: the item is at its place, and the test has to say what lies over it.
     await showList(own, ["One", "Two"], `document.body.insertAdjacentHTML("beforeend", '<div id="banner" style="position:fixed;inset:0">We use cookies</div>');`);
     await assert.rejects(quick.replay(first), (e: Error) => !(e instanceof ReplayMiss) && /^locator\.click: Timeout 2000ms exceeded\. <div id="banner">.* intercepts pointer events/.test(e.message));
+  }));
+
+test("a tick and an untick by place are judged on the item they were made on, which the page may move with its tick, and are not made on another one that stands there by then and needs none", () =>
+  onLists(5_000, async (own, lists) => {
+    for (const value of ["", "off"]) {
+      const on = value === "";
+      /** Things to do, the last one alone as the step wants them, on a page that moves one to the end once it is ticked or unticked. */
+      const show = () => own.setContent(`<main><h2>To do</h2><ul>${["Milk", "Eggs", "Tea"].map((name) => `<li><label><input type="checkbox" name="${name}" ${(name === "Tea") === on ? "checked" : ""}> ${name}</label></li>`).join("")}</ul></main>
+<script>document.querySelector("ul").addEventListener("change", ({ target }) => target.closest("ul").append(target.closest("li")));</script>`);
+      /** The list, one that is not as the step wants it with a question mark. */
+      const list = () => own.evaluate((wanted: boolean) => [...document.querySelectorAll("input")].map((box) => box.name + (box.checked === wanted ? "" : "?")).join(" "), on);
+      await show();
+      const first = await clickedByPlace(own, "Milk", "place", "check", value);
+      await show();
+      await lists.replay(first);
+      assert.equal(await list(), "Eggs? Tea Milk", `replayed with value ${JSON.stringify(value)}`);
+      await show();
+      let calls = 0;
+      await lists.replay(first, async () => ++calls === 1 && own.evaluate(() => document.querySelector("li")?.replaceWith(document.querySelector("li:last-child") as Element)));
+      assert.deepEqual([calls, await list()], [2, "Tea Eggs?"], `another in its place, with value ${JSON.stringify(value)}`);
+    }
   }));
 
 // Run in the page: what it does to its list by itself, nothing or a new first item.

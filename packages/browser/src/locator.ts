@@ -161,6 +161,11 @@ interface Acting<Time = number> {
   before?: (element: ElementLike) => Promise<unknown>;
 }
 
+/** The states a click waits for. */
+const CLICKABLE = ["visible", "enabled", "stable"];
+/** What a tick reads of its box: whether it is ticked, whether it is a radio button, and whether it has left the page. */
+type BoxState = { checked: boolean; radio: boolean; left: boolean };
+
 /** The elements a query resolves to in the frame it ends in; null when a frameLocator's iframe is not there (or lives beyond the driver's reach). */
 interface Resolved {
   frame: FrameBase;
@@ -526,13 +531,13 @@ export class Locator extends QueryRoot {
   }
 
   /**
-   * Playwright's pointer action: states (stable included), the scroll alignment of the attempt, the clickable point, the hit-target
+   * Playwright's pointer action, on an element in the states it needs: the scroll alignment of the attempt, the clickable point, the hit-target
    * check before and during the trusted events, then the navigation wait when `waitAfter`. ponytail: an element in an iframe gets no
    * check at its point before the events (Playwright translates the point into the frame and checks the parent chain); the
    * interceptor checks the events' own points, which the browser delivers in the frame's coordinates.
    */
-  async #pointerAction(name: string, o: Acting<number | Deadline> & { waitForEnabled: boolean; waitAfter: boolean; events: "mouse" | "hover" }, perform: (point: Point, handle: ElementLike) => Promise<void>, api?: string): Promise<void> {
-    await this.#action(name, o, o.waitForEnabled ? ["visible", "enabled", "stable"] : ["visible", "stable"], async (handle, attempt, note, deadline) => {
+  #pointer(name: string, o: { waitAfter: boolean; events: "mouse" | "hover" }, perform: (point: Point, handle: ElementLike) => Promise<void>, api = `locator.${name}`): Act {
+    return async (handle, attempt, note, deadline) => {
       const page = handle.frame.page;
       note("scrolling into view if needed");
       const scrolled = await handle.scrollIntoViewIfNeeded(SCROLLS[attempt % SCROLLS.length]);
@@ -555,7 +560,7 @@ export class Locator extends QueryRoot {
         const hit = await this.#stopInterceptor(interceptor);
         // Reported done, such a click let an agent click until its budget ended and a replay fail at a later assert. It is not made
         // again: the tab's input stays held, and where the verdict were ever wrong a second click would be a second order.
-        if (hit === "error:noevents") throw new Error(`${api ?? `locator.${name}`}: the ${name}'s events did not reach the page: ${INPUT_HELD}`);
+        if (hit === "error:noevents") throw new Error(`${api}: the ${name}'s events did not reach the page: ${INPUT_HELD}`);
         if (hit !== "done") return `${hit} intercepts pointer events`;
         note(`${name} action done`);
         if (barrier !== undefined && !(await this.#settleNavigations(page, barrier, note, deadline))) return undefined;
@@ -565,7 +570,7 @@ export class Locator extends QueryRoot {
         if (!stopped) await this.#stopInterceptor(interceptor);
         barrier?.dispose();
       }
-    }, api);
+    };
   }
 
   /**
@@ -599,16 +604,16 @@ export class Locator extends QueryRoot {
   }
 
   async click(o: Acting = {}): Promise<void> {
-    await this.#click(o, true);
+    await this.#action("click", o, CLICKABLE, this.#click(true));
   }
 
-  /** `waitAfter`: wait for a navigation the click requested to commit (Playwright's default for click; check and uncheck click without it, under their own name and deadline). */
-  #click(o: Acting<number | Deadline>, waitAfter: boolean, api?: string): Promise<void> {
-    return this.#pointerAction("click", { ...o, waitForEnabled: true, waitAfter, events: "mouse" }, (point, handle) => handle.frame.page.mouse.click(point.x, point.y), api);
+  /** `waitAfter`: wait for a navigation the click requested to commit (Playwright's default for click; check and uncheck click without it by default, under their own name and deadline). */
+  #click(waitAfter: boolean, api?: string): Act {
+    return this.#pointer("click", { waitAfter, events: "mouse" }, (point, handle) => handle.frame.page.mouse.click(point.x, point.y), api);
   }
 
   async hover(o: { timeout?: number } = {}): Promise<void> {
-    await this.#pointerAction("hover", { ...o, waitForEnabled: false, waitAfter: false, events: "hover" }, (point, handle) => handle.frame.page.mouse.move(point.x, point.y));
+    await this.#action("hover", o, ["visible", "stable"], this.#pointer("hover", { waitAfter: false, events: "hover" }, (point, handle) => handle.frame.page.mouse.move(point.x, point.y)));
   }
 
   async fill(value: string, o: Acting = {}): Promise<void> {
@@ -647,24 +652,44 @@ export class Locator extends QueryRoot {
     });
   }
 
-  /** Playwright's _setChecked: the state read, the click (without the navigation wait), the state read again; one deadline under the api's own name. */
-  async #setChecked(name: string, checked: boolean, o: Acting): Promise<void> {
+  /**
+   * Playwright's _setChecked: the state read, the click (without the navigation wait, unless the caller asks for it), the state read
+   * again; one deadline under the api's own name. The click is made and judged on one element: a page may move an item with its tick,
+   * and by the time of the click another may stand where the state was read, which a click would turn round. One that left the page
+   * with the click is read again only where the locator finds it right there (a list drawn anew): a page that swaps a chosen option
+   * for its summary has nothing left to read, and is not waited for.
+   */
+  async #setChecked(name: string, checked: boolean, o: Acting & { waitAfter?: boolean }): Promise<void> {
     const api = `locator.${name}`;
     const deadline = new Deadline(o.timeout ?? this.#timeout);
-    const state = async (): Promise<{ checked: boolean; radio: boolean }> =>
-      (await this.#one(api, deadline, "(el, _, injected) => { const target = injected.retarget(el, 'follow-label'); return { checked: injected.elementState(el, 'checked'), radio: target !== null && target.nodeName === 'INPUT' && target.type === 'radio' }; }", undefined, false)).value as { checked: boolean; radio: boolean };
+    const read = "(el, _, injected) => { const target = injected.retarget(el, 'follow-label'); return { checked: injected.elementState(el, 'checked'), radio: target !== null && target.nodeName === 'INPUT' && target.type === 'radio', left: !el.isConnected }; }";
+    const state = async (): Promise<BoxState> => (await this.#one(api, deadline, read, undefined, false)).value as BoxState;
     const before = await state();
     if (before.checked === checked) return;
     if (!checked && before.radio) throw new Error(`${api}: Cannot uncheck radio button. Radio buttons can only be unchecked by selecting another radio button in the same group.`);
-    await this.#click({ ...o, timeout: deadline }, false, api);
-    if ((await state()).checked !== checked) throw new Error(`${api}: Clicking the checkbox did not change its state`);
+    const click = this.#click(o.waitAfter === true, api);
+    let after = before;
+    await this.#action("click", { ...o, timeout: deadline }, CLICKABLE, async (handle, attempt, note, by) => {
+      const own = async (): Promise<BoxState> => (await handle.evaluateInjected(`function (injected) { return (${read})(this, undefined, injected); }`, [])) as BoxState;
+      after = await own();
+      if (after.checked === checked) return "done";
+      const outcome = await click(handle, attempt, note, by);
+      // A document that went with the click took its box along. Thrown on, the loop would look for the box in the next one and click again.
+      if (outcome === "done") after = await own().catch(() => ({ ...after, left: true }));
+      return outcome;
+    }, api);
+    if (after.left) {
+      if ((await this.count()) !== 1) return;
+      after = await state();
+    }
+    if (after.checked !== checked) throw new Error(`${api}: Clicking the checkbox did not change its state`);
   }
 
-  check(o: { timeout?: number } = {}): Promise<void> {
+  check(o: Acting & { waitAfter?: boolean } = {}): Promise<void> {
     return this.#setChecked("check", true, o);
   }
 
-  uncheck(o: Acting = {}): Promise<void> {
+  uncheck(o: Acting & { waitAfter?: boolean } = {}): Promise<void> {
     return this.#setChecked("uncheck", false, o);
   }
 

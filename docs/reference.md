@@ -1751,6 +1751,8 @@ finds exactly one element or refuses.
    Where the page takes the element away before the action is done on it (it draws its list anew), what stands at the place
    then is looked for in the same way, for the ten seconds an action has, and where none stays long enough the step is a
    miss as well, with nothing done.
+   A tick or an untick is judged on the box it was made on, wherever the page moves that one with it (a thing that is done
+   goes to the end of its list), and not on the one that stands at the place by then.
 
 **A step that names a place.** `open the first project` means whichever project is first on the day of the run, and `open
 the project "Apollo"` means Apollo wherever it stands. The executor says which with every action on an element (`by`, one

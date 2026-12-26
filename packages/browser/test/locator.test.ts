@@ -561,6 +561,39 @@ test("check and uncheck time out under their own name and budget; a checked radi
   assert.equal(await page.locator("#r").isChecked(), true);
 });
 
+test("a tick and an untick are judged on the box they were made on, and made only where that one needs it: a page may move an item with its tick, take it away with it, or have put another in its place by then", async () => {
+  await page.goto("/second");
+  for (const on of [true, false]) {
+    /** The boxes `a`, `b` and `c`, the last one alone as the action wants it, on a page that does `answer` to the item of a box that changes. */
+    const show = (answer: string) => page.setContent(`<ul>${["a", "b", "c"].map((name) => `<li><input type="checkbox" name="${name}" ${(name === "c") === on ? "checked" : ""}></li>`).join("")}</ul>
+<script>document.querySelector("ul").addEventListener("change", ({ target }) => { const item = target.closest("li"); ${answer} });</script>`);
+    /** The boxes in order, one that is not as the action wants it with a question mark. */
+    const boxes = () => page.evaluate((wanted: boolean) => [...document.querySelectorAll("input")].map((box) => box.name + (box.checked === wanted ? "" : "?")).join(" "), on);
+    const what = on ? "check" : "uncheck";
+    const [top, named] = [page.locator("li:first-child input"), page.locator("input[name=a]")];
+    const refused = (e: Error) => e.message === `locator.${what}: Clicking the checkbox did not change its state`;
+    await show("item.parentElement.append(item);");
+    await top[what]({ timeout: 5_000 });
+    assert.equal(await boxes(), "b? c a", `${what}: moved to the end`);
+    await show("target.checked = !target.checked; item.parentElement.append(item);");
+    await assert.rejects(top[what]({ timeout: 5_000 }), refused);
+    assert.equal(await boxes(), "b? c a?", `${what}: refused, and moved to the end`);
+    await show("item.remove();");
+    const started = Date.now();
+    await named[what]({ timeout: 5_000 });
+    assert.equal(await boxes(), "b? c", `${what}: taken away`);
+    assert.ok(Date.now() - started < 3_000, `${what}: no wait for a box that is gone`);
+    // Drawn anew as the page keeps them: `a` is another element then, and as it was before the click.
+    await show("const list = item.parentElement, html = list.innerHTML; list.innerHTML = html;");
+    await assert.rejects(named[what]({ timeout: 5_000 }), refused);
+    // The page puts `c` in the place of `a` once `a` was found: it is as it should be, and a click would turn it round.
+    await show("");
+    let calls = 0;
+    await top[what]({ timeout: 5_000, before: async () => ++calls === 1 && page.evaluate(() => document.querySelector("li")?.replaceWith(document.querySelector("li:last-child") as Element)) });
+    assert.deepEqual([calls, await boxes()], [2, "c b?"], `${what}: another in its place`);
+  }
+});
+
 test("a radio or checkbox the page hides under its own label is clicked through that label; a link of the label and an overlay still intercept", async () => {
   // Tailwind's sr-only: the input keeps a 1px box where the label's content starts, and the label is what a user clicks.
   const hidden = "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border-width:0";

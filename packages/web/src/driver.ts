@@ -67,8 +67,9 @@ export interface LocatorLike extends QueryRoot {
   fill(value: string, options?: ActionOptions): Promise<void>;
   clear(options?: { timeout?: number }): Promise<void>;
   press(key: string, options?: ActionOptions): Promise<void>;
-  check(options?: { timeout?: number }): Promise<void>;
-  uncheck(options?: ActionOptions): Promise<void>;
+  /** `waitAfter`: a page that the tick leads to is waited for, as a click's is. */
+  check(options?: ActionOptions & { waitAfter?: boolean }): Promise<void>;
+  uncheck(options?: ActionOptions & { waitAfter?: boolean }): Promise<void>;
   isChecked(options?: { timeout?: number }): Promise<boolean>;
   selectOption(values: string | { label?: string; value?: string }, options?: ActionOptions): Promise<string[]>;
   setInputFiles(files: string | string[], options?: ActionOptions): Promise<void>;

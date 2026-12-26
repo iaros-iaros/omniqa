@@ -169,15 +169,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
           await locator.selectOption({ label: value }, { timeout, before });
           return;
         case "check":
-          if (value === "off") return await locator.uncheck({ timeout, before });
-          // Playwright's check clicks and then reads the state again. A page that swaps a chosen option for its summary has taken
-          // the element away by then: that read waited out the timeout and failed an action that was done, and the step was
-          // planned again on a page already past it. So the click is made here, and the state is read again only where the
-          // element is still on the page.
-          if (await locator.isChecked({ timeout })) return;
-          await locator.click({ timeout, before });
-          if ((await locator.count()) === 1 && (await locator.isChecked({ timeout: 1_000 }).catch(() => true)) === false) throw new Error("locator.check: Clicking the checkbox did not change its state");
-          return;
+          return await locator[value === "off" ? "uncheck" : "check"]({ timeout, before, waitAfter: true });
         case "press":
           return await locator.press(value, { timeout, before });
         case "upload":
