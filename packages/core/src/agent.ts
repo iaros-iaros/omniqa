@@ -1092,6 +1092,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // Asked for each decision, of the table it reads: a ref is another row's once the page has changed.
       const rows = recorded.length === 0 ? undefined : await engine.finds?.(recorded, snapshot).catch(() => undefined);
       const decision = await models.complete<Decision>("executor", { system: executorSystem, prompt: executorPrompt(intent, actions, snapshot, lastError, previous, knowledge, { width, height, scale: shot.scale }, recorded, rows), schema: DECISION_SCHEMA, images: [shot.png] });
+      // A click takes no value. One the model wrote anyway (a word of the step, the place it read off the table) is no part of
+      // the action: handed on, it was recorded with the click and shown with it from then on.
+      if (decision.verb === "click") decision.value = "";
       if (decision.verb === "done") return out({ status: "done", actions });
       if (decision.verb === "blocked") return out({ status: "blocked", actions, reason: decision.reason });
       if (decision.verb === "search") {

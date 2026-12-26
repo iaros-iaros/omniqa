@@ -464,6 +464,17 @@ test("rows that read the same say where they are in the executor's table, in the
   assert.equal(reactionOf(thread, page(rows.map((e) => ({ ...e, at: { x: 1, y: 1 } })), "Hello")), "none");
 });
 
+test("a click takes no value: one the executor wrote anyway, a place it read off the table, is neither handed to the engine nor recorded", async () => {
+  const a = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [d("click", "e1", "488, 580"), d("done")] } });
+  await a.agent.do(INTENT);
+  assert.deepEqual(a.performed.map((p) => [p.verb, p.value]), [["click", ""]]);
+  assert.deepEqual((a.data.t![KEY] as DoEntry).actions.map((action) => [action.verb, action.value]), [["click", undefined]]);
+  // Every other verb's value is its own: a field's text stays what the executor wrote.
+  const typed = agentWith({ pages: [page([el("e1", "textbox", "Coupon", { value: "" })]), page([el("e1", "textbox", "Coupon", { value: "SAVE" })])], script: { executor: [d("fill", "e1", "SAVE"), d("done")] } });
+  await typed.agent.do("enter the coupon SAVE");
+  assert.deepEqual(typed.performed.map((p) => [p.verb, p.value]), [["fill", "SAVE"]]);
+});
+
 test("a place in the executor's table is in the pixels of the screenshot it is sent with: the engine's page units times that screenshot's scale, as its own point is read", async () => {
   const twins = page([el("e1", "button", "button", { at: { x: 200, y: 80 } }), el("e2", "button", "button", { at: { x: 260, y: 80 } })]);
   const a = agentWith({ pages: [twins, page([], "Thanks for your feedback")], scale: 0.5, script: { executor: [d("click", "e2", "", "because", { x: 130, y: 40 }), d("done")] } });
