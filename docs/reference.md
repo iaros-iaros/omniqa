@@ -1794,6 +1794,15 @@ with where the new one stands (`stands where the element of recorded action 1 st
 never said of another row's control: where a recording keeps the texts its step says around the control ("Chair"), the
 Remove after "Rug" does not stand where it stood, whatever its number in the list.
 
+Of two controls without words the reviewer is also told whether they show the same picture
+(`neither has words, and both show the same picture`, or `and the two show different pictures`). Where one stood, others
+stand: under each reply of a chat a speaker and a thumbs-up, each the first button of its pair, are the same place as far
+as a recording keeps it, and a step that names the thumbs-up is not healed by a click on the speaker. The same picture
+under the text the step says (the reply to another message, once the messages come in another order) is that step's
+control at another number, and heals. Where no digest of a picture is kept of one of the two (a button drawn by its style
+alone, a native app's row), the line says only that neither has words. A miss by the texts around such a control counts
+the ones that show its picture: `number 2 of the 3 without words that show its picture stands after "Chair"`.
+
 A page the lookup cannot read: a control inside a closed shadow root or drawn in a canvas has no row and no description, as
 before. One of several controls that nothing a user sees tells apart, in no list, is found by its number among them, and
 is a miss once there are more or fewer of them.
