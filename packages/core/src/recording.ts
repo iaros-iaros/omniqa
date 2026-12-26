@@ -57,12 +57,20 @@ export type Seen = {
    * step is then planned again.
    */
   between?: { after: string[]; before: string[] };
-  /** The item of the list it is in: which item of how many, how many lists stood where that one stands, which control of its role in the item, and where the list stands (the heading and the part it is under, the named controls before and after it). */
-  item?: { nth: number; of: number; lists: number; row: number; after: string; before: string; under?: string; in?: string };
   /**
-   * What a lookup goes by in place of its words. `item`: the control that reads as it did in its item of its list, kept of one of
-   * many that nothing they show tells apart. `place`: the one at its place in its list, whatever stands there reads, for a step
-   * that names a place.
+   * The item of the list it is in: which item of how many, how many lists stood where that one stands, which control of its role in
+   * the item, and where the list stands (the heading and the part it is under, the named controls before and after it). `from`:
+   * kept by its place, which the step counts from the end of the list (the last message), or, of the last item of several, may count
+   * from either (`both`: the fourth message of four); its number is counted from the start as ever. `as`, of one kept by its place:
+   * the kind of list it was counted in, whose items are ones the page marks as items of a list (`item`), the controls themselves
+   * (`control`) or plain blocks that hold them (`block`); a list of another kind is not that list.
+   */
+  item?: { nth: number; of: number; from?: "end" | "both"; as?: "item" | "control" | "block"; lists: number; row: number; after: string; before: string; under?: string; in?: string };
+  /**
+   * What a lookup goes by in place of its words. `item`: the control that reads as it did in its item of its list, while the list
+   * has as many items as it had, kept of one of many that nothing they show tells apart. `place`: the one at its place in its
+   * list, whatever stands there reads, for a step that names a place: at its number, as far from the list's last item as it was, or
+   * both (`item.from`).
    */
   by?: "place" | "item";
 };
@@ -241,11 +249,13 @@ function gappedSeen(seen: Seen, redact: (text: string) => string, words: (text: 
 
 /**
  * Whether an element described now is the one a recording describes, as far as the two descriptions say it with no page to ask:
- * they are the same, or each is alone in its words and they read the same (the first rule of a lookup). Any other pair is one
- * element only where a lookup on the page says so (`Engine.finds`).
+ * they are the same, each is alone in its words and they read the same (the first rule of a lookup), or both are kept by their
+ * place and stand at the same one. Any other pair is one element only where a lookup on the page says so (`Engine.finds`).
  */
 export function sameSeen(recorded: Seen, now: Seen): boolean {
   if (isDeepStrictEqual(recorded, now)) return true;
+  // Two that a step names by their place are one where the place is: what stands there reads other words on another day.
+  if (recorded.by === "place" && now.by === "place") return samePlace(recorded, now);
   const alone = (seen: Seen): boolean => seen.name !== "" && seen.twin === undefined && seen.by === undefined;
   return alone(recorded) && alone(now) && recorded.role === now.role && recorded.type === now.type && matchesAround(recorded.name.toLowerCase(), now.name.toLowerCase());
 }
@@ -255,10 +265,10 @@ const sameWords = (a: string | undefined, b: string | undefined): boolean => (a 
 
 /**
  * Whether an element described now stands where a recorded one stood, whatever the two read: nothing but their words differs; or
- * it is the same kind of control under the same heading and in the same part of the page, and the same item of the same list,
- * else between the same named neighbours, else the same one of as many that read alike. What the css path of an earlier
- * version's recording said of a control whose words changed, by what a user sees: the step did what the recorded action did,
- * and a reviewer is told that the words alone differ.
+ * it is the same kind of control under the same heading and in the same part of the page, and the same item of the same list
+ * (as far from its end, where the recorded place counts from there, or both), else between the same named neighbours, else the same one
+ * of as many that read alike. What the css path of an earlier version's recording said of a control whose words changed, by
+ * what a user sees: the step did what the recorded action did, and a reviewer is told that the words alone differ.
  * Never where the recording keeps the texts its step said around the element (`between`) and one of them is not kept of this
  * one, on its side: the second item of a cart after "Rug" is not where the one after "Chair" stood, whatever its number.
  */
@@ -269,7 +279,7 @@ export function samePlace(recorded: Seen, now: Seen): boolean {
   if (recorded.role !== now.role || recorded.type !== now.type || !sameWords(recorded.under, now.under) || !sameWords(recorded.in, now.in)) return false;
   const [a, b] = [recorded.item, now.item];
   // The only list under its heading then and now, or the list between the same two named controls.
-  if (a !== undefined && b !== undefined) return a.nth === b.nth && a.row === b.row && sameWords(a.under, b.under) && sameWords(a.in, b.in) && ((a.lists === 1 && b.lists === 1) || (sameWords(a.after, b.after) && sameWords(a.before, b.before)));
+  if (a !== undefined && b !== undefined) return (a.from === "end" || a.nth === b.nth) && (a.from === undefined || a.of - a.nth === b.of - b.nth) && a.row === b.row && sameWords(a.under, b.under) && sameWords(a.in, b.in) && ((a.lists === 1 && b.lists === 1) || (sameWords(a.after, b.after) && sameWords(a.before, b.before)));
   if (recorded.after !== undefined && now.after !== undefined) return `${recorded.after}${recorded.before ?? ""}` !== "" && sameWords(recorded.after, now.after) && sameWords(recorded.before, now.before);
   const [t, u] = [recorded.twin, now.twin];
   return t !== undefined && u !== undefined && t.nth === u.nth && t.of === u.of && isDeepStrictEqual(t.beside, u.beside);
@@ -299,6 +309,9 @@ const neighbour = (kept: string): string => {
   return at === -1 ? kept : `${kept.slice(0, at)} ${JSON.stringify(kept.slice(at + 1))}`;
 };
 
+/** Which item of its list, in words: `item 2`; of a place counted from the end `the last item`, `item 2 from the end`; of one that may count from either `item 4 and the last`. */
+export const whichItem = ({ nth, of, from }: NonNullable<Seen["item"]>): string => (from !== "end" ? `item ${nth}${from === "both" ? " and the last" : ""}` : nth === of ? "the last item" : `item ${of - nth + 1} from the end`);
+
 /**
  * An element in a user's words: `button "Pay now"`, `button "Remove" beside "Grace Hopper"`, `button "Remove" after "Chair"`,
  * `the 2nd of 3 buttons "Add"`, `button without words after textbox "Message"`, `link "Apollo", item 1 of its list under
@@ -317,7 +330,7 @@ export function describeSeen(seen: Seen, where: boolean | "on screen" = false): 
   const told = (): string => {
     // The texts around it before the item it is kept by without them: they are its step's words for it, and say more.
     if (around !== undefined) return `${base} ${(["after", "before"] as const).flatMap((side) => (around[side].length === 0 ? [] : [`${side} ${around[side].map((text) => JSON.stringify(text)).join(" and ")}`])).join(", ")}`;
-    if (seen.by !== undefined && seen.item !== undefined) return `${base}, item ${seen.item.nth} of its list${seen.item.under === undefined || where ? "" : ` under ${JSON.stringify(seen.item.under)}`}`;
+    if (seen.by !== undefined && seen.item !== undefined) return `${base}, ${whichItem(seen.item)} of its list${seen.item.under === undefined || where ? "" : ` under ${JSON.stringify(seen.item.under)}`}`;
     if (seen.twin?.beside !== undefined) return `${base} beside ${seen.twin.beside.map((b) => JSON.stringify(b.words)).join(" and ")}`;
     if (seen.twin !== undefined) return `the ${ordinal(seen.twin.nth)} of ${seen.twin.of} ${seen.name === "" ? base : `${seen.role}s ${JSON.stringify(seen.name)}`}`;
     if (seen.bare !== undefined) return `${base}${seen.after !== undefined && seen.after !== "" ? ` after ${neighbour(seen.after)}` : seen.before !== undefined && seen.before !== "" ? ` before ${neighbour(seen.before)}` : ""}`;

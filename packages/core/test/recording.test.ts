@@ -255,6 +255,9 @@ const PAY: Seen = { role: "button", name: "Pay now", under: "Checkout", in: "mai
 const REMOVE: Seen = { role: "button", name: "Remove", under: "Team", in: "table", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true, beside: [{ words: "Grace Hopper", apart: 1 }] }, item: { nth: 2, of: 3, lists: 1, row: 2, after: "", before: "", under: "Team", in: "table" } };
 const SEND: Seen = { role: "button", name: "", in: "form", after: "textbox Message", before: "link Help", bare: { gap: 2, run: 2, nth: 2, of: 2, icon: "1f", alike: 1 } };
 const FIRST: Seen = { role: "link", name: "Apollo", under: "Projects", in: "main", after: "", before: "link Gemini", item: { nth: 1, of: 2, lists: 1, row: 1, after: "", before: "link Mercury", under: "Projects", in: "main" } };
+/** The last of four messages, of a step that says so: its place counts from the end of its list. */
+const FOURTH = { nth: 4, of: 4, lists: 1, row: 1, after: "", before: "button Send", under: "Messages", in: "main" };
+const LAST: Seen = { role: "link", name: "Parking", under: "Messages", in: "main", after: "link Slides", before: "button Send", by: "place", item: { ...FOURTH, from: "end" } };
 /** One of a cart's rows, which stand side by side with no block around each: the Remove after "Chair", which its step says. */
 const FLAT: Seen = { role: "button", name: "Remove", under: "Cart", in: "main", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true }, between: { after: ["Chair"], before: [] }, item: { nth: 2, of: 3, lists: 1, row: 1, after: "", before: "", under: "Cart", in: "main" } };
 
@@ -271,6 +274,10 @@ test("an action is said in a user's words: the element's role and words, the wor
   assert.equal(describeAction({ verb: "click", seen: { ...SEND, after: "" } }), 'click button without words before link "Help"');
   assert.equal(describeAction({ verb: "click", seen: { ...FIRST, by: "place" } }), 'click link "Apollo", item 1 of its list under "Projects"');
   assert.equal(describeAction({ verb: "click", seen: { ...FIRST, name: "", by: "item" } }), 'click link without words, item 1 of its list under "Projects"');
+  // A place that counts from the end is said from there: by its number it would be another one with every new message.
+  assert.equal(describeAction({ verb: "click", seen: LAST }), 'click link "Parking", the last item of its list under "Messages"');
+  assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, nth: 3, from: "end" } } }), 'click link "Parking", item 2 from the end of its list under "Messages"');
+  assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, from: "both" } } }), 'click link "Parking", item 4 and the last of its list under "Messages"');
   assert.equal(describeAction({ verb: "fill", seen: { role: "textbox", type: "input:email", name: "Email" }, value: "ada@example.com" }), 'fill textbox "Email" = "ada@example.com"');
   // For a reader that has to tell it from a look-alike: where it stands, too.
   assert.equal(describeSeen(PAY, true), 'button "Pay now" (under "Checkout", in main)');
@@ -278,6 +285,7 @@ test("an action is said in a user's words: the element's role and words, the wor
   assert.equal(describeSeen(FLAT, true), 'button "Remove" after "Chair" (item 2 of its list, under "Cart", in main)');
   assert.equal(describeSeen({ ...FLAT, by: "item" }, true), 'button "Remove" after "Chair" (item 2 of its list, under "Cart", in main)');
   assert.equal(describeSeen({ ...FIRST, by: "place" }, true), 'link "Apollo", item 1 of its list (under "Projects", in main)');
+  assert.equal(describeSeen(LAST, true), 'link "Parking", the last item of its list (under "Messages", in main)');
   assert.deepEqual([elementName({ verb: "click", seen: PAY }), elementName({ verb: "click", seen: SEND }), elementName({ verb: "press", value: "Enter" }), elementName({ verb: "click", targets: [{ kind: "css", value: "a" }, { kind: "text", value: "Cart" }] })], ["Pay now", undefined, undefined, "Cart"]);
   assert.deepEqual([onElement({ verb: "click", seen: SEND }), onElement({ verb: "click", targets: [] }), onElement({ verb: "scroll", value: "down" })], [true, true, false]);
 });
@@ -325,6 +333,7 @@ test("what is kept of an element has a gap wherever an account value stood: in i
   const whole = gapped({ verb: "click", seen: { role: "link", name: "ada@example.com", in: "banner" } }, redactAda);
   assert.deepEqual(whole.seen, { role: "link", name: "[redacted]", in: "banner" });
   assert.deepEqual(gapped(whole, redactAda), whole);
+  assert.deepEqual(gapped({ verb: "click", seen: LAST }, redactAda).seen, LAST, "the end its place counts from stays");
 });
 
 test("two descriptions are one element where they are the same, or where each is alone in its words and they read the same; one of several is the same only as a lookup on the page says", () => {
@@ -343,6 +352,18 @@ test("two descriptions are one element where they are the same, or where each is
   assert.equal(sameSeen(FLAT, { ...FLAT, between: { after: ["Rug"], before: [] } }), false);
   // By its place it is whatever stands there: never the same as one named by its words.
   assert.equal(sameSeen({ ...FIRST, by: "place" }, FIRST), false);
+  // Two that a step names by their place are one where the place is, whatever stands there reads; at another place they are two.
+  assert.equal(sameSeen({ ...FIRST, by: "place" }, { ...FIRST, name: "Gemini", by: "place" }), true);
+  assert.equal(sameSeen({ ...FIRST, by: "place" }, { ...FIRST, name: "Gemini", by: "place", item: { ...FIRST.item!, nth: 2 } }), false);
+  // Counted from the end, the last of five stands where the last of four did, and the fourth of five does not.
+  const newest: Seen = { ...LAST, name: "Lunch", item: { ...FOURTH, nth: 5, of: 5, from: "end" } };
+  assert.deepEqual([sameSeen(LAST, newest), sameSeen(LAST, { ...newest, item: { ...newest.item!, nth: 4 } })], [true, false]);
+  // One that keeps both counts is the fourth and the last: the last of five is the one, the fourth of five the other, and neither is both.
+  const both: Seen = { ...LAST, item: { ...FOURTH, from: "both" } };
+  assert.deepEqual([sameSeen(both, { ...LAST, name: "Lunch" }), sameSeen(both, newest), sameSeen(both, { ...newest, item: { ...newest.item!, nth: 4 } })], [true, false, false]);
+  // Which end counts is the recording's to say: a recorded fourth is the fourth, though a step calls it the second to last today.
+  const fourth: Seen = { ...LAST, item: FOURTH };
+  assert.deepEqual([sameSeen(fourth, newest), sameSeen(fourth, { ...newest, item: { ...newest.item!, nth: 4 } })], [false, true]);
 });
 
 test("an element stands where a recorded one stood, whatever the two read: the same item of the same list, else the same neighbours, else the same one of as many alike; never another kind of control or another part of the page", () => {
@@ -350,6 +371,9 @@ test("an element stands where a recorded one stood, whatever the two read: the s
   const newest: Seen = { role: "link", name: "Skylab", under: "Projects", in: "main", after: "", before: "link Apollo", item: { nth: 1, of: 3, lists: 1, row: 1, after: "", before: "link Mercury", under: "Projects", in: "main" } };
   assert.equal(samePlace(FIRST, newest), true);
   assert.equal(samePlace(FIRST, { ...newest, item: { ...newest.item!, nth: 2 } }), false);
+  // The recorded last item, where the list's last one today is kept by its words and its number.
+  const lunch: Seen = { role: "link", name: "Lunch", under: "Messages", in: "main", after: "link Parking", before: "button Send", item: { ...FOURTH, nth: 5, of: 5 } };
+  assert.deepEqual([samePlace(LAST, lunch), samePlace(LAST, { ...lunch, item: { ...FOURTH, of: 5 } })], [true, false]);
   // Two lists under the heading: the one between the same two named controls.
   const second = { ...newest, item: { ...newest.item!, lists: 2 } };
   assert.equal(samePlace({ ...FIRST, item: { ...FIRST.item!, lists: 2 } }, second), true);

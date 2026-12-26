@@ -5,7 +5,7 @@ import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
 import { productForModels } from "./product.ts";
-import { appearedText, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, fingerprintHolds, gapped, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, stepKey, targetName, VERBS, type Action, type Appeared, type Reaction, type RecordingStore, type Seen, type SeenFrame, type Verb } from "./recording.ts";
+import { appearedText, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, fingerprintHolds, gapped, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, stepKey, targetName, VERBS, whichItem, type Action, type Appeared, type Reaction, type RecordingStore, type Seen, type SeenFrame, type Verb } from "./recording.ts";
 
 /** One row of the numbered element table the executor sees. */
 export interface SnapshotElement {
@@ -40,6 +40,13 @@ export interface Decision {
   /** Where the model sees its element: the centre, in the screenshot's pixels as it answers; -1 when the verb takes no element. The agent divides x and y by the screenshot's scale before `perform`, so an engine receives page units. */
   x: number;
   y: number;
+  /**
+   * How a later run finds the element again: by what it reads, or, for a step whose words name where it stands, by its place in its
+   * list, whatever stands there then: `place` counts from the list's start (the first result), `end` from its end (the last
+   * message). The agent passes an engine one of these two only where the step's words do not say what the element reads
+   * (`namesByPlace`).
+   */
+  by: "name" | "place" | "end";
   reason: string;
 }
 
@@ -51,9 +58,10 @@ export const DECISION_SCHEMA: JsonSchema = {
     value: { type: "string", description: "Text to fill, option label, key, url, scroll direction, file path or search keywords; empty when unused" },
     x: { type: "integer", description: "The centre of the element in the screenshot: pixels from its left edge; -1 when the action takes no element" },
     y: { type: "integer", description: "The centre of the element in the screenshot: pixels from its top edge; -1 when the action takes no element" },
+    by: { type: "string", enum: ["name", "place", "end"], description: 'How the step\'s words name the element: "place" by where it stands in a list, counted from the list\'s start (the first, the third, the newest where the newest stand first), "end" by the same counted from the list\'s end (the last, the second to last, the newest where the newest stand last), "name" by anything else; "name" when the action takes no element' },
     reason: { type: "string", description: "One short sentence" },
   },
-  required: ["verb", "ref", "value", "x", "y", "reason"],
+  required: ["verb", "ref", "value", "x", "y", "by", "reason"],
   additionalProperties: false,
 };
 
@@ -191,6 +199,9 @@ export interface Kinds {
   at?: string[];
 }
 
+/** Which row of a snapshot an element is: its `ref`, undefined where it is none of them. */
+type RowIn = (snapshot: Snapshot) => Promise<string | undefined>;
+
 /** What a browser or a native engine must provide. */
 export interface Engine {
   snapshot(): Promise<Snapshot>;
@@ -199,14 +210,18 @@ export interface Engine {
   /** Execute a decision against the element it names and return the action to record, with what a user sees of that element (`Action.seen`). Its x and y arrive in page units (the agent has divided the model's point by the screenshot's scale); a point that does not land on the element throws PointRefused before anything runs, the point given back at the last screenshot's scale, so perform must follow the screenshot the decision was planned on. `step` is the words of the step it is done for: of what stands around the element, an engine may keep what those words say. */
   perform(decision: Decision, snapshot: Snapshot, step?: string): Promise<Action>;
   /**
-   * Re-execute a recorded action. Throws ReplayMiss when it cannot find the element. `before` is called when the action lands: once
-   * its element is there and takes it, right before anything is done to it, and again where the action is tried again. An assert
-   * counts from the page as it is then: what came while the engine waited for the element is none of the action's doing. With an
-   * engine that does not call it, an assert counts from the page the step began on. An action of an earlier version's recording,
-   * found by its locator candidates, is answered as this version keeps it (`converted`): the agent writes it in the old one's place.
+   * Re-execute a recorded action. Throws ReplayMiss when it cannot find the element, and when each one it found at a place had left the
+   * page before the action was done. `before` is called when the action lands: once its element is there and takes it, right before
+   * anything is done to it, and again where the action is tried again. An assert counts from the page as it is then: what came while
+   * the engine waited for the element is none of the action's doing. With an engine that does not call it, an assert counts from the
+   * page the step began on. `rowIn` says which row the very element is that the action is about to be done on, and throws where that
+   * one has left the page: let through, the engine looks for its element again. A deny list judges an action by place by that row, so
+   * an engine that finds an element by its place calls `before`, and what else it throws ends the replay with nothing done. An action
+   * of an earlier version's recording, found by its locator candidates, is answered as this version keeps it (`converted`): the
+   * agent writes it in the old one's place.
    * `step` is the words of its step, as in `perform`.
    */
-  replay(action: Action, before?: () => Promise<unknown>, step?: string): Promise<Action | void>;
+  replay(action: Action, before?: (rowIn?: RowIn) => Promise<unknown>, step?: string): Promise<Action | void>;
   /**
    * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action whose
    * recording waited for the page. Throws ReplayMiss when the element has not come by then; one that is still disabled is left
@@ -332,6 +347,7 @@ export const EXECUTOR_SYSTEM = `You operate a web page through a test runner to 
 You see a screenshot of the page as it is on screen, a numbered table of its interactive elements and its visible text. Reply with exactly one JSON action.
 Verbs: click (ref) | fill (ref, value = text to type, replacing the field) | select (ref, value = option label) | check (ref; value "off" to uncheck) | press (value = key such as Enter; ref optional) | upload (ref, value = file path) | navigate (value = url) | scroll (value = "down" or "up", a screen at a time; "bottom" or "top", straight to that end of the page) | wait (the page is still working: you are asked again once it has changed and come to rest, a minute at most) | done (the step is fully completed) | blocked (reason = why it cannot be completed on this page).
 Points: the screenshot shows where things are. Rows that read the same (the same words, or none: a control without words is a row that says its kind twice, \`button | button\`) are different controls: each of them also says where its element is (\`at x, y\`: its centre in the screenshot's pixels), so that you can tell which row is the control you see. An action on an element (click, fill, select, check, upload, and press with a ref) also answers x and y, the centre of that element as you see it in the screenshot, in the screenshot's pixels from its top-left corner: it runs only when a click there lands on that element. Every other action answers x = -1 and y = -1. An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point.
+By: an action on an element also answers by, how the step's words name that element. "place": they single it out by where it stands in a list, counted from the list's start, and not by what it reads (the first result, the second card, the top one, the newest or the latest where the newest stand first), so a later run of this step acts on whatever stands there then. "end": the same, counted from the list's end (the last message, the second to last, the newest or the latest where the newest stand last). "name": anything else (they say what it reads, what it is for or what stands beside it), and every action without an element.
 Rules: use refs from the table only. One action per reply. Take the most direct route. Prefer click on a link or button the table shows over navigate to its address; navigate only when no element on the page leads there. Say done as soon as the step's intent is satisfied, not before. A step that names one control is done once that control was used and the page has answered: never go on to what the answer brings (a button of the dialog that opened, a control of the next page), however close its name is to this step's words. That is the next step's. Say blocked instead of guessing when nothing on the page serves the intent. Do not repeat an action from the taken list unless the page changed. Where you are shown how the step was done when it was recorded, do it that way: the same actions on the same elements, in that order and to the last one, as long as the page still offers them. Act otherwise only where it does not, and what you did in place of a recorded action stands for it. The step's words say which element is meant, the recording only how it was reached: where the words describe another element of this page than a recorded line does (the step says the first item of a list and the recorded one is not the first today; the step names an item and the recorded place holds another), act on the one the words describe. Scroll and wait as this page needs it, not as the recording did: scroll for what is out of sight, wait only while the page is still working. When the control a step names changed nothing on the page, do not reach the step's goal another way (another control, a scroll to where it would have led, a navigate to its address): answer blocked. A row marked disabled cannot be acted on. While the page is still working (it says loading, generating or sending, it shows a spinner, or the control you need is disabled because of what you just did), answer wait, again if it still is, never blocked and never another control. Where the control is disabled because the page needs something first (a field to fill, a box to tick), do that.`;
 
 /** Added to the executor's verb list when a knowledge index is available. */
@@ -402,6 +418,26 @@ export function deviceNote(platform: string, unsupported: Partial<Record<Verb, s
 export function mutates(decision: Decision, element: SnapshotElement | undefined): boolean {
   if (!READ_ONLY_VERBS.has(decision.verb)) return true;
   return decision.verb === "click" && element?.role !== "link";
+}
+
+/** A press that sends the form its field is in: Enter, alone or with a modifier. */
+const ENTER = /(^|\+)(Numpad)?Enter$/i;
+
+/** A text as its words alone, between spaces: capitals and what stands between words aside. */
+const plain = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+
+/**
+ * Whether a step's words leave its element to its place, and which end of its list that counts from: the executor says so, and the
+ * words do not say what the element reads, or others on the page read the same. A step that names a control by its words finds it
+ * by them on every later run, wherever a list moves it: an executor that answers "place" for `click "Sign in"` is not followed,
+ * since a link put before that one would be clicked in its place with nothing said.
+ */
+export function namesByPlace(decision: Decision, element: SnapshotElement | undefined, intent: string, snapshot: Snapshot): "place" | "end" | undefined {
+  if (decision.by === "name" || element === undefined) return undefined;
+  // ponytail: a step says what an element reads only where it says all of it: "open the first project, Apollo" does not say a link
+  // that reads "Apollo 12 open tasks", and a "place" answered there is followed. Compare a part of the name if an executor answers so.
+  const said = plain(element.name).trim() !== "" && plain(intent).includes(plain(element.name));
+  return !said || snapshot.elements.filter((e) => e.role === element.role && e.name === element.name).length > 1 ? decision.by : undefined;
 }
 
 /** The same question for a recorded action: a click stays allowed when a role target names a link or the element was an `a`. */
@@ -592,7 +628,7 @@ function withLocators(action: Action, where: true | "on screen" = true): string 
 /** Where an element stood, as `samePlace` compares it: the item of its list, else its named neighbours, else its number among those that read alike. */
 function stood(seen: Seen): string {
   const kind = `the same kind of control, ${seen.type ?? seen.role}`;
-  if (seen.item !== undefined) return `${kind}, in item ${seen.item.nth} of the same list`;
+  if (seen.item !== undefined) return `${kind}, in ${whichItem(seen.item)} of the same list`;
   if (`${seen.after ?? ""}${seen.before ?? ""}` !== "") return `${kind}, between the same neighbours`;
   return seen.twin !== undefined ? `${kind}, the same one of ${seen.twin.of} that read alike` : `${kind}, with nothing but its words changed where it stands`;
 }
@@ -1115,7 +1151,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const refused = readOnly && mutates(decision, element) ? readOnlyRefusal(describeDecision(decision, element)) : denial(decision, element, snapshot.url);
       if (refused !== undefined) return out({ status: "blocked", actions, reason: refused, denied: refused });
       // Enter in a field sends its form as a click on the form's button does: judged by that button and the form's address.
-      const sends = deny.length > 0 && decision.verb === "press" && /(^|\+)(Numpad)?Enter$/i.test(decision.value) ? ((await engine.submits?.(decision.ref, snapshot)) ?? []) : [];
+      const sends = deny.length > 0 && decision.verb === "press" && ENTER.test(decision.value) ? ((await engine.submits?.(decision.ref, snapshot)) ?? []) : [];
       const sent = sends.find((text) => deniedBy(deny, [text]) !== undefined);
       if (sent !== undefined) {
         const reason = `${describeDecision(decision, element)} sends its form by ${JSON.stringify(sent)}, which ${forEnvironment(deniedBy(deny, [sent]) as string)}`;
@@ -1154,7 +1190,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const at = pointed ? { x: decision.x / shot.scale, y: decision.y / shot.scale } : { x: -1, y: -1 };
       let action: Action;
       try {
-        const work = engine.perform({ ...decision, ...at }, snapshot, intent);
+        const work = engine.perform({ ...decision, ...at, by: namesByPlace(decision, element, intent, snapshot) ?? "name" }, snapshot, intent);
         // A wait is watched from its first moment: the engine's own part of it lasts while the network is busy, as it is for as long
         // as a chat asks its server for the reply.
         action = await (decision.verb === "wait" ? watched(work) : work);
@@ -1216,11 +1252,12 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * ponytail: an action that is looked at costs two reads of the screen more; on a device, where a read is slow, the read after one
    * action can serve as the one before the next.
    */
-  async function replay(actions: Action[], borrowed: boolean, intent: string): Promise<{ seen: Action[]; recorded: Action[]; miss?: { missAt: number; message: string; before?: Snapshot } }> {
+  async function replay(actions: Action[], borrowed: boolean, intent: string, at: string): Promise<{ seen: Action[]; recorded: Action[]; miss?: { missAt: number; message: string; before?: Snapshot } }> {
     const seen: Action[] = [];
     const recorded = [...actions];
     for (let [i, action] of actions.entries()) {
       let before: Snapshot | undefined;
+      let refused: Error | undefined;
       try {
         // Its time comes before the page is read: work that ends meanwhile would pass for the answer to a click that did nothing.
         // A borrowed action's is the miss timeout: a phone's first run stood for three minutes before a link that phone keeps
@@ -1228,14 +1265,40 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         const ms = borrowed ? missTimeout : workTimeout;
         if (patient && onElement(action) && engine.ready !== undefined) await waiting(ms, async () => engine.ready?.(action, ms));
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
-        // The step's first action that acts has the page counted once more when it lands: a chat said hello while the replay waited
-        // for its message field, and the greeting passed for the reply.
-        const work = engine.replay(action, starting && !PASSIVE.has(action.verb) ? count : undefined, intent);
+        const placed = action.seen?.by === "place" && (before !== undefined || deny.length > 0);
+        const counted = starting && !PASSIVE.has(action.verb);
+        const lands = async (rowIn?: RowIn): Promise<void> => {
+          if (placed) {
+            const page = await engine.snapshot();
+            // The engine took its time until the list stood still: what the list got meanwhile is no answer to the action.
+            if (before !== undefined) before = page;
+            // An action by place is done on whatever stands there today, which no recording has read: under a deny list the very
+            // element it is about to be done on is judged as a planned one is, by what it reads, where it leads and what its Enter
+            // sends now. One whose row cannot be told is planned.
+            if (deny.length > 0) {
+              const ref = await rowIn?.(page);
+              const element = page.elements.find((e) => e.ref === ref);
+              if (element === undefined) refused = new ReplayMiss("what stands at its place could not be read for the deny list");
+              else {
+                const sends = action.verb === "press" && ENTER.test(action.value ?? "") ? ((await engine.submits?.(element.ref, page)) ?? []) : [];
+                const pattern = deniedBy(deny, [element.name, element.href, ...sends]);
+                if (pattern !== undefined) refused = new Error(redact(`denied at ${at}: recorded action ${i + 1} ${describeAction(action)} is ${element.role} ${JSON.stringify(element.name)} today, which ${forEnvironment(pattern)}`));
+              }
+              if (refused !== undefined) throw new Error("refused");
+            }
+          }
+          // The step's first action that acts has the page counted once more when it lands: a chat said hello while the replay waited
+          // for its message field, and the greeting passed for the reply.
+          if (counted) await count();
+        };
+        const work = engine.replay(action, placed || counted ? lands : undefined, intent);
         // A wait is watched as the executor's is. The assert after it may be recorded anew (it was reworded, or its proof came no
         // more), and typing dots that came and went within the wait were missing from what it recorded.
         const named = await (action.verb === "wait" ? watched(work) : work);
         if (named !== undefined) recorded[i] = action = named;
-      } catch (err) {
+      } catch (thrown) {
+        // The engine says what stopped its action in words of its own; what was refused here is said as it was.
+        const err = refused ?? thrown;
         if (err instanceof ReplayMiss || borrowed) return { seen, recorded, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
         throw err;
       }
@@ -1309,7 +1372,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         if (pattern !== undefined) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${describeAction(action)} ${forEnvironment(pattern)}`));
         if (readOnly && actionMutates(action)) throw new Error(redact(`denied at ${where(n, intent)}: recorded action ${i + 1} ${readOnlyRefusal(describeAction(action))}`));
       });
-      const { seen, recorded: current, miss } = await replay(recorded, borrowed, intent);
+      const { seen, recorded: current, miss } = await replay(recorded, borrowed, intent, where(n, intent));
       if (miss === undefined) return fill(n, intent, key, recorded, seen);
       if (!healOnMiss) {
         throw new Error(redact(`recording stale at ${where(n, intent)}: action ${miss.missAt + 1} ${describeAction(recorded[miss.missAt] as Action)} did not match (${miss.message}); ${howToExplore}`));

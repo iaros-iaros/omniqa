@@ -166,11 +166,11 @@ function decide(role: string, prompt: string, answers: { writerAnswer: unknown; 
  * A decision or a verification as a model that reads the screenshot answers it, when the request's schema asks for a point: x and y it
  * already has stay; an element's are the centre of its marker in the screenshot (see MARKERS); without an element or a marker, -1.
  */
-/** A strict-mode model fills every field of its answer: a verdict that leaves needsHuman out, or a verification that leaves pending out, means false. */
+/** A strict-mode model fills every field of its answer: a verdict that leaves needsHuman out, or a verification that leaves pending out, means false; a decision that leaves `by` out names its element by what it reads. */
 function withFlags(answer: unknown, schema: { properties?: Record<string, unknown> } | undefined): unknown {
   if (typeof answer !== "object" || answer === null) return answer;
-  const leftOut = ["needsHuman", "pending"].filter((flag) => flag in (schema?.properties ?? {}) && !(flag in answer));
-  return leftOut.length === 0 ? answer : { ...answer, ...Object.fromEntries(leftOut.map((flag) => [flag, false])) };
+  const leftOut = ["needsHuman", "pending", "by"].filter((flag) => flag in (schema?.properties ?? {}) && !(flag in answer));
+  return leftOut.length === 0 ? answer : { ...answer, ...Object.fromEntries(leftOut.map((flag) => [flag, flag === "by" ? "name" : false])) };
 }
 
 function withPoint(decision: unknown, schema: { properties?: Record<string, unknown> } | undefined, image: Buffer | undefined): unknown {
