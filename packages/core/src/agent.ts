@@ -582,9 +582,9 @@ function numbered(actions: Action[], describe: (action: Action, index: number) =
   return actions.length === 0 ? ["none"] : actions.map((a, i) => `${i + 1}. ${describe(a, i)}`);
 }
 
-/** An action with all that names its element: where it stands, too, and of an earlier version's recording every candidate, where `describeAction` names the first alone. */
-function withLocators(action: Action): string {
-  if (action.seen !== undefined) return `${action.verb} ${describeSeen(action.seen, true)}${action.value === undefined ? "" : ` = ${JSON.stringify(action.value)}`}`;
+/** An action with all that names its element: where it stands, too (`where`, as `describeSeen` takes it), and of an earlier version's recording every candidate, where `describeAction` names the first alone. */
+function withLocators(action: Action, where: true | "on screen" = true): string {
+  if (action.seen !== undefined) return `${action.verb} ${describeSeen(action.seen, where)}${action.value === undefined ? "" : ` = ${JSON.stringify(action.value)}`}`;
   const rest = (action.targets ?? []).slice(1);
   return `${describeAction(action)}${rest.length === 0 ? "" : ` (also ${rest.map(describeTarget).join(", ")})`}`;
 }
@@ -664,7 +664,7 @@ function recordedLines(recorded: Action[], taken: Action[], snapshot: Snapshot, 
     if (row !== undefined) told = `; a line's "now" is the row its recording finds on this page`;
     const words = was.seen !== undefined || targetName(was.targets ?? []) !== undefined ? "" : (was.fingerprint?.text ?? "");
     const named = words === "" ? "" : ` (named ${JSON.stringify(words)}${row === undefined ? "" : " when recorded"})`;
-    return `${withLocators(was)}${named}${at === -1 ? "" : " | done already"}${row === undefined ? "" : ` | now ${row.ref} ${JSON.stringify(row.name)}`}`;
+    return `${withLocators(was, "on screen")}${named}${at === -1 ? "" : " | done already"}${row === undefined ? "" : ` | now ${row.ref} ${JSON.stringify(row.name)}`}`;
   });
   return [`How this step was done when it was recorded (do the same actions on the same elements where the page still offers them, and act otherwise only where it does not or where the step's words describe another element; wait only while the page is still working${told}):`, ...lines];
 }
@@ -692,9 +692,9 @@ export function reviewerPrompt(intent: string, recorded: Action[], why: string, 
   return [
     `Step: ${intent}`,
     `Recorded actions (${why}):`,
-    ...numbered(recorded, withLocators),
+    ...numbered(recorded, (action) => withLocators(action)),
     "Re-planned actions on the current page:",
-    ...numbered(replanned, withLocators),
+    ...numbered(replanned, (action) => withLocators(action)),
     ...ties(recorded, replanned),
     `Re-plan outcome: ${outcome}`,
     ...(knowledge === undefined ? [] : ["Relevant knowledge:", ...knowledge]),

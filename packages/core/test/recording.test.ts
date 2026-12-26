@@ -282,6 +282,23 @@ test("an action is said in a user's words: the element's role and words, the wor
   assert.deepEqual([onElement({ verb: "click", seen: SEND }), onElement({ verb: "click", targets: [] }), onElement({ verb: "scroll", value: "down" })], [true, true, false]);
 });
 
+test("for a reader that picks the control on screen, one without words says no item of a list beside what tells it apart: a list is a block of the page, and the speaker and the thumbs-up under a reply are each the first item of one", () => {
+  // Under a chat's reply a speaker in a block of its own, then a thumbs-up and a thumbs-down in theirs: the thumbs-up is the first
+  // of the two in its block, and the speaker's block the first of the two blocks. Both are kept as item 1 of a list of two.
+  const pair = { nth: 1, of: 2, lists: 6, row: 1, after: "link Assistant", before: "button Regenerate", in: "main" };
+  const UP: Seen = { role: "button", name: "", in: "main", after: "link Assistant", before: "button Regenerate", bare: { gap: 8, run: 9, nth: 8, of: 10, icon: "11io2e7", alike: 3 }, between: { after: ["What is your favourite season?"], before: [] }, item: pair, by: "item" };
+  assert.equal(describeSeen(UP, true), 'button without words after "What is your favourite season?" (item 1 of its list, in main)');
+  assert.equal(describeSeen(UP, "on screen"), 'button without words after "What is your favourite season?" (in main)');
+  // One that its neighbour tells apart, in a list too, and one of which nothing else stands in the brackets.
+  assert.equal(describeSeen({ ...SEND, item: pair }, "on screen"), 'button without words after textbox "Message" (in form)');
+  const { in: _part, ...nowhere } = UP;
+  assert.equal(describeSeen(nowhere, "on screen"), 'button without words after "What is your favourite season?"');
+  // What a lookup goes by is said as before: the item of one kept by it, with no text of its step around it.
+  assert.equal(describeSeen({ ...FIRST, name: "", by: "item" }, "on screen"), 'link without words, item 1 of its list (under "Projects", in main)');
+  // A control with words says its item as it does to any reader.
+  assert.deepEqual([describeSeen(FIRST, "on screen"), describeSeen(FLAT, "on screen"), describeSeen(PAY, "on screen")], [describeSeen(FIRST, true), describeSeen(FLAT, true), describeSeen(PAY, true)]);
+});
+
 const redactAda = (text: string): string => text.replaceAll("ada@example.com", "[redacted]").replaceAll("Ada Lovelace", "[redacted]");
 
 test("what is kept of an element has a gap wherever an account value stood: in its words, in the heading and the neighbours, in the words beside it, of which one that was the value alone is left out; of the texts around it none is kept where one of them held a value", () => {

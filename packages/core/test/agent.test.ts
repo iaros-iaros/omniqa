@@ -2884,3 +2884,22 @@ test("of two controls without words the reviewer is told whether they show the s
   // One of the two has words: what each reads, as for any other.
   assert.equal(told(bare(8, THUMB), { ...placed, name: "Like" }), 'it reads "Like", and the recorded one read "".');
 });
+
+test("the executor is shown a recorded control without words with no item of a list: of the speaker and of the thumbs-up under a reply the recording keeps the same one, and an executor took it for the first button it saw; the reviewer reads the line as it was", () => {
+  // As the test above: each the first of a list of two, the thumbs-up of the two thumbs and the speaker's block of the two blocks.
+  const pair = { nth: 1, of: 2, lists: 6, row: 1, after: "link Assistant", before: "button Regenerate", in: "main" };
+  const bare = (nth: number, picture: string): Seen => ({ role: "button", name: "", in: "main", after: "link Assistant", before: "button Regenerate", bare: { gap: nth, run: 9, nth, of: 10, icon: picture, alike: 3 }, between: { after: ["What is your favourite season?"], before: [] }, item: pair, by: "item" });
+  const [up, speaker] = [clickOn(bare(8, "11io2e7")), clickOn(bare(7, "1r3esb"))];
+  const STEP = 'click the thumbs-up button under the reply to my message "What is your favourite season?"';
+  const thread = page([el("e20", "button", ""), el("e21", "button", ""), el("e22", "button", "")]);
+  const shown = (was: Action, rows: (string | undefined)[] = []) => howOf(executorPrompt(STEP, [], thread, undefined, undefined, undefined, undefined, [was], rows));
+  const LINE = '1. click button without words after "What is your favourite season?" (in main)';
+  assert.deepEqual([shown(up), shown(speaker)], [[AS_RECORDED, LINE], [AS_RECORDED, LINE]]);
+  // The row its recording finds is named as before.
+  assert.deepEqual(shown(up, ["e21"]), [WITH_ROWS, `${LINE} | now e21 ""`]);
+  // A control with words keeps its item: of a list's rows it says which one it stood in.
+  const chair: Seen = { role: "button", name: "Remove", under: "Cart", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true }, between: { after: ["Chair"], before: [] }, item: { ...itemOf(2), under: "Cart" } };
+  assert.deepEqual(shown(clickOn(chair)), [AS_RECORDED, '1. click button "Remove" after "Chair" (item 2 of its list, under "Cart")']);
+  // The reviewer compares where two controls stand, and reads the item of each.
+  assert.match(reviewerSees([up], [speaker]), /^Recorded actions \(why\):\n1\. click button without words after "What is your favourite season\?" \(item 1 of its list, in main\)\nRe-planned actions on the current page:\n1\. click button without words after "What is your favourite season\?" \(item 1 of its list, in main\)\n/m);
+});

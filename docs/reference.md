@@ -1464,7 +1464,10 @@ The recordings stay the reference. Where a step that has one must be planned aga
 executor is shown how it was recorded (its actions in order, each element [as a user sees it](#how-a-recording-names-an-element),
 those this run has done marked: an action on the element a recorded action names, or on the one that stands where it stood,
 is done, whatever that element reads today) and told to do the
-same where the page still offers it: of several controls that fit the step's words it is to take the recorded one. The
+same where the page still offers it: of several controls that fit the step's words it is to take the recorded one. A
+control without words is shown there without its item of a list (`click button without words after "Chair" (in main)`): a
+list is a block of the page, which no screenshot shows, the speaker and the thumbs-up under a chat's reply are each kept as
+`item 1 of its list`, and an executor that read it took the first button it saw. The
 step's words come first: where they describe another element than a recorded line does (the step says the first item of a
 list and the recorded one is the second today; the step names an item and its recorded place has another), the executor is
 to act on the one they describe. On the web

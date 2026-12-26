@@ -303,12 +303,16 @@ const neighbour = (kept: string): string => {
  * An element in a user's words: `button "Pay now"`, `button "Remove" beside "Grace Hopper"`, `button "Remove" after "Chair"`,
  * `the 2nd of 3 buttons "Add"`, `button without words after textbox "Message"`, `link "Apollo", item 1 of its list under
  * "Projects"`. `where` adds the heading it is under, the part of the page it is in and its place in a list, for a reader that
- * has to tell it from a look-alike.
+ * has to tell it from a look-alike. `"on screen"`, for the reader that picks the control in a picture of the page, the executor:
+ * the same, without the place in a list of a control without words. A list is a block of the page whose children each hold such
+ * a control, and nothing on screen shows it: of the speaker and of the thumbs-up under a chat's reply `item 1 of its list` is kept
+ * alike (the thumbs-up is the first of the two thumbs, the speaker's block the first of the two blocks), and an executor that
+ * read it took the first button it saw, the speaker, in 4 steps of 76 that name the thumbs-up, each time for that reason.
  */
-export function describeSeen(seen: Seen, where = false): string {
+export function describeSeen(seen: Seen, where: boolean | "on screen" = false): string {
   const base = seen.name === "" ? `${seen.role} without words` : `${seen.role} ${JSON.stringify(seen.name)}`;
   const around = aroundOf(seen);
-  const listed = seen.item === undefined || (seen.by !== undefined && around === undefined) ? "" : `item ${seen.item.nth} of its list`;
+  const listed = seen.item === undefined || (seen.by !== undefined && around === undefined) || (where === "on screen" && seen.name === "") ? "" : `item ${seen.item.nth} of its list`;
   const place = !where ? "" : [listed, seen.under === undefined ? "" : `under ${JSON.stringify(seen.under)}`, seen.in === undefined ? "" : `in ${seen.in}`].filter((part) => part !== "").join(", ");
   const told = (): string => {
     // The texts around it before the item it is kept by without them: they are its step's words for it, and say more.
