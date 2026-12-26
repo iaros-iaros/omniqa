@@ -378,6 +378,10 @@ test("a step in a frame of another site, and in a frame inside it: the row is cl
   assert.equal(await page.frameLocator("#pay").locator("button").textContent(), "Paid");
   assert.equal(await page.frameLocator("#pay").frameLocator("#in").locator("button").textContent(), "Done");
   await open();
+  // A point on another row of the frame names that row: asked inside the frame, where the page's own script cannot look.
+  snap = await takeSnapshot(page);
+  const other = await centre(snap, ref("Pay now"));
+  await assert.rejects(engine.perform(decide("click", ref("Confirm"), "", other), snap), (e: Error) => e instanceof PointRefused && e.message === `point (${Math.round(other.x)}, ${Math.round(other.y)}) is not on ${ref("Confirm")} "Confirm": it is on ${ref("Pay now")} "Pay now"`);
   await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;inset:0;background:rgba(0,0,0,.3)">We use cookies</div>'));
   snap = await takeSnapshot(page);
   const at = await centre(snap, ref("Pay now"));
@@ -592,6 +596,35 @@ test("submits says what Enter would send a field's form by: the words of the for
   // No element named: the one that has the focus.
   await page.getByLabel("Find").evaluate((field: HTMLElement) => field.focus());
   assert.deepEqual(await engine.submits!("", snap), ["Search", "https://app.test/search"]);
+});
+
+test("a point on another row's element is refused with that row named: of buttons without words the one the point is on, through a slot and in an iframe too; a point on no row names what is there", async () => {
+  await page.setContent(`<main><p id="words" style="margin:20px">Saved items</p>
+    <button onclick="words.textContent = 'edited'"><svg width="20" height="20"><rect width="20" height="20"/></svg></button>
+    <button onclick="words.textContent = 'removed'"><svg width="20" height="20"><circle cx="10" cy="10" r="8"/></svg></button>
+    <x-tool><svg width="20" height="20"><rect width="20" height="20"/></svg></x-tool>
+    <iframe style="display:block;border:0;margin-top:20px;width:300px;height:60px" srcdoc="<button><svg width='20' height='20'></svg></button> <button><svg width='20' height='20'></svg></button>"></iframe>
+  </main><script>document.querySelector("x-tool").attachShadow({ mode: "open" }).innerHTML = "<button onclick='words.textContent = 1'><slot></slot></button>";</script>`);
+  await page.frameLocator("iframe").locator("button").first().waitFor();
+  await engine.screenshot(1920);
+  const snap = await takeSnapshot(page);
+  // Each of them reads `button | button`: nothing in the table says which is which.
+  const buttons = snap.elements.filter((e) => e.role === "button");
+  assert.deepEqual(buttons.map((e) => [e.name, e.frame.length]), [["button", 0], ["button", 0], ["button", 0], ["button", 1], ["button", 1]]);
+  const [edit, remove, slotted, inner, twin] = buttons.map((e) => e.ref) as [string, string, string, string, string];
+  /** What the executor reads of a click on row `ref` at `at`, after its own point. */
+  const refused = async (ref: string, at: { x: number; y: number }): Promise<string> => {
+    const e = await engine.perform(decide("click", ref, "", at), snap).then(() => undefined, (err: Error) => err);
+    assert.ok(e instanceof PointRefused, `a click on ${ref} at a point that is not on it was not refused`);
+    return e.message.replace(/^point \(\d+, \d+\) is not on /, "");
+  };
+  assert.equal(await refused(edit, await centre(snap, remove)), `${edit} "button": it is on ${remove} "button"`, "the point is on the second button's icon: the svg is no row, the button around it is");
+  assert.equal(await refused(edit, await centre(snap, slotted)), `${edit} "button": it is on ${slotted} "button"`, "an icon slotted into a shadow button");
+  assert.equal(await refused(inner, await centre(snap, twin)), `${inner} "button": it is on ${twin} "button"`, "two of an iframe");
+  assert.equal(await refused(edit, await centre(snap, twin)), `${edit} "button": it is on ${twin} "button"`, "a row of the iframe, named from the page around it");
+  const words = (await page.locator("#words").boundingBox())!;
+  assert.equal(await refused(edit, { x: words.x + 5, y: words.y + words.height / 2 }), `${edit} "button": the topmost element there is p "Saved items"`, "no row is there");
+  assert.equal(await page.locator("#words").textContent(), "Saved items", "nothing ran");
 });
 
 test("on a viewport wider than the cap, a point read off the scaled screenshot and divided by its scale lands; one off the element is refused with the model's own point", async () => {

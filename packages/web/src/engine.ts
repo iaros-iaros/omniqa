@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { FrameLike, LocatorLike, PageLike, RequestLike } from "./driver.ts";
 import { converted, elementName, onElement, refusePoint, type Act, type Action, type Decision, type Engine, type Film, type Kinds, type Screenshot, type Seen, type SeenFrame, type Snapshot, type Verb } from "@omniqa/core";
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
-import { describeElement, describeFrame, frameRoot, hitTest, hostLocator, idsAround, isDisabled, kindsOf, locatorFor, readNow, resolveSeen, resolveTarget } from "./locators.ts";
+import { describeElement, describeFrame, frameRoot, hitTest, hostLocator, idsAround, isDisabled, kindsOf, locatorFor, readNow, resolveSeen, resolveTarget, type Elsewhere } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
 import { soon, takeSnapshot, type WebSnapshot } from "./snapshot.ts";
 
@@ -243,12 +243,14 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
    * the document around it cannot enter, it is asked again in that frame, at the point of that frame's viewport. A frame
    * that went meanwhile is nothing there ("").
    */
-  async function hitTestThrough(element: { frame: number[]; node: number }, x: number, y: number): Promise<string | null> {
+  async function hitTestThrough(element: { frame: number[]; node: number }, x: number, y: number): Promise<Elsewhere | null> {
     let there = await page.evaluate(hitTest, { x, y, frame: element.frame, node: element.node });
-    for (let from = 0; there !== null && typeof there === "object"; ) {
+    for (let from = 0; there !== null && "enter" in there; ) {
       from += there.enter;
       const point = { x: there.x, y: there.y };
-      there = await resolveFrame(element.frame.slice(0, from)).then(({ frame }) => frame.evaluate(hitTest, { ...point, frame: element.frame.slice(from), node: element.node }), () => "");
+      there = await resolveFrame(element.frame.slice(0, from)).then(({ frame }) => frame.evaluate(hitTest, { ...point, frame: element.frame.slice(from), node: element.node }), () => ({ there: "", hosts: [], around: [] }));
+      // Asked in that frame, the hosts it answers start there: the ones that led into it go before them.
+      if (there !== null && "hosts" in there) there = { ...there, hosts: [...element.frame.slice(0, from), ...there.hosts] };
     }
     return there;
   }
@@ -349,14 +351,20 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       const element = (snapshot as WebSnapshot).elements.find((e) => e.ref === decision.ref);
       if (element === undefined) throw new Error(`no element ${decision.ref} in the snapshot`);
       // Confirm on the live page that a click at the model's point lands on this element before anything runs.
-      const there = await hitTestThrough(element, decision.x, decision.y);
-      if (there !== null) {
+      const hit = await hitTestThrough(element, decision.x, decision.y);
+      if (hit !== null) {
+        const { there } = hit;
         const point = { x: decision.x * shot, y: decision.y * shot };
         const place = await onBox(element, decision.x, decision.y);
         // Removed or rendered again since the snapshot: whatever is at the point now, a twin included, is not the element.
         // Hit on the element's own box, anything but html or body lies over it: "covered", which the agent answers with the overlay hint. Off the box, what is there is only named.
         const covered = there !== "" && there !== "html" && there !== "body" && place === "on";
-        const why = place === "gone" ? "it is no longer on the page" : there === "" ? "nothing of the page is there" : covered ? `it is covered by ${there}` : `the topmost element there is ${there}`;
+        // Off the box and on another row's element (or inside it): that row is named. Of rows that read the same, as buttons
+        // without words all do, nothing else tells the model which one it sees: told `the topmost element there is svg`, an
+        // executor took the icon for a cover of its own button and moved its point around it until the step's budget ran out.
+        const rows = (snapshot as WebSnapshot).elements.filter((e) => isDeepStrictEqual(e.frame, hit.hosts));
+        const row = hit.around.map((id) => rows.find((e) => e.node === id)).find((e) => e !== undefined);
+        const why = place === "gone" ? "it is no longer on the page" : there === "" ? "nothing of the page is there" : covered ? `it is covered by ${there}` : row !== undefined ? `it is on ${row.ref} ${JSON.stringify(row.name)}` : `the topmost element there is ${there}`;
         await shoot({ verb, ...valued(decision.value), name: element.name, refused: why }, { x: decision.x, y: decision.y });
         throw refusePoint(point, element, why);
       }
