@@ -511,9 +511,9 @@ export const seen = (() => {
   /**
    * The one element a description means on the page as it is (`el`, and `how` it was found), or `why` there is none. A
    * description `by: "place"` names the item at its place of the same list, whatever stands there reads; one `by: "item"` the
-   * control in that item that reads as it did, or has no words as it had none: a picture that has become "Delete" is another
-   * control, and its words are what a deny list is asked. Of several alike, the one found is held to the texts its recording
-   * keeps around it (`between`).
+   * control in that item that reads as it did, or has no words as it had none, while the list has as many items as it had: a
+   * picture that has become "Delete" is another control, and its words are what a deny list is asked. Of several alike, the one
+   * found is held to the texts its recording keeps around it (`between`).
    */
   function find(d) {
     const all = rows();
@@ -562,6 +562,9 @@ export const seen = (() => {
       // among several is no proof, and one neighbour is none either: sections change places.
       const list = fit.length === 1 && d.item.lists === 1 ? fit[0] : anchored.length === 1 ? anchored[0] : null;
       if (!list) return miss(fit.length + ' lists where its list was, ' + d.item.lists + ' when recorded');
+      // Of one that nothing tells from the others, its number says which only while the list is as long as it was: with a new first
+      // item every item is another. A step that names a place means the item at its number, whatever the list holds.
+      if (d.by === 'item' && list.items.length !== d.item.of) return miss('its list has ' + list.items.length + ' items, ' + d.item.of + ' when recorded');
       const item = list.items[d.item.nth - 1];
       if (!item) return miss('its list has ' + list.items.length + ' items, and it was item ' + d.item.nth);
       const inside = ofRole.filter((r) => item === r.el || item.contains(r.el));

@@ -234,8 +234,9 @@ test("a button without words that shows the same picture in every row keeps the 
   const plain = await seenOf("[data-is=Grace]");
   const menu = await seenOf("[data-is=Grace]", { step: "Open the menu of Grace" });
   assert.deepEqual([plain.by, menu], ["item", { ...plain, between: { after: ["Grace"], before: [] } }]);
-  // A new first row: the second item of the list is Ada's now. Another member in Grace's place: it is that one's.
-  assert.deepEqual(await both(members("Zoe", "Ada", "Grace", "Alan"), menu), ['number 3 of the 4 without words that show its picture stands after "Grace", and number 2 was found by its place', "found Ada"]);
+  // A new first row: every item of the list is another one now, and a list of another length is a miss with the texts and
+  // without them. Another member in Grace's place: it is that one's.
+  assert.deepEqual(await both(members("Zoe", "Ada", "Grace", "Alan"), menu), ["its list has 8 items, 6 when recorded", "its list has 8 items, 6 when recorded"]);
   assert.deepEqual(await both(members("Ada", "Zoe", "Alan"), menu), ['no text around those without words that show its picture reads "Grace"', "found Zoe"]);
   assert.deepEqual(await both(members("Ada", "Grace", "Zoe"), menu), ["found Grace", "found Grace"]);
 });
@@ -387,13 +388,16 @@ const GALLERY = `<main><h2>Videos</h2><ul>
   <li><a href="/v/3"><img alt="" width="80" height="60" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a><button><svg width="16" height="16"><circle cx="8" cy="8" r="2"/></svg></button><a href="/models/one">Model one</a></li>
 </ul></main>`;
 
-test("one of many without words that look the same is kept by its item of its list, since nothing it shows finds it; what stands there is that control only while it has no words", async () => {
+test("one of many without words that look the same is kept by its item of its list, since nothing it shows finds it; what stands there is that control only while the list is as long and it has no words", async () => {
   await page.setContent(GALLERY);
   const menu = await seenOf("[data-is=second-menu]");
   assert.equal(menu.by, "item");
   assert.deepEqual(menu.item, { nth: 2, of: 3, lists: 1, row: 1, after: "", before: "", under: "Videos", in: "main" });
-  // A new first tile: the second tile is another now, and the step is done on the one that stands there.
+  // A new first tile: every tile is another one now, and nothing says which was the second.
   await change(() => (document.querySelector("ul") as HTMLElement).insertAdjacentHTML("afterbegin", '<li><a href="/v/0"><img alt="" width="80" height="60" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a><button data-is="new-menu"><svg width="16" height="16"><circle cx="8" cy="8" r="2"/></svg></button><a href="/models/one">Model one</a></li>'));
+  assert.equal(await found(menu), "its list has 4 items, 3 when recorded");
+  // The list as long as it was: the control of its second item.
+  await change(() => (document.querySelector("ul") as HTMLElement).lastElementChild?.remove());
   assert.equal(await found(menu), "found first-menu");
   // The control at its place reads something now: it had no words, so it is another, and what it reads is a deny list's to judge.
   await change(() => (document.querySelector("[data-is=first-menu]") as HTMLElement).setAttribute("aria-label", "Delete"));
