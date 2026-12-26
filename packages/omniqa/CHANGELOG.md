@@ -1,5 +1,18 @@
 # omniqa
 
+## 0.42.4
+
+### Patch Changes
+
+- 3fdb54a: Rows of the element table that read the same say where they are. Every button without words is a row `button | button`, and nothing the executor read said which of them is the icon it sees in the screenshot: it worked that out from the order of the rows, and on a real product's chat its answer was cut off at the output limit before it had acted at all. Each such row now ends with the centre of its element in the screenshot's pixels (`e24 | button | button | at 566, 557`), on the web through the iframes that lead to the element and on a native app from the node's bounds; a row that reads like no other says no place, as before. Measured with a real project's executor model, whole steps on a button without words on a made-up chat and a made-up list: 32 of 32 right with no point refused and 121 tokens of reasoning before the first answer, where a refused point that names its row had 30 of 32 right and 1,615 tokens, and 0.42.2 26 of 32. On that product's chat none of 10 steps on a thumbs-up was cut off, where 2 of 5 were; 9 pressed it and 1 pressed the speaker beside it. A click the executor answers with a value (the place it read off its row, a word of the step) no longer keeps that value in the recording. Not changed: a step whose words fit two replies of a chat, where which reply is meant is the model's to settle, and how a recorded action on such a button is worded for the executor (`item 1 of its list`), which it can take for the first button.
+- 4f5a45e: A step that is planned again is shown a recorded control without words with no item of a list: `click button without words after "…" (in main)`, where it read `(item 1 of its list, in main)`. That list is a block of the page, which no screenshot shows, and the speaker and the thumbs-up under a chat's reply are each kept as item 1 of one. An executor that read it pressed the speaker in a step that names the thumbs-up in 4 steps of 76, each time because the line said item 1; it no longer argues about the line (38 of 71 answers did), and reasons a median of 145 tokens before its first answer where it took 239. It does not make the executor read a small picture better: without the line 38 of 40 such steps were right, as 46 of 48 with it, and the step that still went wrong took the speaker's picture for a thumbs-up. The reviewer reads the line as it was.
+- @omniqa/browser@0.42.4
+  - @omniqa/core@0.42.4
+  - @omniqa/device@0.42.4
+  - @omniqa/github@0.42.4
+  - @omniqa/gitlab@0.42.4
+  - @omniqa/web@0.42.4
+
 ## 0.42.3
 
 ### Patch Changes
