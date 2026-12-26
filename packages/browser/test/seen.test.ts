@@ -226,8 +226,8 @@ test("a button without words that shows the same picture in every row keeps the 
   const { between, ...rest } = open;
   assert.deepEqual([open.name, open.bare?.alike, between, rest], ["", 3, { after: ["Chair"], before: [] }, await seenOf("[data-is=Chair]")]);
   assert.deepEqual(await both(gallery("Lamp", "Chair", "Desk"), open), ["found Chair", "found Chair"]);
-  assert.deepEqual(await both(gallery("Chair", "Lamp", "Desk"), open), ['number 1 of the 3 without words stands after "Chair", and number 2 was found by its picture and its neighbours', "found Lamp"]);
-  assert.deepEqual(await both(gallery("Lamp", "Rug", "Desk"), open), ['no text around those without words reads "Chair"', "found Rug"]);
+  assert.deepEqual(await both(gallery("Chair", "Lamp", "Desk"), open), ['number 1 of the 3 without words that show its picture stands after "Chair", and number 2 was found by its picture and its neighbours', "found Lamp"]);
+  assert.deepEqual(await both(gallery("Lamp", "Rug", "Desk"), open), ['no text around those without words that show its picture reads "Chair"', "found Rug"]);
   // Rows with a button in words and one without in each: nothing the second shows, and no control beside it, tells it from the
   // others, and it is kept by its item of its list. The texts are kept on top of that, and asked of the control in that item.
   await page.setContent(members("Ada", "Grace", "Alan"));
@@ -235,8 +235,8 @@ test("a button without words that shows the same picture in every row keeps the 
   const menu = await seenOf("[data-is=Grace]", { step: "Open the menu of Grace" });
   assert.deepEqual([plain.by, menu], ["item", { ...plain, between: { after: ["Grace"], before: [] } }]);
   // A new first row: the second item of the list is Ada's now. Another member in Grace's place: it is that one's.
-  assert.deepEqual(await both(members("Zoe", "Ada", "Grace", "Alan"), menu), ['number 3 of the 4 without words stands after "Grace", and number 2 was found by its place', "found Ada"]);
-  assert.deepEqual(await both(members("Ada", "Zoe", "Alan"), menu), ['no text around those without words reads "Grace"', "found Zoe"]);
+  assert.deepEqual(await both(members("Zoe", "Ada", "Grace", "Alan"), menu), ['number 3 of the 4 without words that show its picture stands after "Grace", and number 2 was found by its place', "found Ada"]);
+  assert.deepEqual(await both(members("Ada", "Zoe", "Alan"), menu), ['no text around those without words that show its picture reads "Grace"', "found Zoe"]);
   assert.deepEqual(await both(members("Ada", "Grace", "Zoe"), menu), ["found Grace", "found Grace"]);
 });
 
@@ -291,7 +291,7 @@ test("what a step says of the list covers no row's text: its heading, in one pie
   await page.setContent(cards("Lamp", "Chair", "Desk"));
   const open = await seenOf("[data-is=Chair]", { step: "Open the menu of the Chair" });
   assert.deepEqual([open.under, open.between, await found(open)], ["Details", { after: ["Chair"], before: [] }, "found Chair"]);
-  assert.equal((await both(cards("Chair", "Lamp", "Desk"), open))[0], 'number 1 of the 3 without words stands after "Chair", and number 2 was found by its picture and its neighbours');
+  assert.equal((await both(cards("Chair", "Lamp", "Desk"), open))[0], 'number 1 of the 3 without words that show its picture stands after "Chair", and number 2 was found by its picture and its neighbours');
 });
 
 test("of several in one row that nothing tells apart, the first after the row's words keeps them and the others keep none: each is its number among them, as before", async () => {

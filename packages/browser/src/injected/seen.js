@@ -539,7 +539,7 @@ export const seen = (() => {
     const texts = [...kept.after.map((words) => ({ words, side: 'after', off: 0 })), ...kept.before.map((words) => ({ words, side: 'before', off: 1 }))];
     // The ones of those alike each text stands around, on its side. The last one left has no other to bound its block: the page is around it.
     const where = texts.map((t) => els.flatMap((_, k) => (stretches[k + t.off].some((run) => sameWords(t.words, run.t) && (els.length === 1 || blockOf(els, k).contains(run.node))) ? [k] : [])));
-    const those = d.name === '' ? 'without words' : 'that read ' + q(d.name);
+    const those = d.name === '' ? 'without words' + (picture ? ' that show its picture' : '') : 'that read ' + q(d.name);
     const i = where.findIndex((ks) => ks.some((k) => k !== at));
     if (i === -1) return where.some((ks) => ks.length > 0) ? found : { el: null, why: 'no text around those ' + those + ' reads ' + texts.map((t) => q(t.words)).join(' or ') };
     const said = 'number ' + (where[i].find((k) => k !== at) + 1) + ' of the ' + els.length + ' ' + those + ' stands ' + texts[i].side + ' ' + q(texts[i].words) + (where[i].includes(at) ? ' too' : '');
