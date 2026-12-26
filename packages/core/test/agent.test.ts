@@ -2816,3 +2816,22 @@ test("the reviewer is told of each recorded element whether the re-plan acted on
   assert.match(reviewerSees([click(header)], [click({ ...header, name: "Start free" }, { frame: [{ name: "Ad", nth: 1, of: 1 }] })]), /\nNo element the re-plan acted on is the one recorded action 1 names, or stands where it stood\.\n/);
   assert.doesNotMatch(reviewerSees([click(header)], [{ verb: "navigate", value: "/start" }]), /recorded action 1/);
 });
+
+test("of two controls without words the reviewer is told whether they show the same picture: the speaker under a reply stands where its thumbs-up stood", () => {
+  const click = clickOn;
+  // Under each reply of a chat a speaker and a thumbs-up without words, each the first of a list of two between the same named
+  // controls: what is kept of where the two stand is the same. The replies have changed places, and the step was planned again.
+  const pair = { nth: 1, of: 2, lists: 6, row: 1, after: "link Assistant", before: "button Regenerate", in: "main" };
+  const placed = { role: "button", in: "main", item: pair, between: { after: ["What is your favourite season?"], before: [] } };
+  const bare = (nth: number, shows?: string): Seen => ({ ...placed, name: "", after: "link Assistant", before: "button Regenerate", bare: { gap: nth, run: 9, nth, of: 10, ...(shows === undefined ? {} : { icon: shows, alike: 3 }) } });
+  const [THUMB, SPEAKER] = ["11io2e7", "1r3esb"];
+  const told = (was: Seen, now: Seen): string => /\nThe element re-planned action 1 acted on stands where the element of recorded action 1 stood \(the same kind of control, button, in item 1 of the same list\); (.+)\n/.exec(reviewerSees([click(was)], [click(now)]))?.[1] ?? "";
+  assert.equal(told(bare(8, THUMB), bare(5, THUMB)), "neither has words, and both show the same picture.");
+  // The speaker of that reply: its click heals a step that names the thumbs-up, where nothing says that it shows another picture.
+  assert.equal(told(bare(8, THUMB), bare(4, SPEAKER)), "neither has words, and the two show different pictures.");
+  // No digest is kept of what one of them shows (a button drawn by its style alone, a native app's row): nothing is said of pictures.
+  assert.equal(told(bare(8, THUMB), bare(5)), "neither has words.");
+  assert.equal(told(bare(8), bare(5)), "neither has words.");
+  // One of the two has words: what each reads, as for any other.
+  assert.equal(told(bare(8, THUMB), { ...placed, name: "Like" }), 'it reads "Like", and the recorded one read "".');
+});
