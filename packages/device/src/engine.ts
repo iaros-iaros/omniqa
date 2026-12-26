@@ -89,6 +89,8 @@ export function mapSnapshot(full: DeviceSnapshotResult, interactive: DeviceSnaps
     if (n.editable) element.value = n.value ?? "";
     if (n.checked !== undefined) element.checked = n.checked;
     if (n.enabled === false) element.enabled = false;
+    // A rect without area is no rect (`pointProblem`): no point on such a node is confirmed, and its row says no place.
+    if (n.rect !== undefined && n.rect.width > 0 && n.rect.height > 0) element.at = middle(n.rect);
     elements.push(element);
   }
   const lines: string[] = [];
