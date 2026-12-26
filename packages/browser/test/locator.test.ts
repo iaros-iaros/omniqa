@@ -242,6 +242,50 @@ test("`before` runs once the element takes the action and before the page hears 
   assert.equal(await page.locator("#size").evaluate((el: HTMLSelectElement) => el.value), "S", "nothing was chosen after the timeout");
 });
 
+/** An item of a list with a button that writes down which one it is. */
+const openItem = (is: string): string => `<li><button data-is="${is}" onclick="document.title = this.dataset.is">Open</button></li>`;
+
+test("`before` is given the very element the action is about to be done on: one that moves meanwhile stays the one, and where the page has put another in its place that one is found and given", async () => {
+  await page.goto("/second");
+  await page.setContent(`<ul>${openItem("one")}</ul>`);
+  const given: unknown[] = [];
+  /** Clicks the first button, where `then` is what the page does to its list between the first call and the click. */
+  const clickFirst = async (then: () => Promise<unknown>) => {
+    given.length = 0;
+    await page.locator("li:first-child button").click({ before: async (element) => given.push(await element.evaluate((el: HTMLElement) => el.dataset.is)) === 1 && then() });
+    return [...given, await page.title()];
+  };
+  assert.deepEqual(await clickFirst(() => page.evaluate((html: string) => document.querySelector("ul")?.insertAdjacentHTML("afterbegin", html), openItem("two"))), ["one", "one"]);
+  assert.deepEqual(await clickFirst(() => page.evaluate((html: string) => void ((document.querySelector("ul") as HTMLElement).innerHTML = html), openItem("three"))), ["two", "three", "three"]);
+});
+
+test("an element the page replaces while its caller's `before` runs is not the one acted on, whichever the action: the one in its place is found and given, and nothing goes to another field", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-replaced-"));
+  await writeFile(join(dir, "photo.png"), "png");
+  after(() => rm(dir, { recursive: true, force: true }));
+  await page.goto("/second");
+  type Options = { before: () => Promise<unknown> };
+  const control = page.locator("li > *");
+  for (const [what, html, act, then] of [
+    ["fill", "<input>", (o: Options) => control.fill("7", o), "7"],
+    ["selectOption", "<select><option>S</option><option>M</option></select>", (o: Options) => control.selectOption("M", o), "M"],
+    ["setInputFiles", '<input type="file">', (o: Options) => control.setInputFiles(join(dir, "photo.png"), o), "photo.png"],
+    ["press", "<input>", (o: Options) => control.press("7", o), "7"],
+    ["uncheck", '<input type="checkbox" checked>', (o: Options) => control.uncheck(o), "off"],
+    ["click", `<button onclick="this.value = 'clicked'">Go</button>`, (o: Options) => control.click(o), "clicked"],
+  ] as const) {
+    await page.setContent(`<input id="search" autofocus><ul><li>${html}</li></ul>`);
+    await page.locator("#search").evaluate((el: HTMLElement) => el.focus());
+    let calls = 0;
+    await act({ before: async () => ++calls === 1 && page.evaluate((again: string) => void ((document.querySelector("li") as HTMLElement).innerHTML = again), html) });
+    const state = await page.evaluate(() => {
+      const el = document.querySelector("li > *") as HTMLInputElement;
+      return [el.type === "file" ? el.files?.[0]?.name : el.type === "checkbox" ? (el.checked ? "on" : "off") : el.value, (document.getElementById("search") as HTMLInputElement).value];
+    });
+    assert.deepEqual([calls, ...state], [2, then, ""], what);
+  }
+});
+
 test("the call log of an action nobody asked anything before is Playwright's, line by line", async () => {
   await page.goto("/overlay");
   const message = await page.locator("#b").click({ timeout: 1_000 }).then(() => "clicked", (err: Error) => err.message);

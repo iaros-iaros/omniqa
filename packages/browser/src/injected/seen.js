@@ -296,11 +296,31 @@ export const seen = (() => {
     return set;
   }
   /**
+   * Whether the page itself says that a block is an item of a list: a list's `li`, a row of a table's body, and what a role says is
+   * the item of a list or a row of a table or a grid (one of its body: a row of column headers is none).
+   */
+  const marked = (e) => {
+    const role = e.getAttribute('role'), p = e.parentElement;
+    if (role === 'listitem') return true;
+    if (role === 'row') return !!e.closest('[role="table"],[role="grid"],[role="treegrid"]') && !e.querySelector('[role="columnheader"]');
+    return !!p && ((e.tagName === 'LI' && (p.tagName === 'UL' || p.tagName === 'OL')) || (e.tagName === 'TR' && p.tagName === 'TBODY'));
+  };
+  /**
    * The list it is one of: the nearest block several of whose children hold a row of its role each, and, where others on the page
    * read as it does, one of them in another child. The two buttons of a table's cell are no list of the rows: the next Remove is a
    * row away. What holds a row of the role is marked once a look, and a block's items are counted once.
+   * `lone`, for a step that names a place: an only item is a list of one where the page itself says that it is an item of a list
+   * (`marked`), the nearest of the two. A second project that comes is then the first or the last of that list, and the one that
+   * was there is not found by its words in its place. The blocks around such a list are not asked: a side bar and the content
+   * hold a link each, and so do the sections of one project and of one team.
+   * ponytail: a lone card built of plain elements is no list of one, and a step by place on it is kept as before: by its words,
+   * or by its place among the blocks around it where those hold a control each. What a second card would stand beside (the
+   * block around it), if a product's lists of one are built so. And cards that hold a list of one each look as those sections
+   * do: the step counts the card's own list, and under a heading of its own that card is found again wherever it stands, not
+   * the card that stands first. What tells the two apart is not on the page (which of them the step's words count), so an
+   * executor would have to say it, if a product's cards are built so.
    */
-  function listIn(ctx, el, role, roleEls, twinKey, twinEls) {
+  function listIn(ctx, el, role, roleEls, twinKey, twinEls, lone) {
     const holds = holdsOf(ctx, 'role ' + role, roleEls);
     const twins = twinEls.length > 1 ? holdsOf(ctx, 'twin ' + role + ' ' + twinKey, twinEls) : null;
     for (let c = el, p = c.parentElement; p; c = p, p = p.parentElement) {
@@ -314,6 +334,7 @@ export const seen = (() => {
         per.set(key, entry);
       }
       if (entry.items.length >= 2 && (!twins || entry.items.some((x) => x !== c && twins.has(x)))) return { parent: p, items: entry.items, index: entry.at.get(c) };
+      if (lone && entry.items.length === 1 && marked(c)) return { parent: p, items: entry.items, index: 0 };
       if (p === document.body) break;
     }
     return null;
@@ -332,13 +353,17 @@ export const seen = (() => {
     for (const r of same) if (r.name !== '') { const k = K(r.name); const g = by.get(k); if (g) g.push(r.el); else by.set(k, [r.el]); }
     return by;
   }
-  /** The lists the rows of one role stand in, in reading order: each with the heading it is under, the part of the page it is in and the named rows before its first item and after its last. */
-  function listsOf(ctx, same, role) {
+  /**
+   * The lists the rows of one role stand in, in reading order: each with the heading it is under, the part of the page it is in and
+   * the named rows before its first item and after its last. `lone`: the lists of one among them, as a step that names a place
+   * counts them.
+   */
+  function listsOf(ctx, same, role, lone) {
     const roleEls = same.map((r) => r.el);
     const by = twinsBy(same);
     const met = new Map();
     for (const r of same) {
-      const li = listIn(ctx, r.el, role, roleEls, K(r.name), r.name === '' ? [] : by.get(K(r.name)));
+      const li = listIn(ctx, r.el, role, roleEls, K(r.name), r.name === '' ? [] : by.get(K(r.name)), lone);
       if (!li || met.has(li.items)) continue;
       let j = before(ctx, li.items[0]) - 1;
       while (j >= 0 && ctx.all[j].name === '') j--;
@@ -386,10 +411,11 @@ export const seen = (() => {
 
   /**
    * The description of the row `i` of a look: its words, what tells it from others that read the same, and the item of the list
-   * it is in, where it is in one. `place`: that item is what a lookup goes by, and there is no description where it is in no list.
+   * it is in, where it is in one. `by`: that item is what a lookup goes by, counted from the start of its list (`place`) or from its
+   * end (`end`), and there is no description where it is in no list.
    * `named`: whether the step's words cover a text (`namedBy`), where there is a step.
    */
-  function describeAt(ctx, i, place, named) {
+  function describeAt(ctx, i, by, named) {
     const all = ctx.all;
     const me = all[i], el = me.el;
     const same = all.filter((r) => r.role === me.role);
@@ -407,7 +433,8 @@ export const seen = (() => {
     // of control its rows are, as a lookup by its item finds it.
     const kin = same.filter((r) => typeOf(r.el) === type);
     const twins = me.name === '' ? [] : kin.filter((r) => K(r.name) === K(me.name));
-    const own = listIn(ctx, el, me.role, roleEls, K(me.name), me.name === '' ? [] : same.filter((r) => K(r.name) === K(me.name)).map((t) => t.el));
+    const reading = me.name === '' ? [] : same.filter((r) => K(r.name) === K(me.name)).map((t) => t.el);
+    const own = listIn(ctx, el, me.role, roleEls, K(me.name), reading);
     // Where nothing but its number tells it from those alike: the texts around it that the step's words cover, which say on a
     // later run whether the one at its number is still the step's row.
     const around = (alike) => {
@@ -462,25 +489,37 @@ export const seen = (() => {
       if (b.length > 0) t.beside = b;
       else if (scoped.length > 1) around(twins);
     }
-    const lists = own ? listsOf(ctx, same, me.role) : [];
-    const mine = own && lists.find((l) => l.items === own.items);
-    if (!mine) return place ? null : d;
-    const item = own.items[own.index];
+    // A place is counted in the lists as a step that names one counts them, an only item among them; what is kept by words is not.
+    const its = by ? listIn(ctx, el, me.role, roleEls, K(me.name), reading, true) : own;
+    const lists = its ? listsOf(ctx, same, me.role, !!by) : [];
+    const mine = its && lists.find((l) => l.items === its.items);
+    if (!mine) return by ? null : d;
+    const item = its.items[its.index];
     const inside = same.filter((r) => item === r.el || item.contains(r.el));
-    d.item = { nth: own.index + 1, of: own.items.length, lists: lists.filter((l) => K(l.under) === K(mine.under) && l.in === mine.in).length, row: inside.findIndex((r) => r.el === el) + 1, after: mine.after, before: mine.before };
+    d.item = { nth: its.index + 1, of: its.items.length, lists: lists.filter((l) => K(l.under) === K(mine.under) && l.in === mine.in).length, row: inside.findIndex((r) => r.el === el) + 1, after: mine.after, before: mine.before };
     if (mine.under !== undefined) d.item.under = mine.under;
     if (mine.in !== undefined) d.item.in = mine.in;
-    if (place) d.by = 'place';
+    if (by) d.by = 'place';
+    // The last item of several is the fourth and the last, and an executor answers now and then that "the last message" counts from
+    // the start: its place keeps both counts there, for a lookup to refuse where they point at two items. An only item is its
+    // list's first and its last, and is kept as it was said to count.
+    // ponytail: so "the fourth message" of exactly four, "the second chat" of two and "the first project" after a tile that makes a
+    // new one are planned again once their list is longer or shorter. The step's own words (a number or "first" against "last",
+    // "newest", "latest") would tell which count is meant, if a suite counts to the end of its lists.
+    if (by === 'end') d.item.from = 'end';
+    else if (by && its.items.length > 1 && its.index === its.items.length - 1) d.item.from = 'both';
     return d;
   }
 
   /**
    * What is kept of an element when a step is recorded; null for an element that is no control of the page as a user sees it.
-   * `o.by === "place"`: the step's words name a place (the first, the last), so the item of its list is what a lookup goes by,
-   * whatever stands there reads, and null where it is in none. Left to itself, an element is found by its words, and by the item
-   * it is in (`by: "item"`) only where its words do not find it again on the page as it is and its item does: one of many controls
-   * without a word that look the same. The item of its list is kept either way: it says where an element stood once its words
-   * have changed.
+   * `o.by`: the step's words name a place, counted from the start of a list (`place`: the first) or from its end (`end`: the last),
+   * so the item of its list is what a lookup goes by, whatever stands there reads, and null where it is in none. The last item of
+   * several that is said to count from the start keeps both counts, and an only item is a list of one where the page marks it as an
+   * item.
+   * Left to itself, an element is found by its words, and by the item it is in (`by: "item"`) only where its words do not find it
+   * again on the page as it is and its item does: one of many controls without a word that look the same. The item of its list is
+   * kept either way: it says where an element stood once its words have changed.
    * `o.around`: an element that is no control itself is the control around it (the words inside a card, which an earlier
    * version's recording kept in the card's place), and there is no description where what would be kept does not find that
    * control on the page as it is.
@@ -496,8 +535,8 @@ export const seen = (() => {
     const i = el ? ctx.index.get(el) : undefined;
     if (i === undefined) return null;
     const made = () => {
-      if (o.by === 'place') return describeAt(ctx, i, true);
-      const { between, ...d } = describeAt(ctx, i, false, o.step ? namedBy(o.step) : undefined);
+      if (o.by) return describeAt(ctx, i, o.by);
+      const { between, ...d } = describeAt(ctx, i, undefined, o.step ? namedBy(o.step) : undefined);
       const own = find(d);
       // Found by what it shows or by what stands beside it; one that only its number finds is kept by its item where it is in a list.
       const placed = { ...d, by: 'item' };
@@ -510,7 +549,8 @@ export const seen = (() => {
 
   /**
    * The one element a description means on the page as it is (`el`, and `how` it was found), or `why` there is none. A
-   * description `by: "place"` names the item at its place of the same list, whatever stands there reads; one `by: "item"` the
+   * description `by: "place"` names the item at its place of the same list, whatever stands there reads: at its number, or as far
+   * from the last item as it was (`item.from: "end"`), or both where the two are one item (`both`). One `by: "item"` names the
    * control in that item that reads as it did, or has no words as it had none, while the list has as many items as it had: a
    * picture that has become "Delete" is another control, and its words are what a deny list is asked. Of several alike, the one
    * found is held to the texts its recording keeps around it (`between`).
@@ -556,17 +596,22 @@ export const seen = (() => {
       if (!d.item) return miss('no place was recorded');
       // The kind of control is asked of what stands there, not of the list: a form's fields are a list of several kinds.
       const ofRole = all.filter((r) => r.role === d.role);
-      const fit = listsOf(ctx, ofRole, d.role).filter((l) => sameWords(d.item.under, l.under) && sameWords(d.item.in, l.in));
+      // A place is looked for in the lists it was counted in: an only item that the page marks as one is a list of one to it.
+      const fit = listsOf(ctx, ofRole, d.role, d.by === 'place').filter((l) => sameWords(d.item.under, l.under) && sameWords(d.item.in, l.in));
       const anchored = fit.filter((l) => sameWords(d.item.after, l.after) && sameWords(d.item.before, l.before));
       // The only list under its heading, as it was when recorded; or the one that stands between the same two named rows. Its number
       // among several is no proof, and one neighbour is none either: sections change places.
       const list = fit.length === 1 && d.item.lists === 1 ? fit[0] : anchored.length === 1 ? anchored[0] : null;
       if (!list) return miss(fit.length + ' lists where its list was, ' + d.item.lists + ' when recorded');
+      // ponytail: the list as it is at this look, and one that is still being filled has a first and a last item too. A locator that
+      // acts by a place waits for it to stand still (`stood`); an item that comes later than that is not waited for.
       // Of one that nothing tells from the others, its number says which only while the list is as long as it was: with a new first
-      // item every item is another. A step that names a place means the item at its number, whatever the list holds.
-      if (d.by === 'item' && list.items.length !== d.item.of) return miss('its list has ' + list.items.length + ' items, ' + d.item.of + ' when recorded');
-      const item = list.items[d.item.nth - 1];
-      if (!item) return miss('its list has ' + list.items.length + ' items, and it was item ' + d.item.nth);
+      // item every item is another. A step that names a place means the item at its place, whatever the list holds; where it may
+      // count from either end, that is one item only in a list as long as it was.
+      if ((d.by === 'item' || d.item.from === 'both') && list.items.length !== d.item.of) return miss('its list has ' + list.items.length + ' items, ' + d.item.of + ' when recorded');
+      const end = d.item.from === 'end', back = d.item.of - d.item.nth;
+      const item = list.items[end ? list.items.length - 1 - back : d.item.nth - 1];
+      if (!item) return miss('its list has ' + list.items.length + ' items, and it was item ' + (end ? back + 1 + ' from the end' : d.item.nth));
       const inside = ofRole.filter((r) => item === r.el || item.contains(r.el));
       const named = inside.filter((r) => sameWords(d.name, r.name));
       const [r, how] = inside.length === 1 ? [inside[0], 'its place'] : d.name !== '' && named.length === 1 ? [named[0], 'its place, then its words'] : [inside[d.item.row - 1], 'its place, then its place in the item'];
@@ -687,5 +732,18 @@ export const seen = (() => {
   const hold = (el) => { kept.set(++last, new WeakRef(el)); return last; };
   const held = (id) => { const el = kept.get(id) && kept.get(id).deref(); return el && el.isConnected ? el : null; };
 
-  return { rows, describe, find, describeFrame, findFrame, hold, held };
+  // Of each locator that waits for a place to stand still: the element its last look found there, when that was, and for how many ms on end it had been that one.
+  const places = new Map();
+  /**
+   * Whether `el`, what a look finds at a place, has stood there for `still.ms` on end, as the looks of the locator `still.id` tell.
+   * The time between two looks counts for 100 ms at most: a page that was busy meanwhile had none for the next item of its list.
+   */
+  function stood(still, el) {
+    const was = places.get(still.id), at = performance.now();
+    const ms = was && was.el === el ? was.ms + Math.min(at - was.at, 100) : 0;
+    places.set(still.id, { el, at, ms });
+    return ms >= still.ms;
+  }
+
+  return { rows, describe, find, describeFrame, findFrame, hold, held, stood };
 })();

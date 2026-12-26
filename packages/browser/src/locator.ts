@@ -9,7 +9,7 @@ export type Step =
   | { kind: "label" | "placeholder" | "text"; text: Pattern; exact?: boolean }
   | { kind: "testid"; attribute: string; value: string }
   | { kind: "nth"; index: number }
-  | { kind: "seen"; seen: Seen | SeenFrame; frame?: true }
+  | { kind: "seen"; seen: Seen | SeenFrame; frame?: true; still?: { ms: number; id: number } }
   | { kind: "held"; id: number }
   | { kind: "frame"; selector: string }
   | { kind: "frame"; seen: SeenFrame };
@@ -71,6 +71,9 @@ export function describeSteps(steps: Step[]): string {
     .join(".");
 }
 
+/** The last number given to a locator that waits for a place to stand still: each goes by its own looks. */
+let waiting = 0;
+
 /** The query steps shared by pages, frames, frame locators and locators. */
 export abstract class QueryRoot {
   abstract readonly frame: FrameBase;
@@ -104,9 +107,14 @@ export abstract class QueryRoot {
     return this.#with({ kind: "text", text: pattern(text), ...(o.exact === undefined ? {} : { exact: o.exact }) });
   }
 
-  /** The one element a description of what a user sees means on the page as it is (injected/seen.js); none where the description fits none or several. */
-  getBySeen(seen: Seen): Locator {
-    return this.#with({ kind: "seen", seen });
+  /**
+   * The one element a description of what a user sees means on the page as it is (injected/seen.js); none where the description
+   * fits none or several. `still`: of a description by a place, whatever stands there, and only once this locator has found the
+   * same element there for that many ms on end, whether it is asked or acts: a list that is still being filled has a first and a
+   * last item at every look.
+   */
+  getBySeen(seen: Seen, o: { still?: number } = {}): Locator {
+    return this.#with({ kind: "seen", seen, ...(o.still === undefined ? {} : { still: { ms: o.still, id: ++waiting } }) });
   }
 
   /** The iframe a description of a frame means (`Locator.seenFrame`): the element itself, where `frameLocator` is what it shows. */
@@ -145,12 +153,12 @@ const describeStates = (states: string[]): string => (states.length === 1 ? (sta
 type Act = (handle: ElementLike, attempt: number, note: (line: string) => void, deadline: Deadline) => Promise<"done" | string | undefined>;
 /**
  * What an action is given: its time, and what its caller does right `before` it (a replay counts the page's elements), once the element
- * is there and in the states the action waits for. An attempt that fails (a covered element) is made again, and so is the call: the
- * last one is the one the action followed.
+ * is there and in the states the action waits for. It is given that element, the very one the action is then done on. An attempt that
+ * fails (a covered element, one that left the page) is made again, and so is the call: the last one is the one the action followed.
  */
 interface Acting<Time = number> {
   timeout?: Time;
-  before?: () => Promise<unknown>;
+  before?: (element: ElementLike) => Promise<unknown>;
 }
 
 /** The elements a query resolves to in the frame it ends in; null when a frameLocator's iframe is not there (or lives beyond the driver's reach). */
@@ -220,9 +228,11 @@ export class Locator extends QueryRoot {
    */
   async #retry(api: string, timeout: number | Deadline | undefined, log: string[], step: (deadline: Deadline, attempt: number) => Promise<boolean>): Promise<void> {
     const deadline = timeout instanceof Deadline ? timeout : new Deadline(timeout ?? this.#timeout);
+    // A place that has to stand still is looked at as often as that is counted: 100 ms between two looks at most (`stood` of seen.js).
+    const most = this.steps.some((s) => s.kind === "seen" && s.still !== undefined) ? 100 : Infinity;
     const work = async (): Promise<void> => {
       for (let attempt = 0; ; attempt++) {
-        if (attempt > 0) await sleep(WAITS[Math.min(attempt - 1, WAITS.length - 1)] as number);
+        if (attempt > 0) await sleep(Math.min(most, WAITS[Math.min(attempt - 1, WAITS.length - 1)] as number));
         try {
           if (await step(deadline, attempt)) return;
         } catch (err) {
@@ -343,13 +353,13 @@ export class Locator extends QueryRoot {
 
   /**
    * What a user sees of the one element, to find it again by (`getBySeen`); null for an element that is no control of the page as
-   * a user sees it. `by: "place"`: the item of its list is what is kept, and null where it is in no list. `around`: of an
-   * element that is no control itself, the control around it; and null where what would be kept does not find that control
-   * on the page as it is (one of several that nothing tells apart): for a caller that replaces what it had by this. `step`: the
-   * words of the step that acts on it: of one of several alike that nothing beside it tells apart, the texts around it that
-   * those words cover are kept too.
+   * a user sees it. `by`: the item of its list is what is kept, counted from the list's start (`place`; the last of several
+   * keeps both counts) or from its end (`end`), and null where it is in no list. `around`: of an element that is no control itself,
+   * the control around it; and null where what would be kept does not find that control on the page as it is (one of several that
+   * nothing tells apart): for a caller that replaces what it had by this. `step`: the words of the step that acts on it: of one of
+   * several alike that nothing beside it tells apart, the texts around it that those words cover are kept too.
    */
-  async seen(o: { by?: "place"; around?: boolean; step?: string; timeout?: number } = {}): Promise<Seen | null> {
+  async seen(o: { by?: "place" | "end"; around?: boolean; step?: string; timeout?: number } = {}): Promise<Seen | null> {
     return (await this.#one("locator.seen", o.timeout, "(el, o, injected) => injected.seen.describe(el, o)", { ...(o.by === undefined ? {} : { by: o.by }), ...(o.step === undefined ? {} : { step: o.step }), around: o.around === true }, false)).value as Seen | null;
   }
 
@@ -364,7 +374,7 @@ export class Locator extends QueryRoot {
    * once, with no waiting: a page on its way to another document has no answer but that.
    */
   async missing(): Promise<string | null> {
-    const why = "function (injected, steps) { const els = injected.query(document, steps); if (els.length === 1) return null; const last = steps[steps.length - 1]; const found = last && last.kind === 'seen' ? (last.frame === true ? injected.seen.findFrame(last.seen) : injected.seen.find(last.seen)) : null; return found === null ? els.length + ' elements' : (found.why || 'it is outside of what it is looked for in'); }";
+    const why = "function (injected, steps) { const els = injected.query(document, steps); if (els.length === 1) return null; const last = steps[steps.length - 1]; const found = last && last.kind === 'seen' ? (last.frame === true ? injected.seen.findFrame(last.seen) : injected.seen.find(last.seen)) : null; return found === null ? els.length + ' elements' : (found.why || (last.still ? 'its list is still changing: nothing has stood at its place for ' + last.still.ms + ' ms on end' : 'it is outside of what it is looked for in')); }";
     try {
       let frame = this.frame;
       let steps = this.steps;
@@ -409,26 +419,33 @@ export class Locator extends QueryRoot {
   /**
    * Playwright's action loop: resolve the one element (strict), check `states` in-page (`checkElementStates`, stability included),
    * call the caller's `before`, run `act`; a miss, a missing state or an outcome line is logged and the attempt retried at
-   * Playwright's cadence until the timeout.
+   * Playwright's cadence until the timeout. The log's last such line is why the time ran out: `replay` of the web engine reads there
+   * that there was no element to act on.
    */
   async #action(name: string, o: Acting<number | Deadline>, states: string[], act: Act, api = `locator.${name}`): Promise<void> {
-    const log = [`waiting for ${describeSteps(this.steps)}`];
-    let lastLine = "";
+    const looking = `waiting for ${describeSteps(this.steps)}`;
+    const log = [looking];
+    let lastLine = looking;
     const note = (line: string): void => {
       if (line !== lastLine) log.push(line);
       lastLine = line;
     };
     await this.#retry(api, o.timeout, log, async (deadline, attempt) => {
       const resolved = await this.#resolve();
-      if (resolved === null) return false;
+      if (resolved === null) {
+        note(looking);
+        return false;
+      }
       const found = await resolved.frame.callInjected(`function (injected, steps) { const els = injected.query(document, steps); if (els.length !== 1) return els.length === 0 ? "__none__" : "__many__:" + els.length; return els[0]; }`, [resolved.steps]);
       const marker = typeof found.value === "string" ? found.value : "";
       if (marker.startsWith("__many__:")) throw new Error(`${api}: Error: strict mode violation: ${describeSteps(this.steps)} resolved to ${marker.slice(9)} elements`);
       const handle = found.asElement();
       if (marker === "__none__" || handle === null) {
         await found.dispose();
+        note(looking);
         return false;
       }
+      const attached = () => handle.evaluate((element: Element) => element.isConnected);
       note(attempt === 0 ? `attempting ${name} action` : `retrying ${name} action`);
       try {
         if (states.length > 0) {
@@ -449,12 +466,19 @@ export class Locator extends QueryRoot {
         // ponytail: a click still scrolls to its element and looks what is at its point after this; what the page does in those
         // milliseconds is after the call. Call it right before the events if that is ever taken for what the click did.
         if (o.before !== undefined) {
-          await o.before();
+          await o.before(handle);
           if (deadline.passed) return false;
+          // The page may have put another element in its place meanwhile. A click finds that out by itself; a value would be typed into
+          // whatever has the focus, and a choice made where nobody sees it.
+          if (!(await attached())) {
+            note("element is not attached to the DOM");
+            return false;
+          }
         }
         const outcome = await act(handle, attempt, note, deadline);
         if (outcome === "done") return true;
-        if (outcome !== undefined) note(outcome);
+        // One that left while it was acted on has no box to click either: that it left is why.
+        if (outcome !== undefined) note((await attached()) ? outcome : "element is not attached to the DOM");
         return false;
       } finally {
         await handle.dispose();

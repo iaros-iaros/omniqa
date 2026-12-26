@@ -272,8 +272,8 @@ export abstract class FrameBase {
     return new Locator(this, []).getByText(text, o);
   }
 
-  getBySeen(seen: Seen): Locator {
-    return new Locator(this, []).getBySeen(seen);
+  getBySeen(seen: Seen, o?: { still?: number }): Locator {
+    return new Locator(this, []).getBySeen(seen, o);
   }
 
   getFrameBySeen(frame: SeenFrame): Locator {
@@ -508,8 +508,8 @@ export abstract class PageBase {
     return this.mainFrame().getByText(text, o);
   }
 
-  getBySeen(seen: Seen): Locator {
-    return this.mainFrame().getBySeen(seen);
+  getBySeen(seen: Seen, o?: { still?: number }): Locator {
+    return this.mainFrame().getBySeen(seen, o);
   }
 
   getFrameBySeen(frame: SeenFrame): Locator {
