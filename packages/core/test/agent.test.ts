@@ -896,6 +896,23 @@ test("words the page showed before the step, and shows still when the assert beg
   assert.deepEqual([native.ended, once.ended], ["passed", "passed"]);
 });
 
+test("a verifier that is asked about words that stood on the page before the step is told so, and on no other run", async () => {
+  // Measured with a real model on a chat that keeps the reply of the run before: asked whether "the assistant answered the question",
+  // it took that reply for the answer in 12 looks of 13, and in none of 33 once it was told.
+  const data = talked(SAID);
+  const told = `Claim: ${REPLY}\nBefore the step: the page already showed ${JSON.stringify(SAID)} before the step that this claim follows was done. Those words were there without the step and prove nothing of the claim: it holds only when something else on the page proves it, which may be the same words a second time.\nScreenshot: `;
+  const asked = await chat(repeating(9_000), { data, around: null, replies: 2 });
+  assert.deepEqual([asked.ended, asked.looks.length > 1, asked.looks.filter((look) => !look.prompt.startsWith(told)).length], ["passed", true, 0], asked.looks[0]!.prompt.slice(0, 400));
+  // With replay off the verifier judges every run, and is told on such a one too.
+  const every = await chat(repeating(9_000), { data, around: null, replies: 2, replay: false });
+  assert.deepEqual([every.ended, every.looks.length > 1, every.looks.filter((look) => !look.prompt.startsWith(told)).length], ["passed", true, 0]);
+  // Not on a first run, which has no recorded words; not where the recorded words did not stand there; not where nothing is counted.
+  const first = await chat(repeating(9_000), { around: null, replies: 2 });
+  const gone = await chat(TALK, { data: talked("Reply: on Mondays"), around: null });
+  const native = await chat(repeating(9_000), { data, around: null, replies: 2, counts: false, replay: false });
+  for (const [name, run] of Object.entries({ first, gone, native })) assert.deepEqual([run.ended, run.looks.length > 0, run.looks.some((look) => look.prompt.includes("Before the step"))], ["passed", true, false], name);
+});
+
 test("an assert without a timeout asks and answers what it always did, and a proof it cannot count is none", async () => {
   const now = { around: "div.left", steps: (agent: Agent) => agent.do(SEND).then(() => agent.assert(REPLY)) };
   const a = await chat(moments([-1, "Hello", "div.left"], [0, "Reply", "div.left div.left"]), now);

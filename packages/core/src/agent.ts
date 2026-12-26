@@ -681,8 +681,10 @@ export function askPrompt(question: string, hits: Hit[]): string {
 }
 
 /** `screenshot` is the size of the screenshot sent along, stated where the verifier answers a point in its pixels. */
-export function verifierPrompt(claim: string, snapshot: Snapshot, screenshot?: { width: number; height: number }): string {
-  return [`Claim: ${claim}`, ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]), ...pageSection(snapshot)].join("\n");
+/** `earlier`: the recorded words of a result that is waited for, which the page showed before the step and shows still: the verifier is told that they prove nothing. */
+export function verifierPrompt(claim: string, snapshot: Snapshot, screenshot?: { width: number; height: number }, earlier?: string): string {
+  const before = earlier === undefined ? [] : [`Before the step: the page already showed ${JSON.stringify(earlier)} before the step that this claim follows was done. Those words were there without the step and prove nothing of the claim: it holds only when something else on the page proves it, which may be the same words a second time.`];
+  return [`Claim: ${claim}`, ...before, ...(screenshot === undefined ? [] : [`Screenshot: ${screenshot.width} × ${screenshot.height} pixels`]), ...pageSection(snapshot)].join("\n");
 }
 
 const NEEDS_REF = new Set<Decision["verb"]>(["click", "fill", "select", "check", "upload"]);
@@ -1429,7 +1431,11 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         const at = Date.now();
         const said = await models.complete<Verification>("executor", {
           system: withProduct(`${VERIFIER_SYSTEM}${counted === undefined ? "" : `\n${VERIFIER_POINT}`}${platformLine}`),
-          prompt: verifierPrompt(claim, snapshot, counted === undefined ? undefined : pngSize(shot.png)),
+          // Words that stood there before the step are named to the verifier, which sees the page as it is and nothing of what it was:
+          // asked whether "the assistant answered the question", a model took the reply of the run before for the answer (in 12 looks
+          // of 13 on a made-up chat, and in none of 33 once it was told).
+          // ponytail: a first run has no recorded words and is told nothing; its own quote held against the page before the step is the upgrade.
+          prompt: verifierPrompt(claim, snapshot, counted === undefined ? undefined : pngSize(shot.png), wasThere ? recorded?.evidence : undefined),
           schema: counted === undefined ? VERIFICATION_SCHEMA : POINTED_SCHEMA,
           images: [shot.png],
         });
