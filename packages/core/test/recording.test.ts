@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appearedText, converted, convertedAt, describeAction, describeEvidence, describeSeen, elementName, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, onElement, openRecording, readAppeared, recordingPath, samePlace, sameSeen, stepKey, type Action, type DoEntry, type Seen } from "../src/recording.ts";
+import { appearedText, converted, convertedAt, describeAction, describeEvidence, describeSeen, elementName, endShown, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, onElement, openRecording, readAppeared, recordingPath, samePlace, sameSeen, settled, stepKey, type Action, type DoEntry, type Seen } from "../src/recording.ts";
 
 test("stepKey is the step index plus a stable short hash of the English", () => {
   const key = stepKey(0, "add to cart");
@@ -278,6 +278,9 @@ test("an action is said in a user's words: the element's role and words, the wor
   assert.equal(describeAction({ verb: "click", seen: LAST }), 'click link "Parking", the last item of its list under "Messages"');
   assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, nth: 3, from: "end" } } }), 'click link "Parking", item 2 from the end of its list under "Messages"');
   assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, from: "both" } } }), 'click link "Parking", item 4 and the last of its list under "Messages"');
+  // One before the last that keeps both counts is said by both, as the last is: its step may have counted from either end.
+  assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, nth: 3, from: "both" } } }), 'click link "Parking", item 3 and item 2 from the end of its list under "Messages"');
+  assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, nth: 1, from: "both" } } }), 'click link "Parking", item 1 and item 4 from the end of its list under "Messages"');
   assert.equal(describeAction({ verb: "fill", seen: { role: "textbox", type: "input:email", name: "Email" }, value: "ada@example.com" }), 'fill textbox "Email" = "ada@example.com"');
   // For a reader that has to tell it from a look-alike: where it stands, too.
   assert.equal(describeSeen(PAY, true), 'button "Pay now" (under "Checkout", in main)');
@@ -361,9 +364,62 @@ test("two descriptions are one element where they are the same, or where each is
   // One that keeps both counts is the fourth and the last: the last of five is the one, the fourth of five the other, and neither is both.
   const both: Seen = { ...LAST, item: { ...FOURTH, from: "both" } };
   assert.deepEqual([sameSeen(both, { ...LAST, name: "Lunch" }), sameSeen(both, newest), sameSeen(both, { ...newest, item: { ...newest.item!, nth: 4 } })], [true, false, false]);
+  // The place is the item of its list: what stands over its element (the heading of the card before it) is another text on another day.
+  assert.deepEqual([sameSeen(LAST, { ...newest, under: "Slides" }), sameSeen(LAST, { ...newest, under: "Slides", item: { ...newest.item!, under: "Drafts" } }), sameSeen({ ...FIRST, by: "place" }, { ...FIRST, under: "Gemini", by: "place" })], [true, false, true]);
+  // One kept by its words under another heading is another element, as before.
+  assert.equal(samePlace(FIRST, { ...FIRST, name: "Skylab", under: "Archive" }), false);
   // Which end counts is the recording's to say: a recorded fourth is the fourth, though a step calls it the second to last today.
   const fourth: Seen = { ...LAST, item: FOURTH };
   assert.deepEqual([sameSeen(fourth, newest), sameSeen(fourth, { ...newest, item: { ...newest.item!, nth: 4 } })], [false, true]);
+});
+
+/** A click on the message at `nth` of `of`, kept as a place is with the end it counts from. */
+const at = (nth: number, of: number, from?: "end" | "both", more: Partial<Seen> = {}): Action => ({ verb: "click", seen: { ...LAST, name: `Message ${nth}`, item: { ...FOURTH, nth, of, ...(from === undefined ? {} : { from }) }, ...more } });
+/** The end the one planned action is kept by once the recorded ones have settled it: `both` where they have not. */
+const endOf = (recorded: Action[], planned: Action): string => settled(recorded, [planned])[0]?.seen?.item?.from ?? "start";
+/** The same place in a list of cards: `under` is the heading over the card's link, `heading` the list's own. */
+const cardAt = (nth: number, of: number, from: "end" | "both" | undefined, under: string, heading = "Messages"): Seen => ({ ...(at(nth, of, from).seen as Seen), under, item: { ...FOURTH, nth, of, under: heading, as: "block", ...(from === undefined ? {} : { from }) } });
+const cards = (was: Seen, now: Seen): string => endOf([{ verb: "click", seen: was }], { verb: "click", seen: now });
+
+test("a place that kept both counts is settled by the step planned on a list of another length: the item that plan acts on is as far from one end as the recorded one was, and that end alone is kept", () => {
+  // Recorded on four messages as the third, which was the second to last: a fifth message has come since.
+  const third = at(3, 4, "both");
+  assert.equal(endOf([third], at(4, 5, "both")), "end", "the plan acts on the second to last once more");
+  assert.equal(endOf([third], at(3, 5, "both")), "start", "the plan acts on the third once more");
+  assert.equal(endOf([third], at(2, 5, "both")), "both", "another item: neither count is shown");
+  assert.equal(endOf([third], at(3, 4, "both")), "both", "a list as long as it was shows nothing: the two counts are one item");
+  // One message fewer; and the last of four, of which `the last` and `the fourth` may have been meant.
+  assert.deepEqual([endOf([third], at(2, 3, "both")), endOf([third], at(3, 3, "both"))], ["end", "start"]);
+  assert.deepEqual([endOf([at(4, 4, "both")], at(5, 5, "both")), endOf([at(4, 4, "both")], at(4, 5, "both"))], ["end", "start"]);
+  // The first of four that was said to count from the end.
+  assert.deepEqual([endOf([at(1, 4, "both")], at(1, 5, "both")), endOf([at(1, 4, "both")], at(2, 5, "both"))], ["start", "end"]);
+  // Nothing but the end changes, and the other actions of the step stay as they are.
+  const scroll: Action = { verb: "scroll", value: "down" };
+  assert.deepEqual(settled([scroll, third], [scroll, at(4, 5, "both"), scroll]), [scroll, at(4, 5, "end"), scroll]);
+  assert.deepEqual(settled([third], [at(3, 5, "both")])[0]?.seen?.item, { ...FOURTH, nth: 3, of: 5 });
+  // What the plan's own answer says of its end stands; so does an action by its words, and one on another kind of control.
+  assert.deepEqual([endOf([third], at(4, 5, "end")), endOf([third], at(3, 5))], ["end", "start"]);
+  assert.equal(endOf([third], at(4, 5, "both", { role: "button" })), "both");
+  assert.equal(endOf([third], { verb: "check", seen: at(4, 5, "both").seen as Seen }), "both");
+  assert.deepEqual(settled([third], [{ verb: "click", seen: PAY }]), [{ verb: "click", seen: PAY }]);
+  assert.equal(endOf([third], { ...at(4, 5, "both"), frame: [{ name: "Chat", nth: 1, of: 1 }] }), "both", "in another frame it is another list");
+  assert.equal(endOf([third], at(4, 5, "both", { item: { ...FOURTH, nth: 4, of: 5, from: "both", under: "Archive" } })), "both", "and so is the list under another heading");
+  // A recording that kept one count alone settles nothing. Of two recorded places, the one the plan's place shares a count with
+  // settles it, and nothing does where it shares one with each: the third of five is the third once more, and the second's place from the end.
+  assert.deepEqual([endOf([at(3, 4)], at(4, 5, "both")), endOf([at(3, 4, "end")], at(3, 5, "both"))], ["both", "both"]);
+  assert.deepEqual([endOf([third, at(2, 4, "both")], at(4, 5, "both")), endOf([third, at(2, 4, "both")], at(3, 5, "both")), endOf([third, third], at(4, 5, "both"))], ["end", "both", "end"]);
+  // A list of cards that have a heading each: the heading over a card's link is the card's before it, another one once the list
+  // has changed, and no part of the place. A heading that says how many its list holds is the same heading under another number.
+  assert.equal(cards(cardAt(3, 4, "both", "Slides"), cardAt(4, 5, "both", "Parking")), "end");
+  assert.equal(cards(cardAt(3, 4, "both", "Slides", "Messages (4)"), cardAt(4, 5, "both", "Parking", "Messages (5)")), "end");
+  assert.equal(cards(cardAt(3, 4, "both", "Slides", "4 messages"), cardAt(3, 5, "both", "Slides", "5 messages")), "start");
+  assert.equal(cards(cardAt(3, 4, "both", "Slides", "Top 3 messages"), cardAt(4, 5, "both", "Parking", "Top 5 messages")), "both", "a number that is not its list's length is no count");
+  assert.equal(cards(cardAt(3, 4, "both", "Slides", "Messages"), cardAt(4, 5, "both", "Parking", "Drafts")), "both");
+  assert.equal(cards(cardAt(3, 4, "both", "Slides"), { ...cardAt(4, 5, "both", "Parking"), item: { ...cardAt(4, 5, "both", "Parking").item!, as: "control" } }), "both", "a list of another kind is another list");
+  // Which end a recorded place counts from, by one element on a list of another length.
+  const [recorded, fourth] = [third.seen as Seen, at(4, 5).seen as Seen];
+  assert.deepEqual([endShown(recorded, fourth), endShown(recorded, at(3, 5).seen as Seen), endShown(recorded, at(2, 5).seen as Seen), endShown(recorded, at(3, 4).seen as Seen)], ["end", "start", undefined, undefined]);
+  assert.deepEqual([endShown(at(3, 4).seen as Seen, fourth), endShown(at(3, 4, "end").seen as Seen, fourth), endShown({ ...recorded, by: "item" }, fourth), endShown(recorded, PAY)], [undefined, undefined, undefined, undefined]);
 });
 
 test("an element stands where a recorded one stood, whatever the two read: the same item of the same list, else the same neighbours, else the same one of as many alike; never another kind of control or another part of the page", () => {

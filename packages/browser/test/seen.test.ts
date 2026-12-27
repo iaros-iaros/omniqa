@@ -451,13 +451,18 @@ test("a step that names a place is kept by the item of its list, whatever stands
 
 /** A page with one list, of messages named `a`, `b`… */
 const messages = (...all: string[]) => page.setContent(`<main><h2>Messages</h2><ul>${all.map((is) => `<li><a href="#${is}" data-is="${is}">Message ${is}</a></li>`).join("")}</ul></main>`);
+/** A place as a recording keeps it once it is known to count from the start alone: without the other count. */
+const fromItsStart = (seen: Seen): Seen => {
+  const { from: _, ...item } = seen.item as NonNullable<Seen["item"]>;
+  return { ...seen, item };
+};
 /** The same list with a link that writes a new message as its first item. */
 const afterNew = (...all: string[]) => page.setContent(`<main><h2>Messages</h2><ul><li><a href="#new" data-is="new">New message</a></li>${all.map((is) => `<li><a href="#${is}" data-is="${is}">Message ${is}</a></li>`).join("")}</ul></main>`);
 
 test("a place counted from the end of its list is the item as far from the last one as it was: a new last item is the last, a new first one changes nothing, and a list too short for it is a miss", async () => {
   await messages("a", "b", "c", "d");
   // The last three as a step counts them from the end, and the third as one counts it from the start.
-  const [last, second, third, fromStart] = [await seenOf("[data-is=d]", { by: "end" }), await seenOf("[data-is=c]", { by: "end" }), await seenOf("[data-is=b]", { by: "end" }), await seenOf("[data-is=c]", { by: "place" })];
+  const [last, second, third, fromStart] = [await seenOf("[data-is=d]", { by: "end" }), await seenOf("[data-is=c]", { by: "end" }), await seenOf("[data-is=b]", { by: "end" }), fromItsStart(await seenOf("[data-is=c]", { by: "place" }))];
   // Its number and its list's length are counted from the start as any item's, and the end the step counts from is kept beside them.
   assert.deepEqual([last.name, last.by, last.item], ["Message d", "place", { nth: 4, of: 4, lists: 1, row: 1, as: "item", after: "", before: "", under: "Messages", in: "main", from: "end" }]);
   assert.deepEqual([fromStart.item?.nth, "from" in (fromStart.item as object)], [3, false]);
@@ -481,23 +486,28 @@ test("a place counted from the end of its list is the item as far from the last 
   assert.equal(await found(remove), "found remove-barbara");
 });
 
-test("the last item of a list of several whose place was said to count from the start keeps both counts, for the words may have meant either (`the last message`, `the fourth message`): it is found while the two point at one item, and is a miss once they point at two; an item before it counts from the start alone, and an only one as it was said to count", async () => {
+test("a place keeps both counts where its step's words may have counted from the other end, for an executor says now and then that `the second to last message` counts from the start: any item but the first that was said to count from the start, and the first of several that was said to count from the end. It is found while the two counts point at one item, and is a miss once they point at two; the first counted from the start and every other counted from the end keep that count alone, and an only item the count it was said to have", async () => {
   await messages("a", "b", "c", "d");
   const [last, third, first] = [await seenOf("[data-is=d]", { by: "place" }), await seenOf("[data-is=c]", { by: "place" }), await seenOf("[data-is=a]", { by: "place" })];
-  assert.deepEqual([last.item?.from, third.item?.from, first.item?.from], ["both", undefined, undefined]);
+  assert.deepEqual([last.item?.from, third.item?.from, first.item?.from], ["both", "both", undefined]);
   assert.deepEqual(await seenOf("[data-is=d]", { by: "end" }), { ...last, item: { ...last.item, from: "end" } }, "said to count from the end, it counts from there alone");
-  assert.equal(await found(last), "found d");
-  await messages("a", "b", "c", "x");
-  assert.equal(await found(last), "found x", "the fourth and the last, whatever it reads");
-  // The fourth is d and the last is e: the step may have meant the one or the other.
+  assert.deepEqual(await seenOf("[data-is=c]", { by: "end" }), { ...third, item: { ...third.item, from: "end" } }, "and so does one before it");
+  assert.equal((await seenOf("[data-is=a]", { by: "end" })).item?.from, "both", "the first of four is the fourth from the end, and `the first message` may have been meant");
+  assert.deepEqual([await found(last), await found(third)], ["found d", "found c"]);
+  await messages("a", "b", "x", "y");
+  assert.deepEqual([await found(last), await found(third)], ["found y", "found x"], "the same item from either end, whatever it reads");
+  // The fourth is d and the last is e, the third is c and the second to last is d: the step may have meant the one or the other.
   await messages("a", "b", "c", "d", "e");
-  assert.deepEqual([await found(last), await found(third), await found(first)], ["its list has 5 items, 4 when recorded", "found c", "found a"]);
+  assert.deepEqual([await found(last), await found(third), await found(first)], ["its list has 5 items, 4 when recorded", "its list has 5 items, 4 when recorded", "found a"]);
+  // A recording keeps one count alone once a plan on such a list has shown which was meant.
+  assert.deepEqual([await found(fromItsStart(third)), await found({ ...third, item: { ...third.item, from: "end" } } as Seen)], ["found c", "found d"]);
   await messages("a", "b", "c");
-  assert.deepEqual([await found(last), await found(third)], ["its list has 3 items, 4 when recorded", "found c"]);
-  // Of two, the second is the last. So is the one message after a link of its list that writes a new one, though `the first
-  // message` was said of it: once a second message has come it is a miss, and not the last of them.
+  assert.deepEqual([await found(last), await found(third)], ["its list has 3 items, 4 when recorded", "its list has 3 items, 4 when recorded"]);
+  // Of two, the second is the last and the first is the second from the end. So is the one message after a link of its list that
+  // writes a new one, though `the first message` was said of it: once a second message has come it is a miss, and not the last of them.
   await messages("a", "b");
-  assert.deepEqual([(await seenOf("[data-is=b]", { by: "place" })).item?.from, (await seenOf("[data-is=a]", { by: "place" })).item?.from], ["both", undefined]);
+  const fromOf = async (is: string, by: "place" | "end") => (await seenOf(`[data-is=${is}]`, { by })).item?.from;
+  assert.deepEqual([await fromOf("b", "place"), await fromOf("a", "place"), await fromOf("a", "end"), await fromOf("b", "end")], ["both", undefined, "both", "end"]);
   await afterNew("a");
   const second = await seenOf("[data-is=a]", { by: "place" });
   assert.deepEqual([second.item?.nth, second.item?.of, second.item?.from], [2, 2, "both"]);
