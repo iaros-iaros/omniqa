@@ -60,8 +60,9 @@ export type Seen = {
   /**
    * The item of the list it is in: which item of how many, how many lists stood where that one stands, which control of its role in
    * the item, and where the list stands (the heading and the part it is under, the named controls before and after it). `from`:
-   * kept by its place, which the step counts from the end of the list (the last message), or, of the last item of several, may count
-   * from either (`both`: the fourth message of four); its number is counted from the start as ever. `as`, of one kept by its place:
+   * kept by its place, which the step counts from the end of the list (the last message), or may count from either (`both`: the
+   * fourth message of four, and any item but the first that was said to count from the start), until the step planned on a list
+   * of another length shows which (`settled`); its number is counted from the start as ever. `as`, of one kept by its place:
    * the kind of list it was counted in, whose items are ones the page marks as items of a list (`item`), the controls themselves
    * (`control`) or plain blocks that hold them (`block`); a list of another kind is not that list.
    */
@@ -263,12 +264,17 @@ export function sameSeen(recorded: Seen, now: Seen): boolean {
 /** The same words, capitals aside and around a gap, or none on both sides. */
 const sameWords = (a: string | undefined, b: string | undefined): boolean => (a === undefined || b === undefined ? a === b : matchesAround(a.toLowerCase(), b.toLowerCase()));
 
+/** A list's heading with the count of its list left out, as the page's lookup of a place reads it: `Messages (3)` and `Messages (4)` are one heading, and so are `3 messages` and `4 messages`. */
+const counted = (under: string | undefined, of: number): string | undefined => under?.replace(/\(\d+\)/g, "()").replace(/\d+/g, (n) => (Number(n) === of ? "#" : n));
+
 /**
  * Whether an element described now stands where a recorded one stood, whatever the two read: nothing but their words differs; or
  * it is the same kind of control under the same heading and in the same part of the page, and the same item of the same list
  * (as far from its end, where the recorded place counts from there, or both), else between the same named neighbours, else the same one
  * of as many that read alike. What the css path of an earlier version's recording said of a control whose words changed, by
  * what a user sees: the step did what the recorded action did, and a reviewer is told that the words alone differ.
+ * Of a recorded place (`by: "place"`) the item of its list is all that is asked, in a list of its kind under its heading, with
+ * the count of the list left out of that heading: the heading over the element itself is the item's own, or the one before it.
  * Never where the recording keeps the texts its step said around the element (`between`) and one of them is not kept of this
  * one, on its side: the second item of a cart after "Rug" is not where the one after "Chair" stood, whatever its number.
  */
@@ -276,13 +282,50 @@ export function samePlace(recorded: Seen, now: Seen): boolean {
   if (isDeepStrictEqual({ ...recorded, name: "" }, { ...now, name: "" })) return true;
   const [row, other] = [aroundOf(recorded), aroundOf(now)];
   if (row !== undefined && (["after", "before"] as const).some((side) => row[side].some((text) => !(other?.[side] ?? []).some((kept) => sameWords(text, kept))))) return false;
-  if (recorded.role !== now.role || recorded.type !== now.type || !sameWords(recorded.under, now.under) || !sameWords(recorded.in, now.in)) return false;
   const [a, b] = [recorded.item, now.item];
+  // A place is the item of its list, whatever stands in it: the heading over its element is the one of the card before it where
+  // each card of a list has a heading, and another text once the list has changed. Its list is read as the page's lookup reads it.
+  const placed = recorded.by === "place" && a !== undefined && b !== undefined;
+  if (recorded.role !== now.role || recorded.type !== now.type || (!placed && (!sameWords(recorded.under, now.under) || !sameWords(recorded.in, now.in)))) return false;
   // The only list under its heading then and now, or the list between the same two named controls.
-  if (a !== undefined && b !== undefined) return (a.from === "end" || a.nth === b.nth) && (a.from === undefined || a.of - a.nth === b.of - b.nth) && a.row === b.row && sameWords(a.under, b.under) && sameWords(a.in, b.in) && ((a.lists === 1 && b.lists === 1) || (sameWords(a.after, b.after) && sameWords(a.before, b.before)));
+  if (a !== undefined && b !== undefined) return (a.from === "end" || a.nth === b.nth) && (a.from === undefined || a.of - a.nth === b.of - b.nth) && a.row === b.row && (sameWords(a.under, b.under) || (placed && sameWords(counted(a.under, a.of), counted(b.under, b.of)))) && (!placed || a.as === undefined || b.as === undefined || a.as === b.as) && sameWords(a.in, b.in) && ((a.lists === 1 && b.lists === 1) || (sameWords(a.after, b.after) && sameWords(a.before, b.before)));
   if (recorded.after !== undefined && now.after !== undefined) return `${recorded.after}${recorded.before ?? ""}` !== "" && sameWords(recorded.after, now.after) && sameWords(recorded.before, now.before);
   const [t, u] = [recorded.twin, now.twin];
   return t !== undefined && u !== undefined && t.nth === u.nth && t.of === u.of && isDeepStrictEqual(t.beside, u.beside);
+}
+
+/**
+ * The end a recorded place that keeps both counts (`item.from: "both"`) counts from, as an element acted on in its step shows on
+ * a list of another length: `start` where that element has the recorded one's number, `end` where it is as far from the list's
+ * last item as the recorded one was. Undefined where it is neither, or in another list, and where the list is as long as it was:
+ * the two counts are one item there, and show nothing.
+ */
+export function endShown(recorded: Seen, now: Seen): "start" | "end" | undefined {
+  const [was, is] = [recorded.item, now.item];
+  if (recorded.by !== "place" || was?.from !== "both" || is === undefined || was.of === is.of) return undefined;
+  const { from: _, ...item } = was;
+  return samePlace({ ...recorded, item }, now) ? "start" : samePlace({ ...recorded, item: { ...item, from: "end" } }, now) ? "end" : undefined;
+}
+
+/**
+ * A step's actions as they were planned again, with each place that keeps both counts kept by the one count its recording shows:
+ * the recording kept both of that place too, on a list of another length, and the item the plan acts on stands at one of the two
+ * (`endShown`). So a step whose words may count from either end is planned again once, the first time its list is longer or
+ * shorter, and replays from the end its words mean after that. A place stays as it is where the recorded places show both ends
+ * of it or none, and where the plan's own answer named one end alone.
+ * ponytail: the end is read off one list of another length, so a list that grew by a tile and not by an item of its kind (a
+ * link that makes a new project, put before the projects) settles `the second project` from the end. The step's own words (a
+ * number against "last") would settle it without a second list, if a suite's lists change like that.
+ */
+export function settled(recorded: Action[], planned: Action[]): Action[] {
+  return planned.map((action) => {
+    const seen = action.seen;
+    if (seen?.by !== "place" || seen.item?.from !== "both") return action;
+    const ends = new Set(recorded.flatMap((r) => (r.seen === undefined || r.verb !== action.verb || !isDeepStrictEqual(r.frame ?? [], action.frame ?? []) ? [] : [endShown(r.seen, seen)])).filter((end) => end !== undefined));
+    if (ends.size !== 1) return action;
+    const { from: _, ...item } = seen.item;
+    return { ...action, seen: { ...seen, item: ends.has("end") ? { ...item, from: "end" } : item } };
+  });
 }
 
 /** The words an earlier version's recording kept of its element: each candidate's, and its fingerprint's. */
@@ -309,8 +352,11 @@ const neighbour = (kept: string): string => {
   return at === -1 ? kept : `${kept.slice(0, at)} ${JSON.stringify(kept.slice(at + 1))}`;
 };
 
-/** Which item of its list, in words: `item 2`; of a place counted from the end `the last item`, `item 2 from the end`; of one that may count from either `item 4 and the last`. */
-export const whichItem = ({ nth, of, from }: NonNullable<Seen["item"]>): string => (from !== "end" ? `item ${nth}${from === "both" ? " and the last" : ""}` : nth === of ? "the last item" : `item ${of - nth + 1} from the end`);
+/** Which item of its list, in words: `item 2`; of a place counted from the end `the last item`, `item 2 from the end`; of one that may count from either `item 4 and the last`, `item 3 and item 2 from the end`. */
+export const whichItem = ({ nth, of, from }: NonNullable<Seen["item"]>): string => {
+  const fromEnd = nth === of ? "the last item" : `item ${of - nth + 1} from the end`;
+  return from === "end" ? fromEnd : from === "both" ? `item ${nth} and ${nth === of ? "the last" : fromEnd}` : `item ${nth}`;
+};
 
 /**
  * An element in a user's words: `button "Pay now"`, `button "Remove" beside "Grace Hopper"`, `button "Remove" after "Chair"`,

@@ -5,7 +5,7 @@ import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
 import { productForModels } from "./product.ts";
-import { appearedText, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, fingerprintHolds, gapped, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, stepKey, targetName, VERBS, whichItem, type Action, type Appeared, type Reaction, type RecordingStore, type Seen, type SeenFrame, type Verb } from "./recording.ts";
+import { appearedText, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, endShown, fingerprintHolds, gapped, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, settled, stepKey, targetName, VERBS, whichItem, type Action, type Appeared, type Reaction, type RecordingStore, type Seen, type SeenFrame, type Verb } from "./recording.ts";
 
 /** One row of the numbered element table the executor sees. */
 export interface SnapshotElement {
@@ -648,7 +648,8 @@ function reads(recorded: Seen, now: Seen): string {
 /**
  * What code knows of each recorded element the re-plan did not act on as recorded: an element the re-plan acted on is the one
  * the recording names, as the lookup on the page found it (`plan` keeps such an element as the recording names it), or it
- * stands where that one stood under other words (`samePlace`), or neither. Of an earlier version's recording: a recorded
+ * stands where that one stood under other words (`samePlace`; of a place that keeps both counts, by the one count a list of
+ * another length leaves it, `endShown`), or neither. Of an earlier version's recording: a recorded
  * candidate still finds an element the re-plan acted on (`sameTarget`, in the same frame), or none does. By names alone a
  * look-alike elsewhere on the page read as the recorded control relabelled: a header's link was removed, the one under the
  * headline was clicked, and the step healed.
@@ -669,8 +670,14 @@ function ties(recorded: Action[], replanned: Action[]): string[] {
       if (shared.length > 0) return [`The element re-planned action ${j + 1} acted on is still found by a locator of recorded action ${i + 1}: ${shared.map(describeTarget).join(", ")}.`];
     }
     for (const [j, p] of acted) {
-      if (r.seen === undefined || p.seen === undefined || !isDeepStrictEqual(r.frame ?? [], p.frame ?? []) || !samePlace(r.seen, p.seen)) continue;
-      return [`The element re-planned action ${j + 1} acted on stands where the element of recorded action ${i + 1} stood (${stood(r.seen)}); ${reads(r.seen, p.seen)}.`];
+      if (r.seen === undefined || p.seen === undefined || !isDeepStrictEqual(r.frame ?? [], p.frame ?? [])) continue;
+      if (samePlace(r.seen, p.seen)) return [`The element re-planned action ${j + 1} acted on stands where the element of recorded action ${i + 1} stood (${stood(r.seen)}); ${reads(r.seen, p.seen)}.`];
+      // A place that keeps both counts, on a list of another length: the count the element acted on shares with it. Told only
+      // that it stands at neither place, a reviewer has no evidence that it is the item the step's words name.
+      const [end, then, today] = [endShown(r.seen, p.seen), r.seen.item, p.seen.item];
+      if (end === undefined || then === undefined || today === undefined) continue;
+      const { from: _, ...item } = then;
+      return [`The element re-planned action ${j + 1} acted on stands where the element of recorded action ${i + 1} stood, counted from the ${end} of its list, which has ${today.of} items and had ${then.of} when recorded (${stood({ ...r.seen, item: end === "end" ? { ...item, from: "end" } : item })}); ${reads(r.seen, p.seen)}.`];
     }
     return [r.seen === undefined ? `No element the re-plan acted on is found by a locator of recorded action ${i + 1}.` : `No element the re-plan acted on is the one recorded action ${i + 1} names, or stands where it stood.`];
   });
@@ -1330,14 +1337,16 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     const text = (await engine.snapshot()).text;
     const summary = outcome.status === "done" ? "done" : outcome.status === "blocked" ? `blocked: ${outcome.reason}` : (outcome.reason as string);
     const knowledge = o.search === undefined ? undefined : renderHits(lookUp(intent, 3), 800, intent);
-    const verdict = await models.complete<Verdict>("reviewer", { system: withProduct(REVIEWER_SYSTEM), prompt: reviewerPrompt(intent, recorded, missed, outcome.actions, summary, text, knowledge), schema: VERDICT_SCHEMA });
+    // A place the recording keeps by both counts is kept by the one the plan's item shows, on a list of another length.
+    const planned = settled(recorded, outcome.actions);
+    const verdict = await models.complete<Verdict>("reviewer", { system: withProduct(REVIEWER_SYSTEM), prompt: reviewerPrompt(intent, recorded, missed, planned, summary, text, knowledge), schema: VERDICT_SCHEMA });
     switch (verdict.verdict) {
       case "test-rot":
         if (outcome.status !== "done") throw failed(outcome, where(n, intent), redact);
-        await store.set(title, key, { intent, actions: kept(outcome.actions) });
-        report([`omniqa: healed ${where(n, intent)} after ${cost()} (test rot: ${verdict.reasoning})`, `  ${missed}`, ...diff(recorded, outcome.actions)].join("\n"));
+        await store.set(title, key, { intent, actions: kept(planned) });
+        report([`omniqa: healed ${where(n, intent)} after ${cost()} (test rot: ${verdict.reasoning})`, `  ${missed}`, ...diff(recorded, planned)].join("\n"));
         onProduction(n, intent);
-        await remember("heals", `healed step ${n} of ${title}`, [intent, missed, ...diff(recorded, outcome.actions), `reviewer: ${verdict.reasoning}`].join("\n"));
+        await remember("heals", `healed step ${n} of ${title}`, [intent, missed, ...diff(recorded, planned), `reviewer: ${verdict.reasoning}`].join("\n"));
         return;
       case "behavior-changed":
         await remember("heals", `behavior-changed at step ${n} of ${title}`, [intent, missed, `reviewer: ${verdict.reasoning}`].join("\n"));

@@ -2732,9 +2732,11 @@ function seenEngine(pages: Snapshot[], find: Find = (action, snapshot) => snapsh
     async perform(decision, snapshot) {
       const action: Action = { verb: decision.verb as Verb };
       if (decision.ref !== "") action.seen = seenOf(snapshot, decision.ref);
-      // Asked for its place, it keeps the item its row is, and that it counts from the end where it was asked so: every page of these tests is one list.
-      const nth = snapshot.elements.findIndex((e) => e.ref === decision.ref) + 1;
-      if (action.seen !== undefined && decision.by !== "name") action.seen = { ...action.seen, by: "place", item: { ...itemOf(nth), ...(decision.by === "end" ? { of: snapshot.elements.length, from: "end" } : {}) } };
+      // Asked for its place, it keeps the item its row is as the page script does: by one end alone the first counted from the
+      // start and any other counted from the end, and by both counts every other place of several. Every page of these tests is one list.
+      const [nth, of] = [snapshot.elements.findIndex((e) => e.ref === decision.ref) + 1, snapshot.elements.length];
+      const from = decision.by === "end" ? (of > 1 && nth === 1 ? "both" : "end") : of > 1 && nth > 1 ? "both" : undefined;
+      if (action.seen !== undefined && decision.by !== "name") action.seen = { ...action.seen, by: "place", item: { ...itemOf(nth), ...(from === undefined ? {} : { of, from }) } };
       if (decision.value !== "") action.value = decision.value;
       current++;
       return action;
@@ -2879,9 +2881,10 @@ test("the reviewer is told of each recorded element whether the re-plan acted on
 });
 
 const projects = (...names: string[]): Snapshot => page(names.map((name, i) => el(`e${i + 1}`, "link", name)));
-/** The lookup of an action kept by its place: the row at its item's number, or as far from the last row as it was, whatever it reads. */
+/** The lookup of an action kept by its place: the row at its item's number, or as far from the last row as it was, whatever it reads; none for one that keeps both counts on a list of another length. */
 const atItsPlace = (action: Action, snapshot: Snapshot): SnapshotElement | undefined => {
   const { nth, of, from } = action.seen?.item ?? itemOf(0);
+  if (from === "both" && snapshot.elements.length !== of) return undefined;
   return snapshot.elements[from === "end" ? snapshot.elements.length - 1 - (of - nth) : nth - 1];
 };
 const byItsPlace = (decision: Decision, by: "place" | "end" = "place"): Decision => ({ ...decision, by });
@@ -2950,6 +2953,64 @@ test("a step kept by its place replays on whatever stands there with no model as
   const unread = run(el("e1", "link", "Delete all projects"), ["delete"], { executor: [d("click", "e1")] }, () => undefined);
   await assert.rejects(unread.agent.do(intent), /^Error: blocked at step 1 \("open the first project"\): click "Delete all projects" matches deny pattern "delete"/);
   assert.equal(unread.replayed.length, 0);
+});
+
+/** The item the step's first action is kept by. */
+const itemNow = (data: Record<string, Record<string, Entry>>) => (Object.values(data.t ?? {})[0] as DoEntry).actions[0]?.seen?.item;
+/** A message kept by its place, `nth` of `of`, with the end it counts from. */
+const message = (nth: number, of: number, name: string, from?: "end" | "both"): Seen => ({ role: "link", name, under: "Messages", after: "", before: "", by: "place", item: { nth, of, lists: 1, row: 1, after: "", before: "", under: "Messages", ...(from === undefined ? {} : { from }) } });
+
+test("a place that kept both counts is planned again on a list of another length: the reviewer is told from which end the element acted on stands where the recorded one stood, the healed recording keeps that end alone, and a list that is longer still replays with no model", async () => {
+  const click = clickOn;
+  // Recorded on four messages as the third, which was the second to last.
+  const was = click(message(3, 4, "Parking", "both"));
+  assert.match(reviewerSees([was], [click(message(4, 5, "Lunch", "both"))]), /\nThe element re-planned action 1 acted on stands where the element of recorded action 1 stood, counted from the end of its list, which has 5 items and had 4 when recorded \(the same kind of control, link, in item 2 from the end of the same list\); it reads "Lunch", and the recorded one read "Parking"\.\n/);
+  assert.match(reviewerSees([was], [click(message(3, 5, "Slides", "both"))]), / stood, counted from the start of its list, which has 5 items and had 4 when recorded \(the same kind of control, link, in item 3 of the same list\); it reads "Slides", and the recorded one read "Parking"\.\n/);
+  // What the plan's answer says of its own end changes nothing of that: the two lists show it.
+  assert.match(reviewerSees([was], [click(message(4, 5, "Lunch", "end"))]), / stood, counted from the end of its list, which has 5 items and had 4 when recorded /);
+  assert.match(reviewerSees([was], [click(message(2, 5, "Agenda", "both"))]), /\nNo element the re-plan acted on is the one recorded action 1 names, or stands where it stood\.\n/);
+  // A list as long as it was: the item at both counts is the recorded one, as before.
+  assert.match(reviewerSees([was], [{ verb: "check", seen: message(3, 4, "Slides", "both") }]), /\nThe element re-planned action 1 acted on is the one recorded action 1 names: link "Parking", item 3 and item 2 from the end of its list \(under "Messages"\)\.\n/);
+
+  // The whole step: `the second to last project` of three, which its executor said to count from the start.
+  const intent = "open the second to last project";
+  const key = stepKey(0, intent);
+  const onThree = (): Record<string, Record<string, Entry>> => ({ t: { [key]: { intent, actions: [{ verb: "click", seen: { role: "link", name: "Gemini", after: "link Apollo", before: "link Mercury", by: "place", item: { ...itemOf(2), from: "both" } }, reaction: "screen" }] } } });
+  const found: string[] = [];
+  const find: Find = (action, snapshot) => {
+    const row = atItsPlace(action, snapshot);
+    if (row !== undefined) found.push(row.name);
+    return row;
+  };
+  const four = projects("Apollo", "Gemini", "Mercury", "Vostok");
+  const healed = agentWith({ pages: [], engine: seenEngine([four, done], find).engine, data: onThree(), script: { executor: [byItsPlace(d("click", "e3")), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "one more project" }] } });
+  await healed.agent.do(intent);
+  assert.deepEqual(itemNow(healed.data), { ...itemOf(3), of: 4, from: "end" });
+  const asked = healed.calls.find((call) => call.role === "reviewer")?.request.prompt as string;
+  assert.match(asked, /\nRe-planned actions on the current page:\n1\. click link "Mercury", item 2 from the end of its list\nThe element re-planned action 1 acted on stands where the element of recorded action 1 stood, counted from the end of its list, which has 4 items and had 3 when recorded /);
+  assert.match(healed.reports[0] as string, /^omniqa: healed step 1 .*\n  - click link "Gemini", item 2 and item 2 from the end of its list under "Projects"\n  \+ click link "Mercury", item 2 from the end of its list under "Projects"$/s);
+  // A fifth project: the second to last is opened, and nobody is asked.
+  found.length = 0;
+  const later = agentWith({ pages: [], engine: seenEngine([projects("Apollo", "Gemini", "Mercury", "Vostok", "Soyuz"), done], find).engine, data: structuredClone(healed.data) });
+  await later.agent.do(intent);
+  assert.deepEqual([later.calls.length, [...new Set(found)]], [0, ["Vostok"]]);
+  // The step counted from the start after all (`open the second project`, whose plan takes the second of four): that count is kept.
+  const byNumber = agentWith({ pages: [], engine: seenEngine([four, done], find).engine, data: onThree(), script: { executor: [byItsPlace(d("click", "e2")), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "one more project" }] } });
+  await byNumber.agent.do(intent);
+  assert.deepEqual(itemNow(byNumber.data), { ...itemOf(2), of: 4 });
+  // A plan that takes neither is kept as it was said, by both counts: the next list of another length asks again.
+  const other = agentWith({ pages: [], engine: seenEngine([four, done], find).engine, data: onThree(), script: { executor: [byItsPlace(d("click", "e4")), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "one more project" }] } });
+  await other.agent.do(intent);
+  assert.deepEqual(itemNow(other.data), { ...itemOf(4), of: 4, from: "both" });
+  // With replay off the step is planned on every run: once its end is kept, a plan on a longer list repeats the recording, and no
+  // reviewer is asked. Kept by both counts, the same plan is another action to the recording, and the reviewer's to judge.
+  const five = () => seenEngine([projects("Apollo", "Gemini", "Mercury", "Vostok", "Soyuz"), done], find).engine;
+  const walked = agentWith({ pages: [], engine: five(), replay: false, data: structuredClone(healed.data), script: { executor: [byItsPlace(d("click", "e4"))] } });
+  await walked.agent.do(intent);
+  assert.deepEqual([walked.calls.map((call) => call.role), itemNow(walked.data)], [["executor"], { ...itemOf(3), of: 4, from: "end" }]);
+  const unsettled = agentWith({ pages: [], engine: five(), replay: false, data: structuredClone(other.data), script: { executor: [byItsPlace(d("click", "e5")), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "one more project" }] } });
+  await unsettled.agent.do(intent);
+  assert.deepEqual([unsettled.calls.map((call) => call.role).includes("reviewer"), itemNow(unsettled.data)], [true, { ...itemOf(5), of: 5, from: "end" }]);
 });
 
 /** `open the first project`, recorded by its place on Apollo. */
