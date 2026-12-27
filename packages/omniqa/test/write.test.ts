@@ -115,11 +115,11 @@ test("the reviewer reads the evidence of an assert as it is recorded: the page's
   const steps: TestStep[] = [{ kind: "goto", value: "/" }, { kind: "do", value: "click Send" }, { kind: "assert", value: "a reply appeared", timeout: 180_000 }, { kind: "assert", value: "the chat is with Ann" }, { kind: "assert", value: "the chat is open" }];
   const store = await openRecording(recordingPath(testDir, file));
   await store.set(testTitle(member), stepKey(0, "click Send"), { intent: "click Send", actions: [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Send" }] }] });
-  await store.set(testTitle(member), stepKey(1, "a reply appeared"), { claim: "a reply appeared", evidence: 'appeared: 1 × div[data-testid="reply"]; gone: span.dots' });
+  await store.set(testTitle(member), stepKey(1, "a reply appeared"), { claim: "a reply appeared", evidence: "appeared: 1 × div words left, 2 before; gone: moving" });
   await store.set(testTitle(member), stepKey(2, "the chat is with Ann"), { claim: "the chat is with Ann", evidence: 'Chat with "Ann"' });
   assert.deepEqual(await recordedStepLines(testDir, file, member, steps, {}), [
     '1. do "click Send": click role button "Send"',
-    '2. assert "a reply appeared": evidence appeared: 1 × div[data-testid="reply"]; gone: span.dots',
+    '2. assert "a reply appeared": evidence appeared: 1 × div words left, 2 before; gone: moving',
     '3. assert "the chat is with Ann": evidence "Chat with \\"Ann\\""',
     '4. assert "the chat is open": not recorded',
   ]);
@@ -2383,16 +2383,17 @@ test("the phone draws in place a result that is a new block on the desktop, and 
     res.setHeader("content-type", "text/html");
     // Without its viewport line a phone lays the page out 980 pixels wide, as a desktop would.
     res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Shop</title><style>.delivery, .date { position: fixed; inset: 150px 0 0 }</style>
-<main><button>In stock</button> <button>Check delivery</button><p>40 widgets</p><div class="delivery"></div></main>
+<main><button>In stock</button> <button>Check delivery</button><p>40 widgets</p><div class="delivery">Delivery</div></main>
 <script>
 const phone = innerWidth < 600;
 const [stock, check] = document.querySelectorAll("button");
 stock.onclick = () => { if (!phone) document.querySelector("p").textContent = "12 widgets"; };
-check.onclick = () => {
+// The shop takes a moment to say when: a block that is there with the click is held against no page without it, and proves nothing.
+check.onclick = () => setTimeout(() => {
   const delivery = document.querySelector(".delivery");
   if (phone) delivery.textContent = "Arrives on Sunday";
-  else delivery.innerHTML = '<div class="date">Arrives on Sunday</div>';
-};
+  else delivery.insertAdjacentHTML("beforeend", '<div class="date">Arrives on Sunday</div>');
+}, 700);
 </script>`);
   }));
   const own = await fakeProject(product, models);
@@ -2403,16 +2404,18 @@ check.onclick = () => {
   models.script("write-tests", [decide("list_tests", {}), decide("open_session", {}), decide("do", { intent: STOCK }), decide("do", { intent: CHECK }), decide("assert", { claim: SHOWN, timeout: 20_000 }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "do", value: STOCK }, { kind: "do", value: CHECK }, { kind: "assert", value: SHOWN, timeout: 20_000 }] }), done("written")]);
   // The date takes the page below the buttons on both devices: this point of the screenshot is in it.
   const seen = { holds: true, evidence: "Arrives on Sunday", reasoning: "the date is there", x: 200, y: 200 };
-  models.script("verifier", [seen, seen]);
+  // The session's walk, the desktop's first run, which looks once at what the walk recorded as appeared, and the phone's.
+  models.script("verifier", [seen, seen, seen]);
   models.script("review-tests", [approve]);
   const written = await runCli(["write", "--case", "shop-1"], own);
   models.script("verifier", []);
   assert.equal(written.code, 0, written.stdout + written.stderr);
+  assert.match(written.stdout, /; first run passed on desktop and mobile \(3 model calls\); /, "one look of the verifier's on the desktop, at the block its walk recorded, and the phone's own two");
   const facts = models.lastPrompt("review-tests").split("\n");
   assert.deepEqual(facts.slice(facts.indexOf("Recorded steps (tests/__recordings__/dev/e2e/shop.json):") + 1), [
     '1. do "click \\"In stock\\"": click button "In stock"',
     '2. do "click \\"Check delivery\\"": click button "Check delivery"',
-    '3. assert "the delivery date is shown": evidence appeared: 1 × div.date',
+    '3. assert "the delivery date is shown": evidence appeared: 1 × div words, 1 before',
     "Steps that mobile recorded its own way on its first run:",
     '1. do "click \\"In stock\\"": click button "In stock" (changed nothing on the page)',
     '3. assert "the delivery date is shown": evidence "Arrives on Sunday"',

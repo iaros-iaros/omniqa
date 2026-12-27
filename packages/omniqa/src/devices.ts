@@ -50,7 +50,7 @@ export interface OmniqaUse {
   environment?: { name: string; url: string; tier: "prod" | "dev"; explore: boolean; replay: Environment["replay"]; noReplay: string[]; mutations: boolean; deny: string[]; apps?: Partial<Record<DevicePlatform, string>>; /** The hosts the product links to that .omniqa/approved-hosts.yaml says `tests: true` for: a step's `navigate` may open them. */ linkedTests?: string[] };
   /** --heal: re-plan on a replay miss even where explore is off. */
   heal: boolean;
-  /** OMNIQA_FIRST_RUN, the writer's own switch: the test's first run on a device other than the one its case was walked on, which records its own actions where that one's do not fit. */
+  /** OMNIQA_FIRST_RUN, the writer's own switch: the test's first run on a device. One other than the device its case was walked on records its own actions where that one's do not fit, and each has what an assert that waits recorded as appeared looked at once. */
   firstRun: boolean;
   /** Set per device project by projectOptions(). */
   device?: DeviceUse;

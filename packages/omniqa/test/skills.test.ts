@@ -105,14 +105,15 @@ test("a result that is another one on every run is claimed as having come, never
   const write = await loadSkill("write-tests");
   const anew = /\n- A result the product makes anew on every run [^\n]*/.exec(write)?.[0] ?? "";
   assert.match(anew, /\(a chat's reply, a generated text, a picture, a video\)[^\n]*right after the step that starts it, always with a `timeout`[^\n]*`a reply from the assistant appeared under the sent message`[^\n]*never what it holds/);
-  assert.match(anew, /`appeared: 1 × div\.reply; gone: div\.typing`[^\n]*a later run waits for just that, with no model call[^\n]*Where the answer is a quote of the result, the page gave no block to count/);
-  assert.match(anew, /the page gave no block to count \(a picture drawn again in place\): [^\n]*A quote is also the answer where a `mail`, `admin` or `login_again` step stands between the step that starts the result and its assert[^\n]*such a step belongs before the step that starts the result/, "a fixture's step ends what an assert counts from");
+  assert.match(anew, /`appeared: 1 × div words left; gone: moving`[^\n]*a block by what a user sees of it[^\n]*never by a class name[^\n]*a later run waits for just that, with no model call[^\n]*Where the answer is a quote of the result, the page gave no block to count/);
+  assert.match(anew, /the page gave no block to count \(a picture drawn again in place, a result that was there the moment its step was done\): [^\n]*A quote is also the answer where a `mail`, `admin` or `login_again` step stands between the step that starts the result and its assert[^\n]*such a step belongs before the step that starts the result/, "a fixture's step ends what an assert counts from");
   assert.doesNotMatch(write, /waits for the words this assert quoted/, "the way round it that came before");
   const review = await loadSkill("review-tests");
   const assertions = /\n- Assertions: [^\n]*/.exec(review)?.[0] ?? "";
-  assert.match(assertions, /evidence of the form `appeared: 1 × div\.reply; gone: div\.typing`[^\n]*is proof that the result came and is finished, and it holds on every run[^\n]*A quote of what a generated result holds is gone on the next visit and is no evidence[^\n]*without a `timeout`, ask for one/);
+  assert.match(assertions, /evidence of the form `appeared: 1 × div words left; gone: moving`[^\n]*is proof that the result came and is finished, and it holds on every run[^\n]*A quote of what a generated result holds is gone on the next visit and is no evidence[^\n]*without a `timeout`, ask for one/);
   // The same rule refuses evidence whose counts change per load, and this one is another from run to run.
-  assert.match(assertions, /one more block of that kind than before the step that started it \(`1 × div\.reply, 2 before` where the page had two already, a number that may be another on the next run\)/);
+  assert.match(assertions, /one more block of that kind than before the step that started it \(`1 × div words left, 2 before` where the page had two already, a number that may be another on the next run\)/);
+  assert.match(assertions, /A kind says what a user sees of the block[^\n]*`div\.reply`[^\n]*an earlier version[^\n]*the same proof[^\n]*It is none where the kind says that the block is something else than the claim \(words where the claim is a picture\)/);
   assert.match(review, /a rewrite cannot help: [^\n]*Nor can it help where, in a test that later runs replay, an assert with a `timeout` on a generated result has only a quote of that result for evidence: [^\n]*`needsHuman` is true[^\n]*into `noReplay` in `\.omniqa\/product\.yaml`[^\n]*on every run\. [^\n]*Otherwise `needsHuman` is false\.\n/);
 });
 

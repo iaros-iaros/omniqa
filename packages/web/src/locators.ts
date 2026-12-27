@@ -8,6 +8,8 @@ declare global {
   interface Window {
     /** Written by the vendored snapshot: stable ids for the elements of this frame. */
     __omniqa?: { ids: WeakMap<Element, number>; nodes: Map<number, Element>; controls: string };
+    /** Written by `kindsOf`: of its last looks at the page, by their numbers, the elements that showed something, how often the page said each thing and since which look, and how many elements kept moving. */
+    __omniqaLooks?: Map<number, { showed: WeakSet<Element>; said: Map<string, [times: number, since: number]>; moving: number }>;
   }
 }
 
@@ -135,35 +137,233 @@ export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: nu
 }
 
 /**
- * Every element the page renders, by kind, with how many of each there are; and for a point of the viewport the kinds of the
- * element there and of the ones around it (through slots and shadow hosts), the innermost first. A kind is what tells a block from
- * another and never what it holds: its tag, and the project's test id where it has one, else its role and its class names. A state
- * is part of it on purpose: a message that is `message streaming` until it is whole is one kind that goes and another that comes.
- * A test id or a class name that holds a digit is numbered or generated (`message-42`, `css-1x2y3`): the next block has another, so
- * it is left out. An element that is only faded out counts: an online dot that pulses would come and go with every beat.
- * ponytail: the top document and its open shadow roots, where an iframe is one element and what it shows is not counted, and names
- * told apart by a digit alone. Each frame's own elements, under its iframe's kind, if a product shows its results in one.
+ * Every element the page renders, by kind, with how many of each there are; and for a point of the viewport the element there and
+ * the ones around it (through slots and shadow hosts), the innermost first. A kind is a block's tag and what a user sees of the
+ * block, never what it holds, and no test id and no class name: in this order, with a space between two,
+ * - its tag, with an explicit role that holds no digit (`div[role="listitem"]`);
+ * - what it shows, with all that is in it: `words` or `picture`, and nothing where it shows neither. A picture is an `img` that
+ *   has loaded, a `video` or a `canvas`, 32 px or more each way, or an element of that size with no words of its own whose
+ *   background is an image file; never an `svg`, and nothing smaller, which is an icon. A block that shows both is one in words,
+ *   and counts as one that shows a picture too;
+ * - the side it sits on, where one filled block in it holds all it shows (whatever has a background, and a picture): the side of
+ *   its own box that block is on, `left` or `right`, with the free room on the other side larger by 8 px at least, and by 3 % of
+ *   its width; else `across` where neither side has that much room, and `centre` where both have. By what is filled and never by
+ *   where the words stand, nor by the background of an inline element, which one reply holds and the next does not;
+ * - `filled` where it is itself what is filled, which has no side;
+ * - `moving` while something in it, itself included, has a running animation that never ends.
+ * So a chat's reply is `div words left` as its row and `div words filled` as its bubble, and `div words left moving` while a
+ * cursor blinks in it: a state is part of a kind on purpose, one kind that goes and another that comes. A block on a side is
+ * counted as one `across` as well, and one `across` as one on either side: a bubble is as wide as its row on a narrow screen
+ * and for a long reply. `moving` alone counts the elements that have such an animation, whatever they are: typing dots and a
+ * loader show nothing. An element that is only faded out counts: an online dot that pulses would come and go with every beat.
+ * One the page gives no box (`display: contents`, a slot) has no kind and shows what is in it.
+ *
+ * Every look has its number (`look`), and the page keeps what it showed at its last look and at the one that look asked about
+ * (`window.__omniqaLooks`). Asked what came since a look (`since`), the function counts by element as well, `came`, and names
+ * at the point only what came: an element that shows something, showed nothing at that look or was not there, and shows what
+ * the page did not show then (words it said less often, a picture from another address); so a list that is made anew whole has
+ * not come. Of blocks in one another that came together and are of one kind, their sides aside, the outermost is counted. A
+ * page that knows nothing of that look, being another page since, says so (`fresh`), and everything on it came.
+ * At the point each block has the look `from` which it shows what it shows: the oldest of its words, each counted from the look
+ * since which the page says it as often as now; 0 where the page said one as often at the look asked about, and where what the
+ * block shows cannot be read (a canvas, the label of a control, which says nothing of a result). `changed` is the look at which
+ * the last of what the element at the point says came.
+ *
+ * `earlier` asks for the kinds of an earlier version as well, which told a block by its markup: its tag with the project's test
+ * id, else with its role and class names, none that holds a digit.
+ * ponytail: the top document and its open shadow roots, where an iframe is one element and what it shows is not counted. Each
+ * frame's own elements, under its iframe's kind, if a product shows its results in one.
+ * ponytail: an animation is one the browser runs (CSS, the Web Animations API); a loader a script moves, an svg's own `animate`
+ * and an animated image stand still here. Two looks at such an element's box and pixels if a product's loader is one of them.
+ * ponytail: an image is a picture once it has loaded, so one that was still loading when a step's count began is one that came
+ * to that step. A count that begins when the page asks for nothing more, as a replayed step's does, if a gallery loads late.
+ * ponytail: a side goes by how far what is filled reaches, so in a reply with no background of its own a filled block as wide
+ * as the reply (a block of code, a table's head) takes away the side a mark beside it gives. A proof recorded on the one fails
+ * on the other. By how the row places its first box, if a product's replies differ so. Never tried on a phone's layout.
  */
-export function kindsOf({ testIdAttribute, at }: { testIdAttribute: string; at?: { x: number; y: number } }): Kinds {
+export function kindsOf({ at, look, since, earlier }: { at?: { x: number; y: number }; look: number; since?: number; earlier?: { testIdAttribute: string } }): Kinds {
   // oxlint-disable-next-line unicorn/consistent-function-scoping -- serialized into the page, so it must be self-contained
   const told = (name: string): boolean => name !== "" && !/\d/.test(name);
-  const kindOf = (el: Element): string => {
-    const id = el.getAttribute(testIdAttribute) ?? "";
-    if (told(id)) return `${el.localName}[${testIdAttribute}=${JSON.stringify(id)}]`;
-    const role = el.getAttribute("role") ?? "";
-    return [el.localName, ...(told(role) ? [`[role=${JSON.stringify(role)}]`] : []), ...[...el.classList].filter(told).toSorted().map((name) => `.${CSS.escape(name)}`)].join("");
-  };
-  const counts: Record<string, number> = {};
-  const count = (root: Document | ShadowRoot): void => {
-    for (const el of root.querySelectorAll("*")) {
-      if (el.shadowRoot !== null) count(el.shadowRoot);
-      if (!el.checkVisibility({ visibilityProperty: true })) continue;
-      const kind = kindOf(el);
-      counts[kind] = (counts[kind] ?? 0) + 1;
+  interface Block {
+    el: Element;
+    /** The block it is in, as the page shows it: a slot's for what is slotted. */
+    in: Block | undefined;
+    /** Whether the page gives it a box, and whether text in it is words it shows: not what a video or a canvas falls back to. */
+    box: boolean;
+    text: boolean;
+    tag: string;
+    /** Its own words, or the address of the picture it is; a control's are no part of what the page says (`mute`). */
+    say: string;
+    mute: boolean;
+    /** It has words of its own; it shows words, or a picture, with what is in it; it is a picture, or its background is an image file. */
+    own: boolean;
+    words: boolean;
+    picture: boolean;
+    media: boolean;
+    file: boolean;
+    moving: boolean;
+    filled: boolean;
+    /** How many of its children show words, and a picture, with one of each. */
+    wordy: number;
+    wordyChild?: Block;
+    pictured: number;
+    picturedChild?: Block;
+    /** The filled block that holds all it shows. */
+    holder?: Block;
+    from: number;
+    size: number;
+    rect?: DOMRect;
+    /** Its kind, every name it is counted under, each with the same name less its side, and whether it has a side. */
+    kind?: string;
+    names?: [name: string, sideless: string][];
+    sided?: boolean;
+    came?: boolean;
+  }
+  const kept = (window.__omniqaLooks ??= new Map());
+  const latest = [...kept.keys()].at(-1);
+  const [last, was] = [latest === undefined ? undefined : kept.get(latest), since === undefined ? undefined : kept.get(since)];
+  const now = { showed: new WeakSet<Element>(), said: new Map<string, [times: number, since: number]>(), moving: 0 };
+  const blocks: Block[] = [];
+  const slots = new Map<Element | null, Block>();
+  const endless = new Set<Element>();
+  const boxOf = (block: Block): DOMRect => (block.rect ??= block.el.getBoundingClientRect());
+  const animated = (root: Document | ShadowRoot): void => {
+    for (const animation of root.getAnimations()) {
+      const effect = animation.effect as KeyframeEffect | null;
+      const target = effect?.target ?? null;
+      if (target !== null && animation.playState === "running" && effect?.getTiming().iterations === Infinity) endless.add(target);
     }
   };
-  count(document);
-  if (at === undefined) return { counts };
+  /** The blocks of what is in `parent`, in the page's order; `host`: what is in it is shown where the host's shadow tree has a slot for it. */
+  const list = (parent: Element | ShadowRoot | Document, into: Block | undefined, host: boolean): void => {
+    for (let node = parent.firstChild; node !== null; node = node.nextSibling) {
+      if (node.nodeType === 3) {
+        const shows = host ? slots.get((node as Text).assignedSlot) : into;
+        if (shows?.text === true && /\S/.test((node as Text).data)) {
+          shows.own = shows.words = true;
+          shows.say += (node as Text).data.trim();
+        }
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+      const el = node as Element;
+      const local = el.localName;
+      const around = (host ? slots.get(el.assignedSlot) : undefined) ?? into;
+      const block: Block = { el, in: around, box: el.checkVisibility({ visibilityProperty: true }), text: false, tag: local, say: "", mute: around?.mute === true || /^(?:button|select|textarea|input)$/.test(local) || el.getAttribute("role") === "button", own: false, words: false, picture: false, media: false, file: false, moving: false, filled: false, wordy: 0, pictured: 0, from: Infinity, size: 0 };
+      const style = getComputedStyle(el);
+      if (!block.box) {
+        if (style.display === "none") continue;
+        block.text = style.display === "contents";
+      } else {
+        const role = el.getAttribute("role") ?? "";
+        if (told(role)) block.tag += `[role=${JSON.stringify(role)}]`;
+        block.text = local !== "video" && local !== "canvas";
+        block.moving = endless.has(el);
+        const [image, colour] = [style.backgroundImage, style.backgroundColor];
+        const media = local === "img" ? (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0 : local === "video" || local === "canvas";
+        const filled = image !== "none" || !(colour === "rgba(0, 0, 0, 0)" || /[,/] 0\)$/.test(colour));
+        if (media || filled) {
+          const box = boxOf(block);
+          const large = box.width >= 32 && box.height >= 32;
+          block.media = block.picture = media && large;
+          block.file = large && image.includes("url(");
+          block.filled = filled && style.display !== "inline" && box.width > 0 && box.height > 0;
+          if (block.media && local !== "canvas") block.say = `picture ${(el as HTMLImageElement).currentSrc || (el as HTMLImageElement).src}`;
+        }
+      }
+      if (local === "slot") slots.set(el, block);
+      blocks.push(block);
+      const root = el.shadowRoot;
+      if (root !== null) {
+        animated(root);
+        list(root, block, false);
+      }
+      // What a slot holds itself is shown where nothing is slotted into it.
+      if (!(local === "slot" && (el as HTMLSlotElement).assignedNodes().length > 0)) list(el, block, root !== null);
+    }
+  };
+  animated(document);
+  list(document, undefined, false);
+  for (const block of blocks) {
+    if (block.file && !block.own) {
+      block.picture = true;
+      block.say = `picture ${getComputedStyle(block.el).backgroundImage}`;
+    }
+    if (block.say !== "" && !block.mute) (now.said.get(block.say) ?? now.said.set(block.say, [0, look]).get(block.say)!)[0] += 1;
+    if (block.box && endless.has(block.el)) now.moving++;
+  }
+  // Since which look the page has said a thing as often as it does.
+  for (const [say, one] of now.said) {
+    const then = last?.said.get(say);
+    if (then !== undefined && then[0] >= one[0]) one[1] = then[1];
+  }
+  const counts: Record<string, number> = {};
+  const came: Record<string, number> = {};
+  let size = 0;
+  // The innermost first: a block shows what is in it.
+  for (const block of blocks.toReversed()) {
+    if (block.say !== "" && !block.mute) {
+      const [times, first] = now.said.get(block.say) as [number, number];
+      block.from = Math.min(block.from, (was?.said.get(block.say)?.[0] ?? 0) >= times ? 0 : first);
+    }
+    block.size += block.say.length;
+    const shows = block.words || block.picture;
+    const child = block.words ? (block.own || block.wordy !== 1 ? undefined : block.wordyChild) : block.pictured === 1 ? block.picturedChild : undefined;
+    block.holder = block.filled || (block.media && !block.words) ? block : child?.holder;
+    if (block.box) {
+      let side = "";
+      if (shows && block.holder !== undefined && block.holder !== block) {
+        const [box, held] = [boxOf(block), boxOf(block.holder)];
+        const [after, ahead] = [Math.max(0, box.right - held.right), Math.max(0, held.left - box.left)];
+        const least = Math.max(8, box.width * 0.03);
+        side = box.width <= 0 ? "" : after - ahead >= least ? " left" : ahead - after >= least ? " right" : after < least ? " across" : " centre";
+      }
+      const name = (what: string, where: string): string => `${block.tag}${what}${where}${shows && block.filled ? " filled" : ""}${block.moving ? " moving" : ""}`;
+      const ways = shows ? [...(block.words ? [" words"] : []), ...(block.picture ? [" picture"] : [])] : [""];
+      const sides = side === " left" || side === " right" ? [side, " across"] : side === " across" ? [" left", " right", " across"] : [side];
+      block.kind = name(ways[0] as string, side);
+      block.names = ways.flatMap((what) => sides.map((where): [string, string] => [name(what, where), name(what, "")]));
+      block.sided = side !== "";
+      for (const [one] of block.names) counts[one] = (counts[one] ?? 0) + 1;
+      if (shows) now.showed.add(block.el);
+      block.came = since !== undefined && shows && was?.showed.has(block.el) !== true && block.from > 0;
+    }
+    const around = block.in;
+    if (around === undefined) {
+      size += block.size;
+      continue;
+    }
+    around.size += block.size;
+    if (block.words) [around.words, around.wordy, around.wordyChild] = [true, around.wordy + 1, block];
+    if (block.picture) [around.picture, around.pictured, around.picturedChild] = [true, around.pictured + 1, block];
+    if (block.moving) around.moving = true;
+    around.from = Math.min(around.from, block.from);
+  }
+  // A block and one around it that came with it and is of its kind are one block: the outermost counts.
+  for (const block of blocks) {
+    if (block.came !== true) continue;
+    const above: Block[] = [];
+    for (let around = block.in; around !== undefined; around = around.in) if (around.came === true && around.from === block.from) above.push(around);
+    for (const [name, sideless] of block.names as [string, string][]) {
+      if (!above.some((one) => (block.sided !== true || one.sided === true) && one.names?.some((its) => its[1] === sideless))) came[name] = (came[name] ?? 0) + 1;
+    }
+  }
+  if (now.moving > 0) counts.moving = now.moving;
+  if (since !== undefined && now.moving > (was?.moving ?? 0)) came.moving = now.moving - (was?.moving ?? 0);
+  for (const one of kept.keys()) if (one !== since && one !== latest) kept.delete(one);
+  kept.set(look, now);
+  const kinds: Kinds = { counts, look, size, ...(since === undefined ? {} : { came, fresh: was === undefined }) };
+  if (earlier !== undefined) {
+    const then: Record<string, number> = {};
+    for (const { el, box } of blocks) {
+      if (!box) continue;
+      const [id, role] = [el.getAttribute(earlier.testIdAttribute) ?? "", el.getAttribute("role") ?? ""];
+      const kind = told(id) ? `${el.localName}[${earlier.testIdAttribute}=${JSON.stringify(id)}]` : [el.localName, ...(told(role) ? [`[role=${JSON.stringify(role)}]`] : []), ...[...el.classList].filter(told).toSorted().map((name) => `.${CSS.escape(name)}`)].join("");
+      then[kind] = (then[kind] ?? 0) + 1;
+    }
+    kinds.earlier = { counts: then };
+  }
+  if (at === undefined) return kinds;
   let hit = document.elementFromPoint(at.x, at.y);
   for (let root = hit?.shadowRoot ?? null; root !== null; root = hit?.shadowRoot ?? null) {
     // Text slotted into a shadow tree hit-tests as a host outside of it: only an element of the root goes deeper.
@@ -171,11 +371,16 @@ export function kindsOf({ testIdAttribute, at }: { testIdAttribute: string; at?:
     if (inner === null || inner.getRootNode() !== root) break;
     hit = inner;
   }
-  const around: string[] = [];
-  for (let n: Node | null = hit; n !== null; n = (n as Element).assignedSlot ?? (n.nodeType === 11 ? (n as ShadowRoot).host : n.parentNode)) {
-    if (n.nodeType === 1) around.push(kindOf(n as Element));
+  const there = blocks.find((one) => one.el === hit);
+  kinds.at = [];
+  // A look no number says is none: what cannot be read came at no look that is known.
+  for (let block = there; block !== undefined; block = block.in) if (block.kind !== undefined && (since === undefined || block.came === true)) kinds.at.push({ kind: block.kind, from: block.from === Infinity ? 0 : block.from });
+  kinds.changed = 0;
+  for (const block of blocks) {
+    if (block.say === "" || block.mute) continue;
+    for (let around: Block | undefined = block; around !== undefined; around = around.in) if (around === there) kinds.changed = Math.max(kinds.changed, (now.said.get(block.say) as [number, number])[1]);
   }
-  return { counts, at: around };
+  return kinds;
 }
 
 /**

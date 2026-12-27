@@ -1484,7 +1484,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       },
     },
     { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page; a step that fails says why, what it did before it failed (it stays done, and none of it is recorded) and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: (a) => walked(openOrFail().do(String(a.intent))) },
-    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence, which a later run waits for: a quote of the page or, with timeout, what appeared since the step before (`appeared: 1 × div.reply; gone: div.typing`), whatever the result says; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing) or makes anew on every run (a reply, a generated picture): the page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result the product makes; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
+    { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence, which a later run waits for: a quote of the page or, with timeout, what appeared since the step before (`appeared: 1 × div words left; gone: moving`: one more block that shows words on the left, and nothing left that kept moving meanwhile), whatever the result says; a claim the page does not prove is an error. With timeout, for a result the product is still making (the page says it is generating, uploading, processing) or makes anew on every run (a reply, a generated picture): the page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result the product makes; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
     { name: "snapshot", description: "The open session's page as the executor sees it: url, title, numbered elements, visible text.", schema: object({}), run: () => openOrFail().snapshot() },
     ...(product.mailbox === undefined
       ? []
@@ -1588,11 +1588,16 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     ms: number;
   }
 
-  /** One run of a draft's test on a device; the report of the writer's own device keeps the name it had, another device's ends with its name. On another device nobody has walked the case: the run is told so (OMNIQA_FIRST_RUN) and records that device's own actions where the walked ones do not fit. */
+  /**
+   * One run of a draft's test on a device; the report of the writer's own device keeps the name it had, another device's ends with
+   * its name. The run is told that it is the test's first there (OMNIQA_FIRST_RUN): on another device than the writer's nobody has
+   * walked the case, and it records that device's own actions where the walked ones do not fit; on each, what an assert that
+   * waits recorded as having appeared is looked at once, since this run is faster than the walk.
+   */
   async function runOn(device: string, c: PlanCase, d: Draft): Promise<{ error?: string; calls: number }> {
     const report = join(cwd, "test-results", `omniqa-write-${c.id}${device === project ? "" : `-${device}`}.json`);
     await rm(report, { force: true });
-    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, ...(device === project ? {} : { OMNIQA_FIRST_RUN: "1" }) }, (line) => progress(`first run: ${line}`));
+    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, OMNIQA_FIRST_RUN: "1" }, (line) => progress(`first run: ${line}`));
     let json: JsonReport;
     try {
       json = JSON.parse(await readFile(report, "utf8")) as JsonReport;

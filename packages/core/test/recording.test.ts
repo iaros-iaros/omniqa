@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appearedText, converted, convertedAt, describeAction, describeEvidence, describeSeen, elementName, endShown, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, onElement, openRecording, readAppeared, recordingPath, samePlace, sameSeen, settled, stepKey, type Action, type DoEntry, type Seen } from "../src/recording.ts";
+import { appearedText, converted, convertedAt, describeAction, describeEvidence, describeSeen, elementName, endShown, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, onElement, openRecording, readAppeared, recordingPath, samePlace, sameSeen, settled, showsOf, stepKey, type Action, type DoEntry, type Seen } from "../src/recording.ts";
 
 test("stepKey is the step index plus a stable short hash of the English", () => {
   const key = stepKey(0, "add to cart");
@@ -78,29 +78,40 @@ test("describeAction renders verb, first target and value", () => {
   assert.equal(describeAction({ verb: "click", targets: [] }), "click (no targets)");
 });
 
-test("what appeared is kept as one line of evidence and read back exactly, whatever stands in the names of its kinds", () => {
-  const reply = { count: 1, kind: 'div[data-class="message-left"]', gone: ['div[data-class="typing"]', "span.dots"] };
-  assert.equal(appearedText(reply), 'appeared: 1 × div[data-class="message-left"]; gone: div[data-class="typing"], span.dots');
-  assert.equal(appearedText({ count: 12, kind: "img", gone: [] }), "appeared: 12 × img", "nothing left: nothing is said of it");
-  // An attribute's value is quoted as JSON quotes a string and a class name escaped as CSS escapes it: neither ends its kind early.
+test("what appeared is kept as one line of evidence and read back exactly: a block by what a user sees of it, and of a proof an earlier version made by its markup, whatever stands in its names", () => {
+  const reply = { count: 1, kind: "div words left", gone: ["moving"] };
+  assert.equal(appearedText(reply), "appeared: 1 × div words left; gone: moving");
+  assert.equal(appearedText({ count: 12, kind: "img picture", gone: [] }), "appeared: 12 × img picture", "nothing left: nothing is said of it");
+  // What a user sees of a block, after its tag and its role: words or a picture, the side it sits on, that it is filled, that something in it moves.
+  const seen = ["p words", "img picture", "div picture right", "div words across filled", "li words centre moving", 'div[role="listitem"] words left filled moving', 'x-card[role="say \\"hi\\", now"] words'];
+  // An earlier version's kind is a block's markup. An attribute's value is quoted as JSON quotes a string and a class name escaped as CSS escapes it: neither ends its kind early.
   const odd = [...['say "hi", [now]', "a; gone: b, c", "back\\slash\\", "two\nlines", "2 × div"].map((id) => `li[data-testid=${JSON.stringify(id)}]`), 'p[role="note"].md\\:flex.before\\:content-\\[\\"\\,\\;\\"\\]', "x-card", "img"];
-  for (const kind of odd) for (const gone of [[], [kind], odd.toReversed()]) for (const before of [{}, { before: 12 }]) assert.deepEqual(readAppeared(appearedText({ count: 3, kind, ...before, gone })), { count: 3, kind, ...before, gone });
-  // Anything else is words the page showed.
-  for (const words of ["Cart: 1 item", "appeared: a new message", "appeared: 1 × ", "appeared: 0 × div", "appeared: 1 × div; gone: ", "appeared: 1 × div, span", "appeared: 1 × div two", 'appeared: 1 × div[data-testid="a]', " appeared: 1 × div", "appeared: 1 × div\n", "appeared: 1 × div, 0 before", "appeared: 1 × div, before", "appeared: 1 × div, 1 before, 2 before", "appeared: 1 × div; gone: i, 1 before"]) assert.equal(readAppeared(words), undefined, JSON.stringify(words));
+  for (const kind of [...seen, ...odd]) for (const gone of [[], ["moving"], [kind], odd.toReversed()]) for (const before of [{}, { before: 12 }]) assert.deepEqual(readAppeared(appearedText({ count: 3, kind, ...before, gone })), { count: 3, kind, ...before, gone });
+  // Anything else is words the page showed: what a block shows is said in these words and in this order, and a block that shows nothing proves none.
+  for (const words of ["Cart: 1 item", "appeared: a new message", "appeared: 1 × ", "appeared: 0 × div", "appeared: 1 × div; gone: ", "appeared: 1 × div, span", "appeared: 1 × div two", 'appeared: 1 × div[data-testid="a]', " appeared: 1 × div", "appeared: 1 × div\n", "appeared: 1 × div, 0 before", "appeared: 1 × div, before", "appeared: 1 × div, 1 before, 2 before", "appeared: 1 × div; gone: i, 1 before", "appeared: 1 × div left", "appeared: 1 × div moving", "appeared: 1 × div words up", "appeared: 1 × div words left right", "appeared: 1 × div words moving filled", "appeared: 1 × div  words"]) assert.equal(readAppeared(words), undefined, JSON.stringify(words));
 });
 
-test("what appeared says how many blocks of its kind the page had before, where it had any; evidence written before that was kept reads as it did", () => {
-  const reply = { count: 1, kind: "div.message", gone: ["div.typing", "i.dot"] };
-  assert.equal(appearedText({ ...reply, before: 1 }), "appeared: 1 × div.message, 1 before; gone: div.typing, i.dot");
-  assert.equal(appearedText({ count: 2, kind: "img", before: 40, gone: [] }), "appeared: 2 × img, 40 before");
-  assert.equal(appearedText({ ...reply, before: 0 }), "appeared: 1 × div.message; gone: div.typing, i.dot", "none before: nothing is said of it");
-  assert.deepEqual(readAppeared("appeared: 1 × div.message, 1 before; gone: div.typing, i.dot"), { ...reply, before: 1 });
-  assert.deepEqual(readAppeared("appeared: 1 × div.message; gone: div.typing, i.dot"), reply);
-  assert.equal(describeEvidence("appeared: 1 × div.message, 1 before"), "appeared: 1 × div.message, 1 before");
+test("a kind says what its block shows, words or a picture; one whose block shows nothing says neither, and nor does an earlier version's kind, which is a block's markup", () => {
+  assert.deepEqual(["p words", "div words left", "img picture", 'div[role="listitem"] picture right filled moving'].map((kind) => showsOf(kind)), ["words", "words", "picture", "picture"]);
+  for (const kind of ["div", "i moving", "moving", "img", "em", "div.left.message", 'div[data-testid="words left"]', "div words up", "div both", ""]) assert.equal(showsOf(kind), undefined, JSON.stringify(kind));
+});
+
+test("what appeared says how many blocks of its kind the page had before, where it had any; evidence written before that was kept reads as it did, and so does an earlier version's", () => {
+  const reply = { count: 1, kind: "div words left", gone: ["moving"] };
+  assert.equal(appearedText({ ...reply, before: 1 }), "appeared: 1 × div words left, 1 before; gone: moving");
+  assert.equal(appearedText({ count: 2, kind: "img picture", before: 40, gone: [] }), "appeared: 2 × img picture, 40 before");
+  assert.equal(appearedText({ ...reply, before: 0 }), "appeared: 1 × div words left; gone: moving", "none before: nothing is said of it");
+  assert.deepEqual(readAppeared("appeared: 1 × div words left, 1 before; gone: moving"), { ...reply, before: 1 });
+  assert.deepEqual(readAppeared("appeared: 1 × div words left; gone: moving"), reply);
+  assert.equal(describeEvidence("appeared: 1 × div words left, 1 before"), "appeared: 1 × div words left, 1 before");
+  // A proof of 0.39.0 to 0.43.1, by its block's markup, with the kinds that had come and gone meanwhile.
+  assert.deepEqual(readAppeared("appeared: 1 × div.message, 1 before; gone: div.typing, i.dot"), { count: 1, kind: "div.message", before: 1, gone: ["div.typing", "i.dot"] });
+  assert.equal(describeEvidence('appeared: 2 × img, 40 before'), "appeared: 2 × img, 40 before");
 });
 
 test("an assert's evidence is printed as a person reads it: the page's words in quotes, what appeared as it is", () => {
   assert.equal(describeEvidence('Total: "80"'), '"Total: \\"80\\""');
+  assert.equal(describeEvidence("appeared: 1 × div words left; gone: moving"), "appeared: 1 × div words left; gone: moving");
   assert.equal(describeEvidence('appeared: 1 × div[data-testid="reply"]'), 'appeared: 1 × div[data-testid="reply"]');
 });
 

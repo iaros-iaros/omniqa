@@ -374,7 +374,8 @@ test("what a fixture does to the product between a step and an assert with a tim
     const plans = /^\/plans\/(\d)$/.exec(path)?.[1];
     if (plans === undefined) return void res.writeHead(404).end();
     from = path;
-    html(`<a href="/plans/${Number(plans) + 1}">More</a><input type="email">${`<div class="plan">Plan: ${box.plans.get("41") ?? "free"}</div>`.repeat(Number(plans))}`);
+    // A page shows its plans a moment after it is there: a block that comes with its page is held against no page without it, and proves nothing.
+    html(`<a href="/plans/${Number(plans) + 1}">More</a><input type="email"><script>setTimeout(() => document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(`<div class="plan">Plan: ${box.plans.get("41") ?? "free"}</div>`.repeat(Number(plans)))}), 600)</script>`);
   });
   const dir = await mkdtemp(join(tmpdir(), "omniqa-admin-"));
   await linkOmniqa(dir);
@@ -386,11 +387,14 @@ test("what a fixture does to the product between a step and an assert with a tim
   await writeFile(join(dir, ".omniqa", "admin.ts"), adminFile(product, box.url));
   for (const folder of ["dev/api", "dev/e2e", "__recordings__/dev/e2e"]) await mkdir(join(dir, "tests", folder), { recursive: true });
   await writeFile(join(dir, "tests", "dev", "api", "_auth.ts"), renderAuth(undefined, { method: "POST", path: "/api/signup", body: "json", fields: { email: "email", password: "password" } }));
-  const [OPEN, SHOWN, counted] = ["open the plans", "the plan is shown", "appeared: 1 × div.plan"];
+  const [OPEN, SHOWN, counted] = ["open the plans", "the plan is shown", "appeared: 1 × div words"];
   const acts = ["none", "signUp", "logIn", "admin", "mail.fill", "mail.expect"];
   await writeFile(join(dir, "tests", "dev", "e2e", "plans.e2e.ts"), `import { test } from "omniqa/test";
 
-test.use({ models: { complete: async (_role, { prompt }) => ({ holds: true, pending: false, evidence: /Plan: \\w+/.exec(prompt)[0], reasoning: "shown" }) } });
+test.use({ models: { complete: async (_role, { prompt }) => {
+  const plan = /Plan: \\w+/.exec(prompt)?.[0];
+  return { holds: plan !== undefined, pending: plan === undefined, evidence: plan ?? "", reasoning: "shown" };
+} } });
 
 for (const act of ${JSON.stringify(acts)}) {
   test(act, async ({ page, agent, signUp, logIn, admin, mail }) => {
@@ -421,7 +425,8 @@ for (const act of ${JSON.stringify(acts)}) {
       // Where the link and the plans are on a page 1280 wide, in the pixels of the screenshot.
       const scale = Number(/^Screenshot: (\d+) ×/m.exec(prompt)?.[1]) / 1280;
       const at = (top: number) => ({ x: Math.round(100 * scale), y: Math.round((top + 50) * scale) });
-      if (prompt.startsWith("Claim: ")) return { holds: true, pending: false, evidence: /Plan: \w+/.exec(prompt)?.[0], reasoning: "shown", ...at(300) } as T;
+      const plan = /Plan: \w+/.exec(prompt)?.[0];
+      if (prompt.startsWith("Claim: ")) return { holds: plan !== undefined, pending: plan === undefined, evidence: plan ?? "", reasoning: "shown", ...(plan === undefined ? { x: -1, y: -1 } : at(300)) } as T;
       const done = /^Actions taken so far in this step:\n1\./m.test(prompt);
       return { verb: done ? "done" : "click", ref: done ? "" : "e1", value: "", reason: "More", ...(done ? { x: -1, y: -1 } : at(0)) } as T;
     },

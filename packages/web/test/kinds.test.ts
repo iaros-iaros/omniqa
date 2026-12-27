@@ -18,20 +18,86 @@ const middleOf = (page: PageLike, css: string): Promise<{ x: number; y: number }
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   }, css);
 
-/** The engine on a page of its own that shows `html`; a kind is asked for by the attribute a project calls its test ids by. */
+/** The engine on a page of its own that shows `html`; an earlier version's kinds are asked for by the attribute a project calls its test ids by. */
 async function shown(html: string, testIdAttribute = "data-testid"): Promise<{ page: PageLike; kinds: NonNullable<Engine["kinds"]> }> {
   const page = await browser.newPage();
   await page.setContent(`<!doctype html><title>Shop</title>${html}`);
   const engine = createWebEngine(page, { testIdAttribute, rootDir: "/" });
-  return { page, kinds: (at) => (engine.kinds as NonNullable<Engine["kinds"]>)(at) };
+  return { page, kinds: (at, ask) => (engine.kinds as NonNullable<Engine["kinds"]>)(at, ask) };
 }
 
-test("a page's elements are counted by kind: the test id alone where there is one, else the role and the class names; what holds a digit tells nothing", async () => {
+/** A picture of one pixel, which loads with its page. */
+const GIF = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+/** How the pages of these tests look: a row a message, its words in a filled bubble at the row's left or, of one's own, at its right; dots that pulse while a reply is on its way. */
+const STYLE = `<style>
+body { margin: 0; width: 800px; font: 16px/1.5 sans-serif }
+.row { margin: 8px 0 }
+.bubble { display: inline-block; background: #eee; padding: 8px }
+.mine { text-align: right }
+.mid { text-align: center }
+.full { display: block }
+@keyframes pulse { 50% { opacity: 0.2 } }
+.dot { display: inline-block; width: 6px; height: 6px; background: #888; animation: pulse 1s infinite }
+.card { width: 200px; height: 120px; background-image: url("${GIF}") }
+</style>`;
+
+test("a page's elements are counted by what a user sees of each: its tag and its role, whether it shows words or a picture, the side it sits on, that it is filled and that something in it keeps moving; no test id and no class name is in a kind", async () => {
+  const { kinds } = await shown(`${STYLE}<main class="chat wide" data-testid="chat">
+<div class="row"><div class="bubble" data-testid="reply"><p>Hi, I am the shop's assistant.</p></div></div>
+<div class="row mine" role="listitem"><div class="bubble">Do you ship on Sundays?</div></div>
+<div class="row" role="row-17"><span class="typing"><i class="dot"></i><i class="dot"></i></span></div>
+<img alt="A shoe" width="64" height="48" src="${GIF}"><img alt="" width="16" height="16" src="${GIF}">
+<svg width="64" height="64"><circle r="20" cx="32" cy="32"/></svg>
+<div class="card"></div>
+<button>Send</button>
+</main>`);
+  const seen = await kinds();
+  assert.deepEqual(seen.counts, {
+    // What shows something says so, with all that is in it: the page shows words and a picture, and something in it keeps moving.
+    "html words moving": 1,
+    "html picture moving": 1,
+    "body words moving": 1,
+    "body picture moving": 1,
+    "main words moving": 1,
+    "main picture moving": 1,
+    // A row is on the side its one filled bubble sits on, and a block on a side is also one of those that go across.
+    "div words left": 1,
+    'div[role="listitem"] words right': 1,
+    "div words across": 1,
+    'div[role="listitem"] words across': 1,
+    "div words filled": 2,
+    "p words": 1,
+    // The row of the dots shows nothing, and a role that holds a digit is numbered: the next row has another.
+    "div moving": 1,
+    "span moving": 1,
+    "i moving": 2,
+    moving: 2,
+    // A picture is an image that has loaded, 32 px or more each way, or a block of that size whose background is an image file: a smaller one is an icon, and so is an svg.
+    "img picture": 1,
+    img: 1,
+    svg: 1,
+    circle: 1,
+    "div picture filled": 1,
+    "button words filled": 1,
+  });
+  assert.deepEqual([seen.look, seen.at, seen.came, seen.earlier], [1, undefined, undefined, undefined], "a look has its number, and says of a point, of what came and of an earlier version's kinds only what it is asked");
+  assert.equal((await kinds()).look, 2);
+});
+
+test("a row's side is where what is filled in it sits: left, right, across where it is as wide as its row (which is on both sides then), centre; a row of plain words, of two bubbles or of a word marked in its line has none", async () => {
+  const { kinds } = await shown(`${STYLE}<section><div class="row"><div class="bubble">left</div></div><div class="row mine"><div class="bubble">right</div></div>
+<div class="row"><div class="bubble full">across</div></div><div class="row mid"><div class="bubble">centre</div></div>
+<div class="row">plain words</div><div class="row"><div class="bubble">two</div> <div class="bubble">bubbles</div></div>
+<div class="row"><code style="background:#eee">code</code> in a line</div></section>`);
+  assert.deepEqual((await kinds()).counts, { "html words": 1, "body words": 1, "section words": 1, "div words left": 2, "div words right": 2, "div words across": 3, "div words centre": 1, "div words": 3, "div words filled": 6, "code words": 1 });
+});
+
+test("asked for them, a page's elements are counted by an earlier version's kinds as well, which told a block by its markup: the test id alone where there is one, else the role and the class names; what holds a digit tells nothing", async () => {
   const { kinds } = await shown(`<main class="wide shop p-4">
 <article data-testid="review" class="card new"><p>Good</p></article><article data-testid="review" role="listitem"><p>Bad</p></article>
 <article data-testid="review-17" class="wide card"></article><article data-testid="review-18" class="card wide css-1x2y3"></article>
 <div role="status" class="note">Saved</div><span class="md:flex on">,</span><b data-qa="total">3</b></main>`);
-  assert.deepEqual((await kinds()).counts, {
+  assert.deepEqual((await kinds(undefined, { earlier: true })).earlier?.counts, {
     html: 1,
     body: 1,
     "main.shop.wide": 1,
@@ -43,9 +109,8 @@ test("a page's elements are counted by kind: the test id alone where there is on
     "span.md\\:flex.on": 1,
     b: 1,
   });
-  assert.equal((await kinds()).at, undefined, "without a point nothing is said of one");
   const other = await shown('<b data-qa="total" class="sum">3</b><i data-testid="total" class="sum">3</i>', "data-qa");
-  assert.deepEqual((await other.kinds()).counts, { html: 1, body: 1, 'b[data-qa="total"]': 1, "i.sum": 1 }, "the attribute is the project's own");
+  assert.deepEqual((await other.kinds(undefined, { earlier: true })).earlier?.counts, { html: 1, body: 1, 'b[data-qa="total"]': 1, "i.sum": 1 }, "the attribute is the project's own");
 });
 
 test("what the page does not render is not counted, and what an open shadow root renders is; one that is faded out is there, since a dot that pulses would come and go with every beat", async () => {
@@ -56,73 +121,107 @@ test("what the page does not render is not counted, and what an open shadow root
     card.innerHTML = '<section class="card"><x-tag></x-tag><u hidden></u></section>';
     (card.querySelector("x-tag") as Element).attachShadow({ mode: "open" }).innerHTML = '<b class="tag">New</b>';
   });
-  assert.deepEqual((await kinds()).counts, { html: 1, body: 1, "x-card": 1, "section.card": 1, "x-tag": 1, "b.tag": 1, "i.dot": 1 });
+  assert.deepEqual((await kinds()).counts, { "html words": 1, "body words": 1, "x-card words": 1, "section words": 1, "x-tag words": 1, "b words": 1, i: 1 });
 });
 
 /** A chat that answers what `send()` sends: the sent message, typing dots, and then, on `reply(html)`, the answer in their place. */
-const CHAT = `<main class="chat"><div class="messages"><div class="message left"><p>Hi, I am the shop's assistant.</p></div></div></main>
+const CHAT = `${STYLE}<main class="chat"><div class="messages"><div class="row"><div class="bubble"><p>Hi, I am the shop's assistant.</p></div></div></div></main>
 <script>
 const list = document.querySelector(".messages");
 const add = (html) => list.insertAdjacentHTML("beforeend", html);
-window.send = () => add('<div class="message right"><p>Do you ship on Sundays?</p></div><div data-testid="typing" class="message left"><i class="dots"></i></div>');
-window.reply = (html) => { list.querySelector("[data-testid=typing]").remove(); add('<div class="message left">' + html + "</div>"); };
+window.send = () => add('<div class="row mine"><div class="bubble"><p>Do you ship on Sundays?</p></div></div><div data-testid="typing" class="row"><i class="dot"></i><i class="dot"></i></div>');
+window.reply = (html) => { list.querySelector("[data-testid=typing]").remove(); add('<div class="row answer"><div class="bubble">' + html + "</div></div>"); };
 </script>`;
 
-test("a reply is one more block of its kind once the typing dots have gone, whatever it says, and a point on it names its element and the ones around it, the innermost first", async () => {
+/** Of a page's counts, those of the kinds a chat's rows, bubbles and dots are of. */
+const picked = (counts: Record<string, number> = {}) => ["div words left", "div words right", "div words filled", "div moving", "moving"].map((kind) => counts[kind]);
+
+test("a reply is one more block of its kind once the typing dots have gone, whatever it says; asked what came since a look, the page says how many blocks of each kind did, and a point names the blocks there that came, the innermost first, each with the look since which it shows what it shows", async () => {
   const { page, kinds } = await shown(CHAT);
-  const counted = async (): Promise<(number | undefined)[]> => {
-    const { counts } = await kinds();
-    return ["div.left.message", "div.message.right", 'div[data-testid="typing"]', "i.dots"].map((kind) => counts[kind]);
-  };
-  assert.deepEqual(await counted(), [1, undefined, undefined, undefined]);
+  const first = await kinds();
+  // The greeting's row, and the list around it: that list is all the row until a second one stands in it.
+  assert.deepEqual(picked(first.counts), [2, undefined, 1, undefined, undefined]);
   await page.evaluate(() => (window as unknown as { send(): void }).send());
-  assert.deepEqual(await counted(), [1, 1, 1, 1]);
+  const sent = await kinds(undefined, { since: first.look });
+  assert.deepEqual(picked(sent.counts), [1, 1, 2, 1, 2]);
+  assert.deepEqual([sent.came, sent.fresh], [{ "div words right": 1, "div words across": 1, "div words filled": 1, "p words": 1, moving: 2 }, false], "the row of the dots shows nothing and has not come; what moves in it has");
   await page.evaluate(() => (window as unknown as { reply(html: string): void }).reply("<p>We do, <em>every</em> Sunday.</p>"));
-  assert.deepEqual(await counted(), [2, 1, undefined, undefined]);
-  const around = ["div.left.message", "div.messages", "main.chat", "body", "html"];
-  assert.deepEqual((await kinds(await middleOf(page, ".left em"))).at, ["em", "p", ...around]);
-  assert.deepEqual((await kinds(await middleOf(page, ".left"))).at, ["p", ...around]);
-  assert.deepEqual((await kinds({ x: -5, y: 40 })).at, [], "a point outside the window is on nothing");
+  const replied = await kinds(undefined, { since: first.look });
+  assert.deepEqual(picked(replied.counts), [2, 1, 3, undefined, undefined]);
+  // The list was there and showed the greeting: it has not come, whatever came into it.
+  assert.deepEqual(replied.came, { "div words left": 1, "div words right": 1, "div words across": 2, "div words filled": 2, "p words": 2, "em words": 1 });
+  const came = ["em words", "p words", "div words filled", "div words left"].map((kind) => ({ kind, from: replied.look }));
+  const on = await kinds(await middleOf(page, ".answer em"), { since: first.look });
+  assert.deepEqual([on.at, on.changed], [came, replied.look]);
+  assert.deepEqual((await kinds({ x: -5, y: 40 }, { since: first.look })).at, [], "a point outside the window is on nothing");
+  // Asked about no look, a point names every block around it: the list and the page have shown the greeting since the first look.
+  const all = await kinds(await middleOf(page, ".answer em"));
+  assert.deepEqual([all.at, all.came], [[...came, ...["div words", "main words", "body words", "html words"].map((kind) => ({ kind, from: first.look }))], undefined]);
+  // The page keeps what it showed at the look it was last asked about, and at its last one: asked about another, it knows nothing of it.
+  assert.equal((await kinds(undefined, { since: first.look })).fresh, true);
 });
 
-test("a point in a shadow root names the elements of the root, its host and the ones around the host, and a slotted element the slot it is shown in", async () => {
+test("what came since a look is an element the page did not render then, or one that showed nothing then, with something to show that the page did not show then; of blocks of one kind in one another that came together the outermost is one block, and a picture comes once it has loaded", async () => {
+  const { page, kinds } = await shown(`${STYLE}<div id="list"><div class="row" id="empty"></div><div class="row"><div class="bubble">old</div></div></div><div id="pictures"></div>`);
+  const first = await kinds();
+  await page.evaluate((gif: string) => {
+    (document.querySelector("#empty") as Element).innerHTML = '<div class="bubble">filled in</div>';
+    (document.querySelector("#list") as Element).insertAdjacentHTML("beforeend", '<div class="row" id="outer"><div class="row"><div class="bubble">nested</div></div></div><div class="row" id="again"><div class="bubble">old</div></div>');
+    (document.querySelector("#pictures") as Element).innerHTML = `<figure><img width="64" height="64" src="${gif}"></figure><img width="64" height="64" src="/missing.png"><img width="12" height="12" src="${gif}">`;
+  }, GIF);
+  await page.locator("figure img").evaluate((img: HTMLImageElement) => img.decode());
+  const then = await kinds(undefined, { since: first.look });
+  // The row that was empty, the two rows in one another as one, and the row that says once more what another said: three rows on the left. The row that said `old` has not come.
+  assert.deepEqual(then.came, { "div words left": 3, "div words across": 3, "div words filled": 3, "figure picture left": 1, "figure picture across": 1, "div picture left": 1, "div picture across": 1, "img picture": 1 });
+  assert.deepEqual([then.counts["div words left"], then.counts["img picture"], then.counts.img], [5, 1, 2], "every row on the left is counted, the inner of two as well; an image that did not load and an icon are no pictures");
+  const at = async (css: string) => (await kinds(await middleOf(page, css), { since: first.look })).at?.map(({ kind }) => kind);
+  assert.deepEqual(await at("#empty .bubble"), ["div words filled", "div words left"]);
+  assert.deepEqual(await at("#outer .bubble"), ["div words filled", "div words left", "div words left"]);
+  assert.deepEqual(await at("figure img"), ["img picture", "figure picture left", "div picture left"]);
+  assert.deepEqual(await at("#list .row:nth-child(2) .bubble"), [], "nothing at the row that was there came");
+});
+
+test("a point in a shadow root names the blocks of the root, its host and the ones around the host, and a slotted element where it is shown; a slot has no box, and is no block", async () => {
   const { page, kinds } = await shown('<style>body { margin: 0 }</style><section class="feed"><x-card><b class="words" style="display:block;height:40px">Hello</b></x-card></section>');
   await page.evaluate(() => {
     (document.querySelector("x-card") as Element).attachShadow({ mode: "open" }).innerHTML = '<div class="card"><i class="top" style="display:block;height:40px"></i><slot></slot></div>';
   });
-  assert.deepEqual((await kinds({ x: 20, y: 20 })).at, ["i.top", "div.card", "x-card", "section.feed", "body", "html"]);
-  assert.deepEqual((await kinds({ x: 20, y: 60 })).at, ["b.words", "slot", "div.card", "x-card", "section.feed", "body", "html"]);
+  const around = ["div words", "x-card words", "section words", "body words", "html words"];
+  assert.deepEqual((await kinds({ x: 20, y: 20 })).at?.map(({ kind }) => kind), ["i", ...around]);
+  assert.deepEqual((await kinds({ x: 20, y: 60 })).at?.map(({ kind }) => kind), ["b words", ...around]);
 });
 
-test("a page that goes elsewhere while its elements are counted is counted there", async () => {
+test("a page that goes elsewhere while its elements are counted is counted there, and knows nothing of a look at the page before: every block it shows has come", async () => {
   const { page, kinds } = await shown("<p>First</p>");
+  const there = await kinds();
   const [counted] = await Promise.all([
     (async () => {
-      let last: Record<string, number> = {};
-      while (last["h2.second"] === undefined) last = (await kinds()).counts;
+      let last = there;
+      while (last.counts["h2 words"] === undefined) last = await kinds(undefined, { since: there.look });
       return last;
     })(),
     page.goto(`data:text/html,${encodeURIComponent('<!doctype html><title>Shop</title><h2 class="second">Second</h2>')}`),
   ]);
-  assert.deepEqual(counted, { html: 1, body: 1, "h2.second": 1 });
+  const all = { "html words": 1, "body words": 1, "h2 words": 1 };
+  assert.deepEqual([counted.counts, counted.came, counted.fresh], [all, all, true]);
 });
 
 const SEND = "send the message";
 const REPLY = "a reply to the message appeared";
 /** The chat with a button that sends the message: the greeting is there half a second after the page, the dots for a second, and then `reply` is written word by word. */
-const answering = (reply?: string) => `<!doctype html><title>Chat</title>${CHAT.replace('<div class="message left"><p>Hi, I am the shop\'s assistant.</p></div>', "")}<button>Send</button>
+const answering = (reply?: string) => `<!doctype html><title>Chat</title>${CHAT.replace('<div class="row"><div class="bubble"><p>Hi, I am the shop\'s assistant.</p></div></div>', "")}<button>Send</button>
 <script>
-setTimeout(() => list.insertAdjacentHTML("afterbegin", '<div class="message left"><p>Hi, I am the shop assistant.</p></div>'), 500);
+setTimeout(() => list.insertAdjacentHTML("afterbegin", '<div class="row"><div class="bubble"><p>Hi, I am the shop assistant.</p></div></div>'), 500);
 document.querySelector("button").onclick = () => {
   send();
   const words = ${JSON.stringify(reply?.split(" "))};
   if (words === undefined) return;
-  const write = () => { list.lastElementChild.lastElementChild.textContent += words.shift() + " "; if (words.length > 0) setTimeout(write, 100); };
+  const write = () => { list.querySelector(".answer p").textContent += words.shift() + " "; if (words.length > 0) setTimeout(write, 100); };
   setTimeout(() => { reply("<p></p>"); write(); }, 1000);
 };
 </script>`;
 
-test("a reply is recorded as having come and by no word of it, and a run in which it says something else passes by that with no model call; a run without a reply fails and says what did not come", async () => {
+test("a reply is recorded as having come, by no word of it and by nothing of its markup, and a run in which it says something else passes by that with no model call; a run without a reply fails and says what did not come", async () => {
   const data: Record<string, Record<string, Entry>> = { t: { [stepKey(0, SEND)]: { intent: SEND, actions: [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Send" }], fingerprint: { tag: "button", text: "Send" }, reaction: "screen" }] } } };
   const store: RecordingStore = { get: (t, k) => data[t]?.[k], at: (t, i) => Object.entries(data[t] ?? {}).flatMap(([k, entry]) => (k.startsWith(`${i}:`) ? [entry] : [])), async set(t, k, e) { (data[t] ??= {})[k] = e; } };
   /** One run of the two steps on a chat that answers `reply`; without a verifier a model that is asked fails the run. */
@@ -149,20 +248,21 @@ test("a reply is recorded as having come and by no word of it, and a run in whic
     if (!prompt.includes("We do")) return { holds: false, pending: true, evidence: "", reasoning: "dots", x: -1, y: -1 };
     // The point is in the pixels of the screenshot, which is smaller than the window.
     const scale = Number(/^Screenshot: (\d+) × \d+ pixels$/m.exec(prompt)?.[1]) / (await page.evaluate(() => window.innerWidth));
-    const { x, y } = await middleOf(page, ".left");
+    const { x, y } = await middleOf(page, ".answer p");
     return { holds: true, pending: false, evidence: "We do, every Sunday but one", reasoning: "a reply is there", x: Math.round(x * scale), y: Math.round(y * scale) };
   });
-  const evidence = 'appeared: 1 × div.left.message, 1 before; gone: div[data-testid="typing"], i.dots';
+  // One more row on the left. The two before it are the greeting's row and the list around it, which was all that row until the message stood in it.
+  const evidence = "appeared: 1 × div words left, 2 before; gone: moving";
   assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
-  assert.match(reports.at(-1)!, /^omniqa: verified step 2 \("a reply to the message appeared"\): appeared: 1 × div\.left\.message, 1 before; gone: /);
+  assert.match(reports.at(-1)!, /^omniqa: verified step 2 \("a reply to the message appeared"\): appeared: 1 × div words left, 2 before; gone: moving \(\d+ model calls?\)$/);
   assert.deepEqual(await run("Sorry, we are closed today and tomorrow", 60_000), []);
-  await assert.rejects(run(undefined, 5_000), /^Error: recording stale at step 2 \("a reply to the message appeared"\): no new div\.left\.message came within 5 s; run with --heal or --allow-explore staging$/);
+  await assert.rejects(run(undefined, 5_000), /^Error: recording stale at step 2 \("a reply to the message appeared"\): no new div words left came within 5 s; run with --heal or --allow-explore staging$/);
   assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
 });
 
 const SAME = "We do, every Sunday until six.";
 /** The chat with its Send button, which answers in the same words `reply` ms after the message, or never; `kept`: it shows the question and the answer of the run before. */
-const canned = (kept: boolean, reply?: number) => `<!doctype html><title>Chat</title>${CHAT.replace('</div></div></main>', `</div>${kept ? `<div class="message right"><p>Do you ship on Sundays?</p></div><div class="message left"><p>${SAME}</p></div>` : ""}</div></main>`)}<button>Send</button>
+const canned = (kept: boolean, reply?: number) => `<!doctype html><title>Chat</title>${CHAT.replace("</div></div></div></main>", `</div></div>${kept ? `<div class="row mine"><div class="bubble"><p>Do you ship on Sundays?</p></div></div><div class="row answer"><div class="bubble"><p>${SAME}</p></div></div>` : ""}</div></main>`)}<button>Send</button>
 <script>
 document.querySelector("button").onclick = () => { send(); ${reply === undefined ? "" : `setTimeout(() => reply(${JSON.stringify(`<p>${SAME}</p>`)}), ${reply});`} };
 </script>`;
@@ -199,23 +299,23 @@ test("a reply recorded by its words, in a chat that keeps the reply of the run b
  * A chat whose assistant types for a second and a half before it says hello, and only then can a message be written and sent, unless
  * the field is `open` from the start. The answer to it comes `answers` ms after the message, or when the test has the page `answer()`.
  */
-const greeted = (open: boolean, answers?: number) => `<!doctype html><title>Chat</title><main><button id="new">New chat</button><section></section>
+const greeted = (open: boolean, answers?: number) => `<!doctype html><title>Chat</title>${STYLE}<main><button id="new">New chat</button><section></section>
 <form hidden><input placeholder="Message"${open ? "" : " disabled"}> <button id="send"${open ? "" : " disabled"}>Send</button></form></main>
 <script>
 const [chat, form, field, button] = ["section", "form", "input", "#send"].map((css) => document.querySelector(css));
-const types = () => chat.insertAdjacentHTML("beforeend", '<div class="typing"><i class="dot"></i></div>');
-const says = (words) => { chat.querySelector(".typing").remove(); chat.insertAdjacentHTML("beforeend", '<div class="message">' + words + "</div>"); };
+const types = () => chat.insertAdjacentHTML("beforeend", '<div class="typing row"><i class="dot"></i></div>');
+const says = (words) => { chat.querySelector(".typing").remove(); chat.insertAdjacentHTML("beforeend", '<div class="message row"><span class="bubble">' + words + "</span></div>"); };
 window.answer = () => says("Reply: we do");
 document.querySelector("#new").onclick = () => { form.hidden = false; types(); setTimeout(() => { says("Hi, I am Ann"); field.disabled = button.disabled = false; }, 1500); };
 form.onsubmit = (event) => {
   event.preventDefault();
-  chat.insertAdjacentHTML("beforeend", '<div class="mine">' + field.value + "</div>");
+  chat.insertAdjacentHTML("beforeend", '<div class="mine row"><span class="bubble">' + field.value + "</span></div>");
   types();
   ${answers === undefined ? "" : `setTimeout(answer, ${answers});`}
 };
 </script>`;
 
-test("a greeting that comes while a replayed step waits for the message field is not taken for the reply, where the recording waited there and where it did not, nor one that comes by itself to a field open from the start: a chat that answers passes once it has, and one that never does fails", async () => {
+test("a greeting that comes while a replayed step waits for the message field is not taken for the reply, where the recording waited there and where it did not, nor one that comes by itself to a field open from the start: a chat that answers passes once it has, and one that never does fails; a proof an earlier version made of the reply, by its markup, passes and fails the same and stays as it is", async () => {
   const OPEN = "open a new chat";
   const WRITE = "send the message hello";
   const CONTROLS: Record<string, string> = { "New chat": "#new", Message: "input:enabled", Send: "#send", greeting: ".message" };
@@ -258,7 +358,7 @@ test("a greeting that comes while a replayed step waits for the message field is
       if (control !== undefined) await page.locator(CONTROLS[control]!).waitFor();
       return { verb, ref: "", value, reason: "because", ...nowhere };
     }
-    if (prompt.includes("Reply")) return { holds: true, pending: false, evidence: "Reply: we do", reasoning: "a reply is there", ...(await at(".message")) };
+    if (prompt.includes("Reply")) return { holds: true, pending: false, evidence: "Reply: we do", reasoning: "a reply is there", ...(await at(".message .bubble")) };
     await page.evaluate(() => (window as unknown as { answer(): void }).answer());
     return { holds: false, pending: true, evidence: "", reasoning: "dots", ...nowhere };
   };
@@ -275,11 +375,17 @@ test("a greeting that comes while a replayed step waits for the message field is
     const miss = open ? 4_000 : 2_000;
     await run(data, greeted(open), miss, 60_000, model);
     assert.equal((data[stepKey(1, WRITE)] as DoEntry).actions.map((action) => action.verb).join(", "), verbs);
-    assert.deepEqual(data[stepKey(2, REPLY)], { claim: REPLY, evidence: "appeared: 1 × div.message, 1 before; gone: div.typing, i.dot" }, who);
-    // Where the field opens with the greeting the number is not needed, and a recording made before it was kept passes and fails the same.
-    if (!open) data[stepKey(2, REPLY)] = { claim: REPLY, evidence: "appeared: 1 × div.message; gone: div.typing, i.dot" };
-    const [answered, never] = await Promise.all([run(data, greeted(open, 600), miss, 60_000), run(data, greeted(open), miss, miss).catch((err: Error) => err.message)]);
-    assert.equal(answered, "Hi, I am Ann hello Reply: we do", `${who}: over once the reply was there`);
-    assert.equal(never, `recording stale at step 3 ("a reply to the message appeared"): no new div.message came within ${miss / 1000} s; run with --heal or --allow-explore staging`, who);
+    const proof = { claim: REPLY, evidence: "appeared: 1 × div words left, 1 before; gone: moving" };
+    assert.deepEqual(data[stepKey(2, REPLY)], proof, who);
+    // Where the field opens with the greeting the number of blocks before is not needed, and a proof an earlier version made, before
+    // that number was kept, passes and fails the same: by the reply's class names and the dots' own.
+    const earlier = { claim: REPLY, evidence: "appeared: 1 × div.message.row; gone: div.row.typing, i.dot" };
+    for (const [recorded, block] of [[proof, "div words left"], ...(open ? [] : [[earlier, "div.message.row"]])] as const) {
+      data[stepKey(2, REPLY)] = recorded;
+      const [answered, never] = await Promise.all([run(data, greeted(open, 600), miss, 60_000), run(data, greeted(open), miss, miss).catch((err: Error) => err.message)]);
+      assert.equal(answered, "Hi, I am Ann hello Reply: we do", `${who}: over once the reply was there`);
+      assert.equal(never, `recording stale at step 3 ("a reply to the message appeared"): no new ${block} came within ${miss / 1000} s; run with --heal or --allow-explore staging`, who);
+      assert.deepEqual(data[stepKey(2, REPLY)], recorded, "a proof that came is left as it was recorded");
+    }
   }
 });

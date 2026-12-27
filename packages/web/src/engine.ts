@@ -8,7 +8,7 @@ import { shrinkPng } from "./png.ts";
 import { soon, takeSnapshot, type WebSnapshot } from "./snapshot.ts";
 
 export interface WebEngineOptions {
-  /** The attribute a test id of an earlier version's recording is in, and the one a kind of block is told by (`kindsOf`). Nothing recorded now holds one. */
+  /** The attribute a test id of an earlier version's recording is in: an action's locator candidates, and the kind of block a result was told by (`kindsOf`). Nothing recorded now holds one. */
   testIdAttribute: string;
   /** Upload paths in recordings are relative to this directory, and an upload takes a file under it and no other. */
   rootDir: string;
@@ -73,6 +73,8 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
   const settle = () => page.waitForTimeout(100);
   /** Image pixels per CSS pixel of the last screenshot: a refusal gives the model its own point back in them. */
   let shot = 1;
+  /** How often the page's elements were counted (`kinds`): each look has its number, on whichever page the tab is at. */
+  let looks = 0;
 
   /**
    * What the page has asked for since the last action and has no answer to yet, each with the document that asked: Chrome never says
@@ -422,10 +424,12 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       return [...asked].some(([request, document]) => request.isNavigationRequest() || document === now);
     },
 
-    async kinds(at?: { x: number; y: number }): Promise<Kinds> {
+    async kinds(at?: { x: number; y: number }, ask?: { since?: number; earlier?: boolean }): Promise<Kinds> {
+      // One number for the look, also where the page it is asked on is another one by the time it answers.
+      const look = ++looks;
       for (const until = Date.now() + missTimeout; ; await settle()) {
         try {
-          return await page.evaluate(kindsOf, { testIdAttribute: opts.testIdAttribute, at });
+          return await page.evaluate(kindsOf, { at, look, since: ask?.since, earlier: ask?.earlier === true ? { testIdAttribute: opts.testIdAttribute } : undefined });
         } catch (err) {
           // The page went elsewhere under the question: it is asked again there, as its snapshot is.
           if (!/Execution context was destroyed/.test((err as Error).message) || Date.now() >= until) throw err;

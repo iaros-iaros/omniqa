@@ -258,9 +258,9 @@ test("an assert that waited for a result answers the session with what appeared,
   });
   t.after(() => s.close());
   await s.do("send the message");
-  const appeared = 'appeared: 1 × div[data-testid="reply"]; gone: i.dots';
+  const appeared = "appeared: 1 × div words";
   const said = (await s.assert("a reply appeared", 20_000)).split("\n");
-  assert.match(said[0]!, /^omniqa: verified step 2 \("a reply appeared"\) on desktop: appeared: 1 × div\[data-testid="reply"\]; gone: i\.dots \(\d+ model calls?\)$/);
+  assert.match(said[0]!, /^omniqa: verified step 2 \("a reply appeared"\) on desktop: appeared: 1 × div words \(\d+ model calls?\)$/);
   assert.deepEqual(said.slice(1), [`holds: ${appeared}`]);
   assert.deepEqual(Object.values(s.recording())[1], { claim: "a reply appeared", evidence: appeared });
 });

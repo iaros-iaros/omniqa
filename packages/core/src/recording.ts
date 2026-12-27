@@ -132,7 +132,12 @@ export interface AssertEntry {
   evidence: string;
 }
 
-/** What came of a result, with nothing of what it says: so many more blocks of one kind than before the step that started it, and the kinds that came meanwhile and are gone again (a loader, typing dots). */
+/**
+ * What came of a result, with nothing of what it says: so many blocks of one kind since the step that started it, and what came
+ * meanwhile and is gone again. A kind says what a user sees of a block (`div words left`, `showsOf`), and what is gone is `moving`:
+ * whatever kept moving while the result was made (typing dots, a loader, the cursor of a reply being written). In a proof an
+ * earlier version made, a kind is a block's markup, and the kinds that are gone are the loader's and the dots' own.
+ */
 export interface Appeared {
   count: number;
   kind: string;
@@ -426,14 +431,29 @@ export function describeAction(action: Action): string {
   return `${action.verb}${target}${value}`;
 }
 
-/** A kind of a page's elements as an engine names it: an attribute's value is quoted as JSON quotes a string and a class name escaped as CSS escapes it, so neither ends its kind early. */
-const KIND = String.raw`(?:"(?:[^"\\]|\\.)*"|\\.|[^\s"\\,;])+`;
+/**
+ * A block's tag as a kind has it, with its role: an attribute's value is quoted as JSON quotes a string, so it does not end the kind
+ * early. A kind of an earlier version (0.40.0 to 0.43.1) is nothing but that, with the block's test id or its class names, each
+ * escaped as CSS escapes it (`div[data-testid="reply"]`, `div.left.message`): it holds no space outside its quotes.
+ */
+const TAG = String.raw`(?:"(?:[^"\\]|\\.)*"|\\.|[^\s"\\,;])+`;
+/** What a kind says after its tag of a block that shows something: `div words left filled moving`. */
+const SEEN = "(?: left| right| across| centre)?(?: filled)?(?: moving)?";
+const SHOWS = new RegExp(`^${TAG} (words|picture)${SEEN}$`);
+const KIND = `(?:${TAG} (?:words|picture)${SEEN}|${TAG})`;
 const APPEARED = new RegExp(`^appeared: ([1-9]\\d*) × (${KIND})(?:, ([1-9]\\d*) before)?(?:; gone: (${KIND}(?:, ${KIND})*))?$`);
 
-/** What appeared as an assert's evidence: `appeared: 1 × div[data-testid="reply"], 2 before; gone: div[data-testid="typing"], span.dots`. */
+/**
+ * What a kind says its block shows, where an engine named the block by what a user sees of it. Undefined for the kind of a block
+ * that shows nothing, which proves no result, and for a kind of an earlier version, which named a block by its markup: a proof
+ * that holds one is told by that, and is waited for as that version counted.
+ */
+export const showsOf = (kind: string): "words" | "picture" | undefined => SHOWS.exec(kind)?.[1] as "words" | "picture" | undefined;
+
+/** What appeared as an assert's evidence: `appeared: 1 × div words left, 2 before; gone: moving`. */
 export const appearedText = ({ count, kind, before = 0, gone }: Appeared): string => `appeared: ${count} × ${kind}${before === 0 ? "" : `, ${before} before`}${gone.length === 0 ? "" : `; gone: ${gone.join(", ")}`}`;
 
-/** The evidence `appearedText` wrote, read back; undefined for the words of a page. */
+/** The evidence `appearedText` wrote, read back, an earlier version's too; undefined for the words of a page. */
 export function readAppeared(evidence: string): Appeared | undefined {
   const [, count, kind, before, gone] = APPEARED.exec(evidence) ?? [];
   return kind === undefined ? undefined : { count: Number(count), kind, ...(before === undefined ? {} : { before: Number(before) }), gone: gone?.match(new RegExp(KIND, "g")) ?? [] };
