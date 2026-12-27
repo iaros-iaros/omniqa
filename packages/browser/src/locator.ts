@@ -358,8 +358,8 @@ export class Locator extends QueryRoot {
 
   /**
    * What a user sees of the one element, to find it again by (`getBySeen`); null for an element that is no control of the page as
-   * a user sees it. `by`: the item of its list is what is kept, counted from the list's start (`place`; the last of several
-   * keeps both counts) or from its end (`end`), and null where it is in no list. `around`: of an element that is no control itself,
+   * a user sees it. `by`: the item of its list is what is kept, counted from the list's start (`place`) or from its end (`end`),
+   * with both counts where the other end may have been meant, and null where it is in no list. `around`: of an element that is no control itself,
    * the control around it; and null where what would be kept does not find that control on the page as it is (one of several that
    * nothing tells apart): for a caller that replaces what it had by this. `step`: the words of the step that acts on it: of one of
    * several alike that nothing beside it tells apart, the texts around it that those words cover are kept too.

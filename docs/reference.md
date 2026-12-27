@@ -1738,8 +1738,8 @@ finds exactly one element or refuses.
    four messages, it is the fifth of five. A list too short for it is a miss (`its list has 2 items, and it was item 3
    from the end`). Counted from both (`"from": "both"`), it is that item while the two counts point at one, in a list as long as
    it was, and a miss in any other (`its list has 5 items, 4 when recorded`). To a place, an only item that the page marks as
-   one (an `li`, a row of a table's body) is a list of one: a place recorded on it is found in the list of several that stands
-   there later, and the other way round. Its list is the nearest one whose items the page marks so, and the nearest blocks of
+   one (an `li`, a row of a table's body) is a list of one: a place recorded on it is looked for in the list of several that
+   stands there later, and the other way round. Its list is the nearest one whose items the page marks so, and the nearest blocks of
    any kind where it marks none; the items are counted in the order a user sees them; a list of another kind than the
    recorded one (`as`) is not its list (`0 lists where its list was, 1 when recorded`); and a heading that says how many its
    list holds is the same heading under another number.
@@ -1769,21 +1769,24 @@ step 1 ("open the first project"): recorded action 1 click link "Apollo", item 1
 - **The end it counts from.** `open the last message` and `open the fourth message` name the same one of four, and the
   executor says now and then of the last one, or of the second to last, that it counts from the start; asked a second time
   in one step, it may name the other end. So one end alone is kept only where the other could not be meant: of the first
-  item where the executor says that it counts from the start, and of any other where it says that it counts from the end.
-  Every other place in a list of two or more keeps both counts. While the list has as many items as it had, a replay takes
+  item of several where the executor says that it counts from the start, and of any other item where it says that it
+  counts from the end. Every other place keeps both counts, and so does the only item of a list that was said to count
+  from the start: it is the first and the last. While the list has as many items as it had, a replay takes
   the item that stands at both; once it is longer or shorter they are two, and the step is planned again, never done on
   the one it may not have meant. That plan settles it: its item stands at one of the two counts, the reviewer is told at
   which (`stands where the element of recorded action 1 stood, counted from the end of its list, which has 5 items and had
   4 when recorded`), and the healed recording keeps that end alone. The price is one plan and one heal for each such step
-  (`open the second project`, `the fourth message` of four, `the first project` where the one project stands after a tile
-  of its list that makes a new one), the first time its list is longer or shorter; from then on it replays with no model
+  (`open the second project`, `the fourth message` of four, `the first project` of an account that has one, or where the
+  one project stands after a tile of its list that makes a new one), the first time its list is longer or shorter; from then on it replays with no model
   asked. Where a list got such a tile in between, and no item of its kind, the step is settled from the end it does not
   mean: name the item by what it reads there. A recording that an earlier version made keeps the count it has.
 - **A list of one.** One project is a list too where the page itself says that it is an item of a list: an `li` of a
   `ul` or an `ol`, a row of a table's body, an element with `role="listitem"`, or one with `role="row"` inside a table
-  or a grid role (a row of column headers is none). `open the first project` recorded on an account with one project then
-  opens the first of two on a later day, and `open the last project` the last of them. The only item is kept as the
-  executor said it counts, from the start or from the end: it is the first and the last. It is the nearest such list,
+  or a grid role (a row of column headers is none). `open the last project` recorded on an account with one project then
+  opens the last of two on a later day. The only item is the first and the last, and of `open the last project` the
+  executor says now and then that it counts from the start, as it says `open the first project` does: a step that it
+  said so of keeps both counts, is planned again once on the day there are two, and replays from the end that plan
+  showed from then on. It is the nearest such list,
   whatever the blocks around it hold: a side bar beside it, or the section of one team beside the section of one
   project. The price is a page of cards that hold one link in a list each (`choose the first plan`), which looks the
   same: the step is kept in its card's own list, and under a heading of its own that card is found again wherever it

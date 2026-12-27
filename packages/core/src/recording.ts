@@ -61,8 +61,8 @@ export type Seen = {
    * The item of the list it is in: which item of how many, how many lists stood where that one stands, which control of its role in
    * the item, and where the list stands (the heading and the part it is under, the named controls before and after it). `from`:
    * kept by its place, which the step counts from the end of the list (the last message), or may count from either (`both`: the
-   * fourth message of four, and any item but the first that was said to count from the start), until the step planned on a list
-   * of another length shows which (`settled`); its number is counted from the start as ever. `as`, of one kept by its place:
+   * fourth message of four, and any item that was said to count from the start but the first of several), until the step planned
+   * on a list of another length shows which (`settled`); its number is counted from the start as ever. `as`, of one kept by its place:
    * the kind of list it was counted in, whose items are ones the page marks as items of a list (`item`), the controls themselves
    * (`control`) or plain blocks that hold them (`block`); a list of another kind is not that list.
    */
