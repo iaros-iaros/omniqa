@@ -5,7 +5,7 @@ import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
 import { productForModels } from "./product.ts";
-import { appearedText, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, endShown, fingerprintHolds, gapped, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, settled, stepKey, targetName, VERBS, whichItem, type Action, type Appeared, type Reaction, type RecordingStore, type Seen, type SeenFrame, type Verb } from "./recording.ts";
+import { appearedText, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, endShown, fingerprintHolds, gapped, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, settled, showsOf, stepKey, targetName, VERBS, whichItem, type Action, type Appeared, type Reaction, type RecordingStore, type Seen, type SeenFrame, type Verb } from "./recording.ts";
 
 /** One row of the numbered element table the executor sees. */
 export interface SnapshotElement {
@@ -191,12 +191,34 @@ export interface Film {
   frame(act: Act): void | Promise<void>;
 }
 
-/** A page's elements by kind: what tells a block from another (its tag, its test id, its role and class names), never what it holds. */
+/**
+ * A page's elements by kind: a block's tag and what a user sees of the block (whether it shows words or a picture, the side it sits
+ * on, whether it is filled, whether something in it keeps moving: `div words left filled moving`), never what it holds, and no
+ * class name and no test id. `moving` counts what keeps moving on the page, whatever it is.
+ */
 export interface Kinds {
   /** How many of each kind the page renders. */
   counts: Record<string, number>;
-  /** For a point: the kinds of the element there and of the ones around it, the innermost first. */
-  at?: string[];
+  /** The number of this look at the page: a later one is asked what came since it. */
+  look?: number;
+  /** How much the page says, in characters: a page that says as much in as many blocks of every kind stands still. */
+  size?: number;
+  /**
+   * Asked what came since a look: how many elements of each kind did. One came that shows something (words, a picture), did not
+   * at that look or was not there, and shows what the page did not show then; and of `moving`, as much as moves more than then.
+   */
+  came?: Record<string, number>;
+  /** The page knows nothing of the look it was asked about, being another page since: every block it shows came. */
+  fresh?: boolean;
+  /** Where asked for: the page's elements by the kinds of an earlier version, which told a block by its markup (its tag with a test id, else with its role and class names). */
+  earlier?: { counts: Record<string, number> };
+  /**
+   * For a point: the element there and the ones around it, the innermost first, each by its kind and the look since which it shows
+   * what it shows; asked what came since a look, those of them that did.
+   */
+  at?: { kind: string; from: number }[];
+  /** For a point: the look at which the last of what the element there says came. */
+  changed?: number;
 }
 
 /** Which row of a snapshot an element is: its `ref`, undefined where it is none of them. */
@@ -248,9 +270,10 @@ export interface Engine {
   /**
    * The page's elements by kind, with how many of each it renders, and what is at a point in page units: how an assert with a
    * timeout tells that a result has come, whatever the result holds. An engine without it (a native app) is not asked, and such an
-   * assert goes by the words on the screen.
+   * assert goes by the words on the screen. `since` asks what came since an earlier look, by that look's number, and `earlier`
+   * for an earlier version's kinds as well, by which a proof that version recorded is waited for.
    */
-  kinds?(at?: { x: number; y: number }): Promise<Kinds>;
+  kinds?(at?: { x: number; y: number }, ask?: { since?: number; earlier?: boolean }): Promise<Kinds>;
 }
 
 export interface AgentOptions {
@@ -270,10 +293,12 @@ export interface AgentOptions {
   /** Re-plan on a miss even when explore is off (--heal). */
   heal?: boolean;
   /**
-   * This is the test's first run on the project, with a recording made on another (the writer's run on each further device of a case):
-   * a step the project has recorded nothing of its own for is its to record where the default project's actions do not fit, and no
-   * reviewer is asked whether the product changed. Not to be guessed from a missing layer: on an ordinary run that is a project the
-   * default's actions fitted.
+   * This is the test's first run on the project (the writer's run of a new test on each device of its case). With a recording made
+   * on another project, a step the project has recorded nothing of its own for is its to record where the default project's actions
+   * do not fit, and no reviewer is asked whether the product changed. Not to be guessed from a missing layer: on an ordinary run
+   * that is a project the default's actions fitted. And what an assert that waits has recorded as appeared is looked at once by
+   * the verifier when it has come, where a model may look: the walk that recorded it was slower than a replay, and may have seen
+   * no page on which it had come before the result.
    */
   firstRun?: boolean;
   /** Max model-planned actions per do(). Default 25. */
@@ -578,33 +603,45 @@ export function reactionOf(before: Snapshot, after: Snapshot): Reaction {
   return screenOf(after) === screenOf(before) ? "none" : "screen";
 }
 
-/** A page as a look with no model in it found it: how many elements of each kind, and what is on screen. */
+/** A page as a look with no model in it found it: its elements by kind, and what is on screen. */
 interface Look {
-  counts: Kinds["counts"];
+  seen: Kinds;
   snapshot: Snapshot;
 }
+
+/** Whether two pages have as many elements of every kind. Which of them came is not asked: a feed that swaps a row for a new one all the time is at rest with other elements at every look. */
+const sameKinds = (a: Kinds, b: Kinds): boolean => isDeepStrictEqual([a.counts, a.earlier?.counts], [b.counts, b.earlier?.counts]);
 
 /** Whether two looks found the same page: as many elements of every kind and the same screen, its digits aside, since a clock or the countdown of an offer never stands still. */
 function samePage(a: Look, b: Look): boolean {
   const screen = ({ snapshot }: Look) => `${snapshot.url}\n${screenOf(snapshot).replace(/\d+/g, "0")}`;
-  return isDeepStrictEqual(a.counts, b.counts) && screen(a) === screen(b);
+  return sameKinds(a.seen, b.seen) && screen(a) === screen(b);
 }
+
+/** What keeps moving on a page, whatever it is, as a kind of its own: typing dots, a loader, the cursor of a reply that is being written. */
+const MOVING = "moving";
 
 /** How many more of a kind a page has than it had. */
-const risen = (kind: string, counts: Kinds["counts"], base: Kinds["counts"]): number => (counts[kind] ?? 0) - (base[kind] ?? 0);
+const risen = (kind: string, counts: Kinds["counts"] = {}, base: Kinds["counts"] = {}): number => (counts[kind] ?? 0) - (base[kind] ?? 0);
+
+/**
+ * How many blocks of a kind came since the look a page was counted from (`base`). On a page that knows nothing of that look, every
+ * block came, the ones that stood there before the step too: no more of a kind count than there are more of it than there were.
+ */
+const cameOf = (kind: string, now: Kinds, base: Kinds): number => Math.max(0, now.fresh === true ? Math.min(risen(kind, now.counts, base.counts), now.came?.[kind] ?? 0) : (now.came?.[kind] ?? 0));
+
+/** Whether a proof was made by an earlier version, whose kinds are a block's markup (`div.left.message`): no kind of now that proves anything reads as one. */
+const madeEarlier = ({ kind }: Appeared): boolean => showsOf(kind) === undefined;
 
 /** What a page lacks of what appeared when the assert was recorded, in words; undefined where the blocks have come and what came with them is gone. */
-function lacking({ count, kind, gone }: Appeared, counts: Kinds["counts"], base: Kinds["counts"]): string | undefined {
-  const came = Math.max(risen(kind, counts, base), 0);
+function lacking(proof: Appeared, now: Kinds, base: Kinds): string | undefined {
+  const { count, kind, gone } = proof;
+  // A proof an earlier version made is counted as that version counted: as many came as there are more of its kind.
+  const more = madeEarlier(proof) ? (one: string) => Math.max(risen(one, now.earlier?.counts, base.earlier?.counts), 0) : (one: string) => cameOf(one, now, base);
+  const came = more(kind);
   if (came < count) return count === 1 ? `no new ${kind} came` : `${came} of ${count} new ${kind} came`;
-  const left = gone.find((name) => risen(name, counts, base) > 0);
+  const left = gone.find((one) => more(one) > 0);
   return left === undefined ? undefined : `${left} did not go`;
-}
-
-/** Of some kinds those that say what they are: by a test id, a role, a class name, a component's own tag, or a tag that is a result by itself. Any other (`p`, `em`, `div`) is as often a part of what a reply says, and is taken where there are no others. */
-function telling(kinds: string[]): string[] {
-  const own = kinds.filter((kind) => /[[.-]|^(?:img|video|audio|canvas)$/.test(kind));
-  return own.length > 0 ? own : kinds;
 }
 
 /** What the executor is told its last action did, from the page before it and the page now. */
@@ -960,6 +997,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    */
   async function reacted(action: Action, before: Snapshot, was: Reaction | undefined): Promise<Reaction> {
     if (was === "none") return was;
+    // The action is done: the page is counted from what it was before it, and watched while its answer is waited for.
+    starting = false;
     const started = Date.now();
     let until = started + missTimeout;
     const change = async (most: number): Promise<Reaction> => {
@@ -971,9 +1010,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     };
-    let now = await change(missTimeout);
+    let now = await watched(change(missTimeout));
     // The miss timeout is the test's time, as it always was: only what goes past it is a wait for the page's work.
-    if (now === "none" && Date.now() < until) now = await waiting(workTimeout, () => change(workTimeout));
+    if (now === "none" && Date.now() < until) now = await waiting(workTimeout, () => watched(change(workTimeout)));
     if (now !== "none") return was ?? now;
     if (was !== undefined) throw new NoReaction(unanswered(action, was));
     return "none";
@@ -1000,24 +1039,46 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   }
 
   /**
-   * What an assert with a timeout counts from: the page's elements by kind before the last step that acted on it, and the kinds of
-   * which there have been more since. While that step has not acted yet (`starting`) each count is the one to count from: what comes
-   * until then (a page that is still filling) is none of the step's doing. It may be the doing of the step before, whose tally is
-   * `older` until then: a step that ends without having acted (it only waited) hands that one back, with what came and went meanwhile.
-   * `page` is what the page showed at that count, where it could be read then: words that stood there prove no result that is waited for.
+   * What an assert with a timeout counts from: the look at the page before the last step that acted on it (`base`), every look
+   * since, with when it was and what the page was then (`still`: how much it said, in how many blocks of each kind), and whether
+   * anything has kept moving since that did not before. While that step has not acted yet (`starting`) each count is the one to
+   * count from: what comes until then (a page that is still filling) is none of the step's doing. It may be the doing of the step
+   * before, whose tally is `older` until then: a step that ends without having acted (it only waited) hands that one back, with
+   * what came and went meanwhile. `page` is what the page showed at that count, where it could be read then: words that stood
+   * there prove no result that is waited for.
    */
-  let tally: { base: Kinds["counts"]; rose: Set<string>; page: Snapshot | undefined } | undefined;
+  let tally: { base: Kinds; looks: { at: number; still: string; seen: Kinds }[]; moved: boolean; page: Snapshot | undefined } | undefined;
   let older: typeof tally;
   let starting = false;
 
+  /**
+   * Whether the test's recording holds a proof an earlier version made: the engine counts that version's kinds as well then, and
+   * such a proof is waited for as it was. Looked for once, in the recording as the test finds it.
+   */
+  let old: boolean | undefined;
+  const earlierProofs = (): boolean => {
+    // A store that does not say what is recorded where may hold one.
+    if (store.at === undefined) return true;
+    // A test's recorded steps are its first ones: each step that passed has an entry.
+    for (let i = 0; ; i++) {
+      const entries = store.at(title, i);
+      if (entries.length === 0) return false;
+      if (entries.flatMap((entry) => ("evidence" in entry ? (readAppeared(entry.evidence) ?? []) : [])).some(madeEarlier)) return true;
+    }
+  };
+
   /** The page's elements by kind, kept for the assert to come. Undefined where the engine does not count them or the page cannot be read now. */
-  async function count(): Promise<Kinds["counts"] | undefined> {
-    const counts = await engine.kinds?.().then((kinds) => kinds.counts, () => undefined);
-    if (counts === undefined) return undefined;
-    if (starting) tally = { base: counts, rose: new Set(), page: await engine.snapshot().catch(() => undefined) };
+  async function count(): Promise<Kinds | undefined> {
+    old ??= earlierProofs();
     const since = starting ? older : tally;
-    if (since !== undefined) for (const kind of Object.keys(counts)) if (risen(kind, counts, since.base) > 0) since.rose.add(kind);
-    return counts;
+    const seen = await engine.kinds?.(undefined, { since: since?.base.look, earlier: old }).catch(() => undefined);
+    if (seen === undefined) return undefined;
+    if (starting) tally = { base: seen, looks: [], moved: false, page: await engine.snapshot().catch(() => undefined) };
+    if (since !== undefined) {
+      since.looks.push({ at: Date.now(), still: `${seen.size} ${JSON.stringify(Object.entries(seen.counts).toSorted())}`, seen });
+      since.moved ||= cameOf(MOVING, seen, since.base) > 0;
+    }
+    return seen;
   }
 
   /** `work`, with the page counted until it is over: a loader and typing dots come and go while a model thinks or a step waits, and leave no trace on the page as it is then. */
@@ -1035,10 +1096,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * Looks at the page, with no model call, until `there` has held of it for `stillTime` on end with nothing changed: the page as it
    * then stands, or undefined where `until` came first. A page that was so before `until` may stand still for the rest of it after.
    */
-  async function rest(until: number, there: (counts: Kinds["counts"]) => boolean | Promise<boolean>): Promise<Look | undefined> {
+  async function rest(until: number, there: (now: Kinds) => boolean | Promise<boolean>): Promise<Look | undefined> {
     for (let first: (Look & { at: number }) | undefined; ; ) {
-      const counts = await count();
-      const look = counts !== undefined && (await there(counts)) ? { counts, snapshot: await engine.snapshot(), at: Date.now() } : undefined;
+      const seen = await count();
+      const look = seen !== undefined && (await there(seen)) ? { seen, snapshot: await engine.snapshot(), at: Date.now() } : undefined;
       if (look === undefined || first === undefined || !samePage(first, look)) first = look;
       else if (look.at - first.at >= stillTime) return look;
       if (Date.now() >= until && (first === undefined || first.at >= until)) return undefined;
@@ -1064,19 +1125,50 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   }
 
   /**
-   * What proves a result in place of its words, from what is `here` where the verifier sees it: of the kinds of which there are
-   * more than before the step, the one of which the fewest came (a reply of three paragraphs is one block), the innermost of those
-   * that tie; and with it the kinds that came meanwhile and are gone (the loader, the dots, a `streaming` state). A proof that had
-   * held at one of the looks which found the claim `unproven` is none: a wrapper that came with the sent message, say.
+   * What proves a result in place of its words, from what is `here` where the verifier sees it: a block there that came since the
+   * step and shows something, the outermost such, and the innermost where the result is a picture (a reply of three paragraphs is
+   * one block, and a picture is the result whatever stands around it); one more of its kind than any page had that stood still
+   * before the last of the result came, and where the result has no more than such a page, one more than those of them on which
+   * nothing moved that is gone now, with `moving` as gone. A replay passes on a page that holds the proof while it stands still,
+   * so a proof is held against the pages that did: a block that showed all it shows on the one that waited longest is none (a
+   * turn that came with the sent message), and there is no proof where no page waited (a result that was there at once). Nor is
+   * one a proof that had held at a look which found the claim `unproven`.
    * ponytail: it says that a block came and not what it holds, so an error shown in a reply's own block passes for the reply, and
    * a list that drops an old block for each new one never has one more. An assert on the words that stay the same covers the first.
+   * ponytail: how many there were `before` counts every block of the kind, a list among them that holds nothing but such blocks:
+   * a step then waits for one more than the user sees, which the page has by then; counting the outermost only if that bites.
+   * ponytail: a walk is slower than a replay, which may see a page the walk never did: a row of the result's kind that says who
+   * answers, before the result. A test's first run looks at the proof once (`AgentOptions.firstRun`); one a heal makes on a later
+   * run is not looked at again. The pages a step saw on its way, held against the words the verifier quotes, if a product has such a row.
    */
-  function proofOf(here: Kinds, { base, rose }: NonNullable<typeof tally>, unproven: Look[]): Appeared | undefined {
-    const gone = telling([...rose].filter((kind) => risen(kind, here.counts, base) <= 0 && redact(kind) === kind));
-    return telling((here.at ?? []).filter((kind) => risen(kind, here.counts, base) > 0 && redact(kind) === kind))
-      .map((kind): Appeared => ({ count: risen(kind, here.counts, base), kind, before: base[kind], gone }))
-      .toSorted((a, b) => a.count - b.count)
-      .find((proof) => unproven.every((then) => lacking(proof, then.counts, base) !== undefined));
+  function proofOf(here: Kinds, { base, looks, moved }: NonNullable<typeof tally>, unproven: Look[]): Appeared | undefined {
+    const gone = moved && cameOf(MOVING, here, base) === 0 ? [MOVING] : [];
+    // The pages that stood still between the step and the last of the result's words, each as its last look found it.
+    const waits: { ms: number; seen: Kinds }[] = [];
+    let from: (typeof looks)[number] | undefined;
+    for (const one of looks) {
+      const look = one.seen.look ?? 0;
+      if (look <= (base.look ?? 0) || look >= (here.changed ?? 0)) continue;
+      if (from?.still === one.still) waits[waits.length - 1] = { ms: one.at - from.at, seen: one.seen };
+      else {
+        from = one;
+        waits.push({ ms: 0, seen: one.seen });
+      }
+    }
+    const longest = waits.reduce<(typeof waits)[number] | undefined>((a, b) => (a === undefined || b.ms >= a.ms ? b : a), undefined);
+    if (longest === undefined && unproven.length === 0) return undefined;
+    const held = waits.filter((wait) => wait === longest || wait.ms >= stillTime);
+    const blocks = (here.at ?? []).filter(({ kind }) => showsOf(kind) !== undefined && cameOf(kind, here, base) > 0 && redact(kind) === kind);
+    const picture = showsOf(blocks[0]?.kind ?? "") === "picture";
+    for (const against of [held, held.filter((wait) => gone.every((one) => cameOf(one, wait.seen, base) === 0))]) {
+      for (const { kind, from: since } of picture ? blocks : blocks.toReversed()) {
+        if (longest !== undefined && since <= (longest.seen.look ?? 0)) continue;
+        const now = cameOf(kind, here, base);
+        const proof: Appeared = { count: longest === undefined ? now : Math.max(0, ...against.map((wait) => cameOf(kind, wait.seen, base))) + 1, kind, before: base.counts[kind], gone };
+        if (now >= proof.count && unproven.every((then) => lacking(proof, then.seen, base) !== undefined)) return proof;
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -1426,7 +1518,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // first, and is counted until it acts.
       // A page can stand still and be less far than it was when the proof was made. A chat whose message field is open from the start
       // said hello after four seconds, with no request open meanwhile: the message was sent by then, and the greeting passed for the
-      // reply. So the step also waits until there are as many blocks of the proof's kind as there were then.
+      // reply. So the step also waits until there are as many blocks of the proof's kind as there were then (of an earlier
+      // version's proof, by that version's kinds).
       // ponytail: a page that does not have as many here again (the account's list was emptied, or the step's own scroll loads the
       // rest of it) costs the miss timeout at this step on every run, and a greeting that comes later than that still counts as the
       // result. Holding the proof for unproven on such a run, so that the verifier is asked and the proof recorded anew, is the upgrade.
@@ -1436,7 +1529,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       calls = 0;
       running = { at: where(n, intent) };
       try {
-        await (proofs === undefined ? count() : rest(Date.now() + missTimeout, async (counts) => proofs.every(({ kind, before = 0 }) => (counts[kind] ?? 0) >= before) && (await engine.pending?.()) !== true));
+        await (proofs === undefined ? count() : rest(Date.now() + missTimeout, async (now) => proofs.every((proof) => ((madeEarlier(proof) ? now.earlier?.counts : now.counts)?.[proof.kind] ?? 0) >= (proof.before ?? 0)) && (await engine.pending?.()) !== true));
         await act(index, n, intent);
       } catch (err) {
         if (!(err instanceof NoReaction)) throw err;
@@ -1472,6 +1565,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const appeared = recorded === undefined ? undefined : readAppeared(recorded.evidence);
       /** What of a recorded appearance did not come in its time, or that the recorded words stood there before the step. */
       let late: string | undefined;
+      /** The page on which a recorded appearance has come. */
+      let arrived: Look | undefined;
       // Replay off: the verifier judges every run; waiting for the recorded evidence first lets a late page settle.
       let shown = false;
       /** The recorded words stood on the page before the step and stand there still. */
@@ -1505,7 +1600,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         wasThere = appeared === undefined && counted?.page !== undefined && shows(counted.page) && visible();
         const come = async (): Promise<boolean> => {
           // One that cannot be counted here (a native app on the browser's recording, a timeout taken out) is not waited for.
-          if (appeared !== undefined) return counted !== undefined && (await rest(deadline, (counts) => lacking(appeared, counts, counted.base) === undefined)) !== undefined;
+          if (appeared !== undefined) return counted !== undefined && (arrived = await rest(deadline, (now) => lacking(appeared, now, counted.base) === undefined)) !== undefined;
           if (wasThere) return false;
           while (!visible() && Date.now() < deadline) {
             await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1513,11 +1608,17 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
           }
           return visible();
         };
-        shown = await (working ? waiting(deadline - Date.now(), come) : come());
-        if (shown && replayOn) return;
+        // Recorded words that are waited for are watched: where they come no more and the verifier sees the result, its block is
+        // held against the pages that stood still meanwhile (`proofOf`).
+        const awaited = appeared === undefined && counted !== undefined ? () => watched(come()) : come;
+        shown = await (working ? waiting(deadline - Date.now(), awaited) : awaited());
+        // A proof an earlier version made, by its block's markup, stays as it is on a run it comes on: which blocks of now it meant
+        // is not the page's to say. The run that verifies the assert again (a heal, the case written anew) records what a user sees.
+        // What appeared is looked at once on the test's first run, where a model may look (`first`, below).
+        if (shown && replayOn && !(arrived !== undefined && o.firstRun === true && healOnMiss)) return;
         if (!shown && appeared !== undefined && counted !== undefined) {
           snapshot = await engine.snapshot();
-          late = `${lacking(appeared, (await count()) ?? {}, counted.base) ?? "the page did not come to rest"} within ${Math.round((deadline - until + wait) / 1000)} s`;
+          late = `${lacking(appeared, (await count()) ?? { counts: {} }, counted.base) ?? "the page did not come to rest"} within ${Math.round((deadline - until + wait) / 1000)} s`;
         }
         if (wasThere) late = `evidence ${JSON.stringify(recorded.evidence)} was on the page before the step, which proves no result`;
         if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is no longer visible`}; ${howToExplore}`));
@@ -1529,7 +1630,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
         const shot = await screenshot();
         if (shot.moved) snapshot = await engine.snapshot();
-        const page: Look = { counts: (counted === undefined ? undefined : await count()) ?? {}, snapshot };
+        const page: Look = { seen: (counted === undefined ? undefined : await count()) ?? { counts: {} }, snapshot };
         const at = Date.now();
         const said = await models.complete<Verification>("executor", {
           system: withProduct(`${VERIFIER_SYSTEM}${counted === undefined ? "" : `\n${VERIFIER_POINT}`}${platformLine}`),
@@ -1558,8 +1659,24 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       let early = "";
       /** The pages that did not prove the claim and then stood as they were until the next look. */
       const unproven: Look[] = [];
+      // A replay is faster than the walk that recorded its proof, and sees a page that walk never saw: a row that says who answers,
+      // of the reply's kind, before the reply. So on a test's first run the verifier is asked once whether the page on which the
+      // recorded proof came proves the claim. It does: the proof stands, for one model call. It does not: the proof is none, and
+      // the assert goes on as when it was recorded, with that page among the unproven ones, so that no proof which held on it is made.
+      let first: Awaited<ReturnType<typeof look>> | undefined;
+      if (recorded !== undefined && arrived !== undefined && shown && replayOn) {
+        snapshot = arrived.snapshot;
+        first = await look();
+        if (first.said.holds) {
+          report(`omniqa: verified ${where(n, claim)}: ${describeEvidence(recorded.evidence)} (${cost()})`);
+          return onProduction(n, claim);
+        }
+        unproven.push(arrived);
+        shown = false;
+      }
       for (let gap = wait / 90; ; gap = Math.min(gap * 2, wait / 6)) {
-        seen = await look();
+        seen = first ?? (await look());
+        first = undefined;
         v = seen.said;
         const left = until - Date.now();
         if (v.holds || left <= 0) break;
@@ -1571,7 +1688,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         }
         await watched(new Promise((resolve) => setTimeout(resolve, Math.min(gap, left))));
         snapshot = await engine.snapshot();
-        if (counted !== undefined && samePage(seen.page, { counts: (await count()) ?? {}, snapshot })) unproven.push(seen.page);
+        if (counted !== undefined && samePage(seen.page, { seen: (await count()) ?? { counts: {} }, snapshot })) unproven.push(seen.page);
       }
       if (v.holds && counted !== undefined) {
         // With replay off a recorded proof stays what it is: the verifier judges every run.
@@ -1589,8 +1706,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
           }
           const last = now;
           // As many of every kind is enough by then: a page with a carousel is never the same at two looks.
-          if (last !== undefined && isDeepStrictEqual(last.counts, seen.page.counts)) {
-            const here = await engine.kinds?.(seen.point).catch(() => undefined);
+          if (last !== undefined && sameKinds(last.seen, seen.page.seen)) {
+            const here = await engine.kinds?.(seen.point, { since: counted.base.look }).catch(() => undefined);
             proof = here === undefined ? undefined : proofOf(here, counted, unproven.filter((then) => !samePage(then, last)));
           }
         }
@@ -1598,14 +1715,18 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // The proof came after its time, or the verifier says that the claim holds and shows no block for it: no reason to write the
         // recording again, and never to put the words of a result in a proof's place. Another device's proof (`borrows`) is none to
         // keep where this one has no block for it: every later run here would wait the assert's whole time for that block and then ask
-        // the model. What the verifier quoted is this device's own evidence then, and the test's reviewer is shown it. How many blocks
-        // there were before is no part of the comparison: an account's list grows from run to run, and is another one on another device.
-        if (appeared !== undefined && (proof === undefined ? !borrows(key) : isDeepStrictEqual({ ...proof, before: 0 }, { ...appeared, before: 0 }))) shown = true;
+        // the model. What the verifier quoted is this device's own evidence then, and the test's reviewer is shown it. Nor is one
+        // kept that came on the test's first run and proved nothing (`arrived`): every later run would pass on it without the result.
+        // How many blocks there were before is no part of the comparison: an account's list grows from run to run, and is another
+        // one on another device.
+        if (appeared !== undefined && (proof === undefined ? arrived === undefined && !borrows(key) : isDeepStrictEqual({ ...proof, before: 0 }, { ...appeared, before: 0 }))) shown = true;
       }
       // The verifier quotes the words that stood there once more: the recording says what it said, and nothing was healed.
       if (v.holds && wasThere && redact(v.evidence) === recorded?.evidence) shown = true;
       // Evidence that is another device's (`borrows`) says nothing of a change: the claim fails here, and the error says what proved it there.
       if (!v.holds && recorded !== undefined && borrows(key)) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}; the claim held on the device the test was written on (${describeEvidence(recorded.evidence)})`));
+      // Nor does a proof that came on the test's first run without the result: the recording is as old as the test, and the product did not change since.
+      if (!v.holds && recorded !== undefined && arrived !== undefined && !shown) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}; what was recorded came without it (${describeEvidence(recorded.evidence)})`));
       // A recorded claim whose evidence is gone and that no longer holds is the assert's "behavior changed": the changelog sync hands it to the fixer.
       // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
       if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is gone`} and the claim no longer holds: ${early}${v.reasoning}`));

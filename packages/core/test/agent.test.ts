@@ -9,7 +9,7 @@ import type { Models, ModelRequest } from "../src/model.ts";
 import { converted, openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type Seen, type StoredEntry, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
-import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, namesByPlace, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, verifierPrompt, type Agent, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
+import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, namesByPlace, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, verifierPrompt, type Agent, type AgentOptions, type Decision, type Engine, type Kinds, type Snapshot, type SnapshotElement } from "../src/agent.ts";
 import { pngWithMarkers } from "./png.ts";
 
 const el = (ref: string, role: string, name: string, extra: Partial<SnapshotElement> = {}): SnapshotElement => ({ ref, role, name, ...extra });
@@ -713,35 +713,58 @@ async function onClock<T>(work: () => Promise<T>): Promise<T> {
 const SEND = "send the message";
 const REPLY = "a reply to the message appeared";
 const [SENT, REPLIED] = [stepKey(0, SEND), stepKey(1, REPLY)];
-/** What a page shows: its words, and its elements by kind, a word an element. */
-type Shown = [words: string, kinds: string];
+/**
+ * A block of a page: the kind the engine gives it, then what is in it, its words and its blocks. The first word of the kind is the
+ * block's markup as an earlier version named it (`div.left words left` is a `div words left`, and was a `div.left`). `#name ` before
+ * the kind says which element the block is, where its place on the page does not: one that stays while others come and go before it.
+ */
+type Block = [kind: string, ...inside: (string | Block)[]];
+/** What a page shows: its blocks. Its words are theirs, a line each. */
+type Shown = Block[];
+const wordsOf = (inside: (string | Block)[]): string[] => inside.flatMap((part) => (typeof part === "string" ? [part] : wordsOf(part.slice(1))));
 /** The last of the moments that has come, each so many ms after the message was sent; the first is the page before it. */
-const moments = (...all: [at: number, ...Shown][]) => (since: number): Shown => all.findLast(([at]) => at <= since)?.slice(1) as Shown;
-/** The moments of a text being written, a few letters every so many ms, with the page's kinds meanwhile. */
-const writing = (from: number, to: number, words: string, kinds: string, every = 500): [number, ...Shown][] => Array.from({ length: Math.ceil((to - from) / every) }, (_, i) => [from + i * every, `${words} ${"la ".repeat(i + 1)}`, kinds]);
-/** The chat most tests are about: the sent message and typing dots at once, the reply nine seconds later in their place. */
-const TALK = moments([-1, "Hello", "main.chat div.left p"], [0, "Hello\nDo you ship?", "main.chat div.left div.right p p div.typing i.dot i.dot"], [9_000, "Hello\nDo you ship?\nReply: on Sundays", "main.chat div.left div.left div.right p p p em"]);
+const moments = (...all: [at: number, ...Shown][]) => (since: number): Shown => (all.findLast(([at]) => at <= since) as [number, ...Shown]).slice(1) as Shown;
+/** The moments of a text being written, a few letters every so many ms: the page at each, by what is written so far. */
+const writing = (from: number, to: number, shown: (written: string) => Shown, every = 500): [number, ...Shown][] => Array.from({ length: Math.ceil((to - from) / every) }, (_, i) => [from + i * every, ...shown("la ".repeat(i + 1))]);
+/** The blocks of the chat most tests are about: its greeting, the sent message, the dots that pulse while the assistant types, and a reply. */
+const HELLO: Block = ["#hello div.left words left", "Hello"];
+const ASKED: Block = ["#asked div.right words right", "Do you ship?"];
+const DOTS: Block = ["#dots div.typing moving", ["i.dot moving"], ["i.dot moving"]];
+const inReply = (words = "Reply: on Sundays"): Block => ["#reply div.left words left", words];
+/** A line of a page that says another thing from time to time, in its place. */
+const lineOf = (said: string): Block => ["#line p words", said];
+/** The chat itself: the sent message and the dots at once, the reply nine seconds later in their place. */
+const TALK = moments([-1, HELLO], [0, HELLO, ASKED, DOTS], [9_000, HELLO, ASKED, inReply()]);
 
 /**
  * A chat on the test's own clock: the message is sent, then the reply asserted. `page` says what is shown so many ms after the
  * message was sent (-1 before) and so many after the chat was opened. A model takes two seconds; the verifier goes by the words it
- * is shown, a reply being there once they say `Reply` (`replies` times, in a chat that had said so before), and points at an element that is of the kinds `around` it, innermost first;
- * its first `blind` looks do not see one, and it quotes all the page says, or `quote`. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
+ * is shown, a reply being there once they say `Reply` (`replies` times, in a chat that had said so before), and points at the last block that says so, or at the one `around` names (its kind,
+ * or `#` and its name; `null`: at nothing); its first `blind` looks do not see one, and it quotes all the page says, or `quote`. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
  * waits for it, and then does what the agent wants done `before` it, as the web engine does. The executor clicks Send and is done,
  * where no other `decisions` are given; the engine's own part of a `wait`, until the network is idle, takes `idle` ms, performed or replayed.
  * `unread`: while a model thinks about a step the page cannot be read, as one that is on its way to another address.
+ * `opened`: so many ms after the message the page is another one, which knows nothing of the looks before.
+ * The page is counted as the web engine counts one: by element, each look with its number, what came since a look, and at a point
+ * the blocks that came, with the look since which each says what it says.
  */
-function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; replies?: number; quote?: string; unread?: boolean; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
+function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project" | "firstRun">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; replies?: number; quote?: string; unread?: boolean; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; opened?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
   return onClock(async () => {
     let sent: number | undefined;
     const now = () => shown(sent === undefined ? -1 : Date.now() - sent, Date.now());
     const points: { x: number; y: number }[] = [];
+    const asks: { since?: number; earlier?: boolean }[] = [];
     const send = () => { sent ??= Date.now(); };
     let planning = false;
+    interface Row { id: string; kind: string; was: string; says: string[]; in: Row | undefined; from: number; came: boolean }
+    let looks = 0;
+    /** What the page keeps of a look: which elements showed something, how often it said each thing and since which look, and how much of it moved. */
+    let kept = new Map<number, { showed: Set<string>; said: Map<string, [times: number, since: number]>; moving: number }>();
+    let another = false;
     const engine: Engine = {
       async snapshot() {
         if (planning && o.unread === true) throw new Error("omniqa: the page has no document body; is it still navigating?");
-        return page([el("e1", "button", "Send")], now()[0]);
+        return page([el("e1", "button", "Send")], wordsOf(now()).join("\n"));
       },
       screenshot: async () => ({ png: SHOT, scale: 2 }),
       async perform(decision) {
@@ -763,25 +786,67 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
       },
       ...(o.pending === undefined ? {} : { pending: async () => (o.pending as () => boolean)() }),
       ...(o.counts === false ? {} : {
-        async kinds(at) {
+        async kinds(at, ask = {}): Promise<Kinds> {
           if (at !== undefined) points.push(at);
-          const counts: Record<string, number> = {};
-          for (const kind of now()[1].split(" ")) counts[kind] = (counts[kind] ?? 0) + 1;
-          return { counts, ...(at === undefined ? {} : { at: (o.around ?? "").split(" ") }) };
+          asks.push(ask);
+          if (!another && o.opened !== undefined && sent !== undefined && Date.now() - sent >= o.opened) [another, kept] = [true, new Map()];
+          const look = ++looks;
+          const rows: Row[] = [];
+          const read = (block: Block, place: string, around?: Row): void => {
+            const [, name, markup, seen] = /^(?:#(\S+) )?(\S+)(.*)$/.exec(block[0]) as unknown as [string, string | undefined, string, string];
+            const row: Row = { id: name ?? place, kind: `${markup.replace(/^([a-z0-9-]+)(\[role=[^\]]*\])?.*$/, "$1$2")}${seen}`, was: markup, says: [], in: around, from: Infinity, came: false };
+            rows.push(row);
+            const inside = block.slice(1) as (string | Block)[];
+            inside.forEach((part, i) => (typeof part === "string" ? row.says.push(part) : read(part, `${row.id}/${i}`, row)));
+            // A picture says where it is from.
+            if (inside.length === 0 && seen.startsWith(" picture")) row.says.push(`picture ${row.id}`);
+          };
+          now().forEach((block, i) => read(block, String(i)));
+          const shows = (row: Row): boolean => / (?:words|picture)/.test(row.kind);
+          const [last, was] = [kept.get(look - 1), ask.since === undefined ? undefined : kept.get(ask.since)];
+          const said = new Map<string, [times: number, since: number]>();
+          for (const say of rows.flatMap((row) => row.says)) (said.get(say) ?? said.set(say, [0, look]).get(say)!)[0] += 1;
+          for (const [say, one] of said) if ((last?.said.get(say)?.[0] ?? 0) >= one[0]) one[1] = last!.said.get(say)![1];
+          // The innermost first: a block has said what it says since the oldest of what is in it, and since no look where the page said that as often at the look asked about.
+          for (const row of rows.toReversed()) {
+            for (const say of row.says) row.from = Math.min(row.from, (was?.said.get(say)?.[0] ?? 0) >= said.get(say)![0] ? 0 : said.get(say)![1]);
+            if (row.in !== undefined) row.in.from = Math.min(row.in.from, row.from);
+          }
+          const [counts, came, earlier] = [{}, {}, {}] as [Record<string, number>, Record<string, number>, Record<string, number>];
+          let moving = 0;
+          for (const row of rows) {
+            counts[row.kind] = (counts[row.kind] ?? 0) + 1;
+            earlier[row.was] = (earlier[row.was] ?? 0) + 1;
+            if (row.kind.endsWith(" moving") && !rows.some((one) => one.in === row && one.kind.endsWith(" moving"))) moving++;
+            row.came = ask.since !== undefined && shows(row) && was?.showed.has(row.id) !== true && row.from > 0;
+            if (row.came) came[row.kind] = (came[row.kind] ?? 0) + 1;
+          }
+          if (moving > 0) counts.moving = moving;
+          if (ask.since !== undefined && moving > (was?.moving ?? 0)) came.moving = moving - (was?.moving ?? 0);
+          // The page keeps the look it was asked about and its last one.
+          for (const one of kept.keys()) if (one !== ask.since && one !== look - 1) kept.delete(one);
+          kept.set(look, { showed: new Set(rows.filter(shows).map((row) => row.id)), said, moving });
+          const all: Kinds = { counts, look, size: rows.flatMap((row) => row.says).join("").length, ...(ask.since === undefined ? {} : { came, fresh: was === undefined }), ...(ask.earlier === true ? { earlier: { counts: earlier } } : {}) };
+          if (at === undefined) return all;
+          const hit = o.around === undefined ? rows.findLast((row) => row.says.some((say) => say.includes("Reply"))) : rows.findLast((row) => `#${row.id}` === o.around || row.kind === o.around);
+          const within = (row: Row | undefined): boolean => row !== undefined && (row === hit || within(row.in));
+          const around: Row[] = [];
+          for (let row = hit; row !== undefined; row = row.in) around.push(row);
+          return { ...all, at: around.filter((row) => ask.since === undefined || row.came).map(({ kind, from }) => ({ kind, from })), changed: Math.max(0, ...rows.filter(within).flatMap((row) => row.says.map((say) => said.get(say)![1]))) };
         },
       }),
     };
     const decisions = [...(o.decisions ?? [d("click", "e1"), d("done")])];
-    const looks: ModelRequest[] = [];
+    const seen: ModelRequest[] = [];
     const models: Models = {
       async complete<T>(_role: Role, request: ModelRequest): Promise<T> {
         planning = request.schema === DECISION_SCHEMA;
         await new Promise((resolve) => setTimeout(resolve, 2_000));
         planning = false;
         if (request.schema === DECISION_SCHEMA) return decisions.shift() as T;
-        looks.push(request);
+        seen.push(request);
         const words = request.prompt.split("Visible text:\n")[1] as string;
-        const holds = words.split("Reply").length > (o.replies ?? 1) && looks.length > (o.blind ?? 0);
+        const holds = words.split("Reply").length > (o.replies ?? 1) && seen.length > (o.blind ?? 0);
         const at = holds && o.around !== null ? { x: 300, y: 200 } : { x: -1, y: -1 };
         return { holds, pending: !holds, evidence: holds ? (o.quote ?? words) : "", reasoning: holds ? "a reply is there" : "no reply yet", ...at } as T;
       },
@@ -789,84 +854,107 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
     const { store, data } = memoryStore(structuredClone(o.data ?? {}));
     store.at = (t, i) => Object.entries(data[t] ?? {}).flatMap(([key, entry]) => (key.startsWith(`${i}:`) ? [entry] : []));
     const reports: string[] = [];
-    const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: o.explore ?? true, replay: o.replay, redact: o.redact, project: o.project, report: (m) => reports.push(m) });
+    const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: o.explore ?? true, replay: o.replay, redact: o.redact, project: o.project, firstRun: o.firstRun, report: (m) => reports.push(m) });
     const steps = o.steps ?? (async (a) => { await a.do(SEND); await a.assert(REPLY, { timeout: o.timeout ?? 180_000 }); });
     const ended = await steps(agent).then(() => "passed", (err: Error) => err.message);
-    return { ended, sent: (sent ?? 0) / 1000, at: (Date.now() - (sent ?? 0)) / 1000, looks, points, reports, data, evidence: (data.t?.[REPLIED] as { evidence: string } | undefined)?.evidence };
+    return { ended, sent: (sent ?? 0) / 1000, at: (Date.now() - (sent ?? 0)) / 1000, looks: seen, points, asks, reports, data, evidence: (data.t?.[REPLIED] as { evidence: string } | undefined)?.evidence };
   });
 }
 /** The recording of a chat whose reply was proven by `evidence`. */
 const talked = (evidence: string): Record<string, Record<string, Entry>> => ({ t: { [SENT]: { intent: SEND, actions: [{ verb: "click", targets: [{ kind: "text", value: "Send" }], fingerprint: { tag: "button", text: "Send" }, reaction: "screen" }] }, [REPLIED]: { claim: REPLY, evidence } } });
+/** What the chat's reply is recorded by. */
+const CAME = "appeared: 1 × div words left, 1 before; gone: moving";
 
-test("an assert with a timeout records that its result came and no word of it: one more block of a kind since the step before, the typing dots gone", async () => {
-  const a = await chat(TALK, { around: "em p div.left main.chat" });
+test("an assert with a timeout records that its result came, and no word and no markup of it: one more block of a kind since the step before, what kept moving meanwhile gone", async () => {
+  const a = await chat(TALK);
   assert.equal(a.ended, "passed");
-  assert.equal(a.evidence, "appeared: 1 × div.left, 1 before; gone: div.typing, i.dot");
-  assert.doesNotMatch(JSON.stringify(a.data), /Sundays/, "a reply says something else on every run");
-  assert.deepEqual(a.reports.at(-1), `omniqa: verified step 2 (${JSON.stringify(REPLY)}): appeared: 1 × div.left, 1 before; gone: div.typing, i.dot (${a.looks.length} model calls)`);
+  assert.equal(a.evidence, CAME);
+  assert.doesNotMatch(JSON.stringify(a.data), /Sundays|div\.|typing|dot/, "a reply says something else on every run, and its markup is another after the next rework of the page");
+  assert.deepEqual(a.reports.at(-1), `omniqa: verified step 2 (${JSON.stringify(REPLY)}): ${CAME} (${a.looks.length} model calls)`);
   // The verifier is asked for one thing more, the point where it sees the result, as the executor is asked for one.
   const { schema, system, prompt } = a.looks[0]!;
   assert.deepEqual(schema.required, ["holds", "pending", "evidence", "reasoning", "x", "y"]);
   assert.match(system, /\nAnswer x and y too: the centre of the result itself as you see it in the screenshot \(/);
   assert.match(prompt, /^Claim: a reply to the message appeared\nScreenshot: 1280 × 720 pixels\nPage: /);
   assert.deepEqual(a.points, [{ x: 150, y: 100 }], "the screenshot's pixels are page units by its scale");
+  // No look asks for an earlier version's kinds: the test's recording holds no proof of one.
+  assert.deepEqual([a.asks.length > 10, a.asks.filter((ask) => ask.earlier === true).length], [true, 0]);
 });
 
-/** What is recorded of a reply that brings the kinds `after` to a page with the kinds `before`, where the verifier points at an element that is of the kinds `around` it. */
-const blockOf = async (around: string, before: string, after: string) => (await chat(moments([-1, "Hello", before], [0, "Hello\nDo you ship?", before], [1_000, "Reply", `${before} ${after}`]), { around })).evidence;
+/** What is recorded of a reply that brings the blocks `after` to a page that showed `before`, a second after the message; the verifier points at the block that says Reply, or at the one `around` names. */
+const blockOf = async (before: Shown, after: Shown, around?: string) => (await chat(moments([-1, ...before], [0, ...before, ASKED], [1_000, ...before, ASKED, ...after]), { around })).evidence;
 
-test("the block that came is the kind at the point of which the fewest came, the innermost of those that tie; an element that says nothing of itself is taken only where no other came", async () => {
-  assert.equal(await blockOf("p.words div.left ul.list", "ul.list div.left p.words", "div.left p.words p.words p.words"), "appeared: 1 × div.left, 1 before", "a reply of three paragraphs is one block");
-  assert.equal(await blockOf("div.bubble div.left ul.list", "ul.list", "div.left div.bubble"), "appeared: 1 × div.bubble");
-  assert.equal(await blockOf("em p div.left ul.list", "ul.list", "div.left p em"), "appeared: 1 × div.left", "the next reply has no word in italics");
-  assert.equal(await blockOf("em div li ul", "ul li div", "li li div div em"), "appeared: 1 × em", "a page without a test id or a class has its bare elements");
-  assert.equal(await blockOf("div.message ul.list", "ul.list div.message", "div.message div.message"), "appeared: 2 × div.message, 1 before", "the sent message is of the reply's kind");
-  assert.equal(await blockOf('img figure.card main', "main figure.card", "figure.card img"), "appeared: 1 × img", "a picture is a result by its tag");
+test("the block that came is the outermost at the point that shows words, and the innermost where the result is a picture: one more of its kind than any page had that stood still before the result came", async () => {
+  assert.equal(await blockOf([HELLO], [["#reply div.left words left", ["p words", "Reply"], ["p words", "We ship"], ["p words", "on Sundays"]]]), "appeared: 1 × div words left, 1 before", "a reply of three paragraphs is one block");
+  assert.equal(await blockOf([], [["#reply div.row words left", ["div.bubble words filled", "Reply"]]]), "appeared: 1 × div words left", "the row, and not the bubble in it");
+  assert.equal(await blockOf([], [["#reply div.left words left", ["p words", "Reply: on ", ["em words", "Sundays"]]]]), "appeared: 1 × div words left", "the next reply has no word in italics");
+  // Where no message is on a side (a narrow screen), the sent message is of the reply's kind: the page that waited for the reply had one more of it already.
+  const narrow: Shown = ["hello", "asked", "reply"].map((name) => [`#${name} li words`, name === "reply" ? "Reply" : name]);
+  assert.equal((await chat(moments([-1, ...narrow.slice(0, 1)], [0, ...narrow.slice(0, 2)], [1_000, ...narrow]))).evidence, "appeared: 2 × li words, 1 before");
+  const [old, made]: Block[] = ["old", "made"].map((name) => [`#${name} figure.card picture`, ["img picture"]]);
+  assert.equal(await blockOf([old!], [made!, ["p words", "Reply: here it is"]], "img picture"), "appeared: 1 × img picture, 1 before", "a picture is the result itself, whatever stands around it");
 });
 
-test("what came and went is kept whenever it was there: while a model was asked for the step itself, between two looks of the verifier's, or in a state of the block", async () => {
+test("a block that had some of its words while the page waited is not the result's: the turn that came with the sent message and holds the reply to it, and a reply that takes the place of three dots", async () => {
+  const inTurn = await chat(moments([-1, HELLO], [0, HELLO, ["#turn li.turn words", ASKED]], [9_000, HELLO, ["#turn li.turn words", ASKED, inReply("Reply")]]));
+  assert.equal(inTurn.evidence, "appeared: 1 × div words left, 1 before", "the reply's own block, in the turn");
+  // The block was there with its dots for words: no block came with the reply, and its words are the evidence.
+  const inPlace = await chat(moments([-1, HELLO], [0, HELLO, ASKED, inReply("...")], [9_000, HELLO, ASKED, inReply("Reply")]));
+  assert.equal(inPlace.evidence, "Hello\nDo you ship?\nReply");
+  // A reply that is there with the message: no page stood without it, and a block that was held against none proves nothing.
+  const atOnce = await chat(moments([-1, HELLO], [0, HELLO, ASKED, inReply("Reply")]));
+  assert.equal(atOnce.evidence, "Hello\nDo you ship?\nReply");
+  // Nor does one that is there with the page a click opens: every block of that page is new, and nothing says which the step alone brought.
+  const opened = await chat(moments([-1, HELLO], [0, HELLO, ASKED, inReply("Reply")]), { opened: 0 });
+  assert.equal(opened.evidence, "Hello\nDo you ship?\nReply");
+});
+
+test("what kept moving and stopped is kept whenever it moved: while a model was asked for the step itself, between two looks of the verifier's, or in the reply's own block while that was written", async () => {
+  const typing: Block = ["#reply div.left moving", ["i.dot moving"]];
   // The reply is there before the step is over: the executor had been asked whether anything is left to do, and the dots came and went meanwhile.
-  const quick = await chat(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], [500, "Hello\nDo you ship?", "div.left div.right div.left i.dot"], [1_500, "Reply", "div.left div.right div.left"]), { around: "div.left" });
-  assert.deepEqual([quick.evidence, quick.looks.length], ["appeared: 1 × div.left, 1 before; gone: i.dot", 1]);
+  const quick = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [500, HELLO, ASKED, typing], [1_500, HELLO, ASKED, inReply("Reply")]));
+  assert.deepEqual([quick.evidence, quick.looks.length], [CAME, 1]);
   // The verifier looks at 2 s and, two seconds after it has answered, at 6 s.
-  const between = await chat(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], [4_500, "Hello\nDo you ship?", "div.left div.right div.left i.dot"], [5_500, "Reply", "div.left div.right div.left"]), { around: "div.left" });
-  assert.deepEqual([between.evidence, between.looks.length], ["appeared: 1 × div.left, 1 before; gone: i.dot", 2]);
-  // A block that is marked while it is written: the marked kind goes, the plain one comes.
-  const state = await chat(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], ...writing(1_000, 20_000, "Reply:", "div.left div.right div.left.streaming"), [20_000, "Reply: on Sundays", "div.left div.right div.left"]), { around: "div.left" });
-  assert.equal(state.evidence, "appeared: 1 × div.left, 1 before; gone: div.left.streaming");
+  const between = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [4_500, HELLO, ASKED, typing], [5_500, HELLO, ASKED, inReply("Reply")]));
+  assert.deepEqual([between.evidence, between.looks.length], [CAME, 2]);
+  // A reply with a cursor that blinks while it is written: its block is of another kind until it is whole.
+  const written = await chat(moments([-1, HELLO], [0, HELLO, ASKED], ...writing(1_000, 20_000, (la) => [HELLO, ASKED, ["#reply div.left words left moving", `Reply: ${la}`, ["i.cursor moving"]]]), [20_000, HELLO, ASKED, inReply()]));
+  assert.equal(written.evidence, CAME);
 });
 
 test("a result that is still coming when the verifier sees it is seen once more, finished; one that is gone by then holds as it was seen, by its words", async () => {
-  const coming = await chat(moments([-1, "Hello", "ul"], [0, "Hello\nDo you ship?", "ul div.right"], ...writing(1_000, 12_000, "Reply:", "ul div.right div.left"), [12_000, "Reply: on Sundays, and on Mondays", "ul div.right div.left button.copy"]), { around: "div.left ul" });
-  assert.deepEqual([coming.evidence, coming.looks.length], ["appeared: 1 × div.left", 2]);
+  const coming = await chat(moments([-1], [0, ASKED], ...writing(1_000, 12_000, (la) => [ASKED, inReply(`Reply: ${la}`)]), [12_000, ASKED, inReply("Reply: on Sundays, and on Mondays"), ["button.copy"]]));
+  assert.deepEqual([coming.evidence, coming.looks.length], ["appeared: 1 × div words left", 2]);
   assert.match(coming.looks[1]!.prompt, /Reply: on Sundays, and on Mondays$/, "looked at once the page had come to rest, and not before");
   // The next questions it offers come two seconds after the reply: they are on the page the point is of, and no part of what is waited for.
-  const more = await chat(moments([-1, "Hello", "ul"], [0, "Hello\nDo you ship?", "ul div.right"], ...writing(1_000, 5_000, "Reply:", "ul div.right div.left"), [5_000, "Reply: on Sundays", "ul div.right div.left"], [7_000, "Reply: on Sundays\nWhere to?", "ul div.right div.left button.ask"]), { around: "div.left ul" });
-  assert.deepEqual([more.evidence, more.looks.length], ["appeared: 1 × div.left", 3]);
-  const carousel = await chat((since, now) => [`${since < 1_000 ? "Do you ship?" : "Reply"}\n${"abcdefghij"[Math.floor(now / 3_000) % 10]}`, since < 0 ? "ul" : since < 1_000 ? "ul div.right" : "ul div.right div.left"], { around: "div.left ul" });
-  assert.deepEqual([carousel.evidence, carousel.looks.length], ["appeared: 1 × div.left", 3], "a page that is never the same twice is looked at three times at most");
-  const toast = await chat(moments([-1, "Hello", "ul"], [0, "Hello", "ul div.right"], [3_000, "Reply", "ul div.right div.toast"], [8_000, "Hello", "ul div.right"]), { around: "div.toast ul" });
-  assert.deepEqual([toast.ended, toast.evidence], ["passed", "Reply"]);
+  const more = await chat(moments([-1], [0, ASKED], ...writing(1_000, 5_000, (la) => [ASKED, inReply(`Reply: ${la}`)]), [5_000, ASKED, inReply()], [7_000, ASKED, inReply(), ["button.ask words", "Where to?"]]));
+  assert.deepEqual([more.evidence, more.looks.length], ["appeared: 1 × div words left", 3]);
+  const carousel = await chat((since, now) => [["#strip div.strip words", "abcdefghij"[Math.floor(now / 3_000) % 10]!], ...(since < 0 ? [] : since < 1_000 ? [ASKED] : [ASKED, inReply("Reply")])]);
+  assert.deepEqual([carousel.evidence, carousel.looks.length], ["appeared: 1 × div words left", 3], "a page that is never the same twice is looked at three times at most");
+  const toast = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [3_000, HELLO, ASKED, ["#toast div.toast words", "Reply"]], [8_000, HELLO, ASKED]));
+  assert.deepEqual([toast.ended, toast.evidence], ["passed", "Hello\nDo you ship?\nReply"]);
 });
 
-test("a later run waits for the fact and asks no model: the block is there, the loader is gone and the page has stood still for a second, whatever the result says", async () => {
-  const data = talked("appeared: 1 × div.left; gone: div.typing, i.dot");
+test("a later run waits for the fact and asks no model: the block is there, nothing moves that did not before and the page has stood still for a second, whatever the result says", async () => {
+  const data = talked("appeared: 1 × div words left; gone: moving");
   const replay = (shown: Parameters<typeof chat>[0]) => chat(shown, { data, explore: false });
   const passed = async (shown: Parameters<typeof chat>[0]) => {
     const { ended, at, looks, evidence } = await replay(shown);
-    assert.deepEqual([ended, looks.length, evidence], ["passed", 0, "appeared: 1 × div.left; gone: div.typing, i.dot"]);
+    assert.deepEqual([ended, looks.length, evidence], ["passed", 0, "appeared: 1 × div words left; gone: moving"]);
     return at;
   };
-  const other = "Hello\nDo you ship?\nWe are closed today, sorry";
-  assert.equal(await passed(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right div.typing i.dot"], [9_000, other, "div.left div.left div.right p em"])), 10, "a second after the reply");
-  assert.equal(await passed(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right div.left i.dot"], [12_000, other, "div.left div.left div.right"])), 13, "not while the dots are in the reply's own block");
-  assert.equal(await passed(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], ...writing(5_000, 11_000, "We", "div.left div.left div.right", 750))), 11.25, "not while the reply is being written");
-  assert.equal(await passed(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], [179_500, other, "div.left div.left div.right"])), 180.5, "a reply that came in time has the second it must stand still for");
-  assert.equal(await passed((since, now) => [`Offer ends in ${900 - Math.floor(now / 250)} s\n${since < 0 ? "Hello" : since < 5_000 ? "Do you ship?" : other}`, since < 0 ? "div.left" : since < 5_000 ? "div.left div.right" : "div.left div.left div.right"]), 6, "a countdown never stands still, and is no reply that is still being written");
+  const other = "We are closed today, sorry";
+  assert.equal(await passed(moments([-1, HELLO], [0, HELLO, ASKED, DOTS], [9_000, HELLO, ASKED, inReply(other)])), 10, "a second after the reply");
+  assert.equal(await passed(moments([-1, HELLO], [0, HELLO, ASKED, ["#reply div.left moving", ["i.dot moving"]]], [12_000, HELLO, ASKED, inReply(other)])), 13, "not while the reply's block holds nothing but its dots");
+  assert.equal(await passed(moments([-1, HELLO], [0, HELLO, ASKED, DOTS], [5_000, HELLO, ASKED, inReply(other), DOTS], [12_000, HELLO, ASKED, inReply(other)])), 13, "not while the dots still pulse beside a first block of it");
+  assert.equal(await passed(moments([-1, HELLO], [0, HELLO, ASKED], ...writing(5_000, 11_000, (la) => [HELLO, ASKED, inReply(`We ${la}`)], 750))), 11.25, "not while the reply is being written");
+  assert.equal(await passed(moments([-1, HELLO], [0, HELLO, ASKED], [179_500, HELLO, ASKED, inReply(other)])), 180.5, "a reply that came in time has the second it must stand still for");
+  assert.equal(await passed((since, now) => [["#offer p.offer words", `Offer ends in ${900 - Math.floor(now / 250)} s`], HELLO, ...(since < 0 ? [] : since < 5_000 ? [ASKED] : [ASKED, inReply(other)])]), 6, "a countdown never stands still, and is no reply that is still being written");
 });
 
 test("a result that has not come when the time is up fails as a recording that does not fit, in words that say what was waited for; where a model may look, it looks once and what it sees is recorded anew", async () => {
-  const data = talked("appeared: 1 × div.left; gone: div.typing");
+  const proof = "appeared: 1 × div words left; gone: moving";
+  const data = talked(proof);
   const step = `step 2 (${JSON.stringify(REPLY)})`;
   const stale = async (evidence: string, shown: Parameters<typeof chat>[0]) => {
     const { ended, at, looks } = await chat(shown, { data: talked(evidence), explore: false });
@@ -874,30 +962,32 @@ test("a result that has not come when the time is up fails as a recording that d
     return ended;
   };
   const failed = (what: string) => `recording stale at ${step}: ${what} within 180 s; run with --heal or --allow-explore staging`;
-  const silent = moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"]);
-  assert.equal(await stale("appeared: 1 × div.left; gone: div.typing", silent), failed("no new div.left came"));
-  assert.equal(await stale("appeared: 2 × div.right", silent), failed("1 of 2 new div.right came"));
-  assert.equal(await stale("appeared: 1 × div.right; gone: div.typing", moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right div.typing"])), failed("div.typing did not go"));
-  assert.equal(await stale("appeared: 1 × div.right", (since, now) => [since < 0 ? "Hello" : `Hello ${"abcdefg"[Math.floor(now / 250) % 7]}`, since < 0 ? "div.left" : "div.left div.right"]), failed("the page did not come to rest"));
+  const silent = moments([-1, HELLO], [0, HELLO, ASKED]);
+  assert.equal(await stale(proof, silent), failed("no new div words left came"));
+  assert.equal(await stale("appeared: 2 × div words right", silent), failed("1 of 2 new div words right came"));
+  assert.equal(await stale("appeared: 1 × div words right; gone: moving", moments([-1, HELLO], [0, HELLO, ASKED, DOTS])), failed("moving did not go"));
+  assert.equal(await stale("appeared: 1 × div words right", (since, now) => (since < 0 ? [HELLO] : [["#hello div.left words left", `Hello ${"abcdefg"[Math.floor(now / 250) % 7]}`], ASKED])), failed("the page did not come to rest"));
   // The product gave the reply another block: a heal like any other, whose line the readers of heals know by its quoted evidence.
-  const renamed = await chat(moments([-1, "Hello", "li.answer"], [0, "Hello\nDo you ship?", "li.answer li.question b.wait"], [9_000, "Reply", "li.answer li.answer li.question"]), { data, around: "li.answer" });
-  assert.deepEqual([renamed.ended, renamed.evidence, renamed.looks.length], ["passed", "appeared: 1 × li.answer, 1 before; gone: b.wait", 1]);
-  assert.equal(renamed.reports.at(-1), `omniqa: re-verified ${step}: evidence "appeared: 1 × div.left; gone: div.typing" -> "appeared: 1 × li.answer, 1 before; gone: b.wait" (a reply is there; 1 model call)`);
+  const [answer, question]: Block[] = [["#hello li.answer words left", "Hello"], ["#asked li.question words right", "Do you ship?"]];
+  const renamed = await chat(moments([-1, answer], [0, answer, question, ["#wait b.wait moving"]], [9_000, answer, question, ["#reply li.answer words left", "Reply"]]), { data });
+  assert.deepEqual([renamed.ended, renamed.evidence, renamed.looks.length], ["passed", "appeared: 1 × li words left, 1 before; gone: moving", 1]);
+  assert.equal(renamed.reports.at(-1), `omniqa: re-verified ${step}: evidence "${proof}" -> "appeared: 1 × li words left, 1 before; gone: moving" (a reply is there; 1 model call)`);
   const gone = await chat(silent, { data });
-  assert.deepEqual([gone.ended, gone.looks.length], [`behavior changed at ${step}: no new div.left came within 180 s and the claim no longer holds: no reply yet`, 1]);
+  assert.deepEqual([gone.ended, gone.looks.length], [`behavior changed at ${step}: no new div words left came within 180 s and the claim no longer holds: no reply yet`, 1]);
   // It came while the model was looking, as it was recorded: nothing is healed.
-  const late = await chat(moments([-1, "Hello", "div.left"], [0, "Hello\nDo you ship?", "div.left div.right"], [179_900, "Reply", "div.left div.right div.left div.typing"], [181_500, "Reply", "div.left div.right div.left"]), { data, around: "div.left" });
-  assert.deepEqual([late.ended, late.evidence, late.reports], ["passed", "appeared: 1 × div.left; gone: div.typing", [`omniqa: verified ${step}: appeared: 1 × div.left, 1 before; gone: div.typing (${late.looks.length} model calls)`]]);
+  const late = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [179_900, HELLO, ASKED, inReply("Reply"), DOTS], [181_500, HELLO, ASKED, inReply("Reply")]), { data });
+  assert.deepEqual([late.ended, late.evidence, late.reports], ["passed", proof, [`omniqa: verified ${step}: ${CAME} (${late.looks.length} model calls)`]]);
 });
 
 test("where the page gives no block to count, the words are the evidence as ever: no point, nothing new at the point, no step before the assert, an engine that does not count", async () => {
   const words = "Hello\nDo you ship?\nReply: on Sundays";
   assert.equal((await chat(TALK, { around: null })).evidence, words, "the verifier saw the result in no one place");
-  const drawn = await chat(moments([-1, "Hello", "main.chat canvas.picture"], [0, "Hello\nDo you ship?", "main.chat canvas.picture i.dot"], [9_000, "Reply", "main.chat canvas.picture"]), { around: "canvas.picture main.chat" });
+  const drawing: Block = ["#drawing canvas.picture picture"];
+  const drawn = await chat(moments([-1, drawing, lineOf("Hello")], [0, drawing, lineOf("Do you ship?"), ["i.dot moving"]], [9_000, drawing, lineOf("Reply")]), { around: "#drawing" });
   assert.equal(drawn.evidence, "Reply", "a picture drawn in place is no new block");
-  const native = await chat(TALK, { counts: false, around: "div.left" });
+  const native = await chat(TALK, { counts: false });
   assert.deepEqual([native.evidence, native.looks[0]!.schema], [words, VERIFICATION_SCHEMA], "and the verifier is asked for no point");
-  const alone = await chat((_, now) => TALK(now), { around: "div.left", steps: (agent) => agent.assert(REPLY, { timeout: 180_000 }) });
+  const alone = await chat((_, now) => TALK(now), { steps: (agent) => agent.assert(REPLY, { timeout: 180_000 }) });
   assert.deepEqual([alone.ended, alone.looks.at(-1)!.schema], ["passed", VERIFICATION_SCHEMA]);
   assert.deepEqual(alone.data.t![stepKey(0, REPLY)], { claim: REPLY, evidence: words });
 });
@@ -905,9 +995,8 @@ test("where the page gives no block to count, the words are the evidence as ever
 /** A chat that keeps what it said: the reply of the run before stands there, and the reply to come says the same, `reply` ms after the message. One that is still loading shows the earlier reply only `loaded` ms after it was opened. */
 const SAID = "Reply: on Sundays";
 const repeating = (reply: number, loaded = 0) => (since: number, now: number): Shown => {
-  const before = now < loaded ? "Hello" : `Hello\n${SAID}`;
-  if (since < 0) return [before, "div.left"];
-  return [`${before}\nDo you ship?${since < reply ? "" : `\n${SAID}`}`, "div.left div.right"];
+  const before: Shown = now < loaded ? [HELLO] : [HELLO, ["#then div.left words left", SAID]];
+  return since < 0 ? before : [...before, ASKED, ...(since < reply ? [] : [inReply(SAID)])];
 };
 
 test("words the page showed before the step, and shows still when the assert begins, prove no result that was waited for: the model looks, or the run is stale at once", async () => {
@@ -932,13 +1021,13 @@ test("words the page showed before the step, and shows still when the assert beg
   const loading = await chat(repeating(Infinity, 1_500), { data, explore: false, opens: 2_000 });
   assert.equal(loading.ended, `recording stale at ${step}: ${stood}; run with --heal or --allow-explore staging`);
   // Words that went with the step come back with its result: a line that says the same once the saving is over.
-  const saved = await chat(moments([-1, "Hello\nAll saved", "div.left"], [0, "Hello\nSaving", "div.left"], [9_000, "Hello\nAll saved", "div.left"]), { data: talked("All saved"), explore: false });
+  const saved = await chat(moments([-1, HELLO, lineOf("All saved")], [0, HELLO, lineOf("Saving")], [9_000, HELLO, lineOf("All saved")]), { data: talked("All saved"), explore: false });
   assert.deepEqual([saved.ended, saved.looks.length, Math.floor(saved.at)], ["passed", 0, 9]);
   // A quote of which one line stood there and another came is waited for as ever.
   const greeted = await chat(TALK, { data: talked(`Hello\n${SAID}`), explore: false });
   assert.deepEqual([greeted.ended, greeted.looks.length, Math.floor(greeted.at)], ["passed", 0, 9]);
   // The page a count begins on is read for its words too: one that cannot be read at that moment fails no step, and its words are then unknown.
-  assert.equal((await chat(TALK, { unread: true, around: "em p div.left main.chat" })).ended, "passed");
+  assert.equal((await chat(TALK, { unread: true })).ended, "passed");
   // Nothing is counted for a native app, and an assert without a timeout waits for no result: both go by the words alone, as before.
   const native = await chat(repeating(Infinity), { data, explore: false, counts: false });
   const once = await chat(repeating(Infinity), { data, explore: false, steps: (agent) => agent.do(SEND).then(() => agent.assert(REPLY)) });
@@ -963,53 +1052,50 @@ test("a verifier that is asked about words that stood on the page before the ste
 });
 
 test("an assert without a timeout asks and answers what it always did, and a proof it cannot count is none", async () => {
-  const now = { around: "div.left", steps: (agent: Agent) => agent.do(SEND).then(() => agent.assert(REPLY)) };
-  const a = await chat(moments([-1, "Hello", "div.left"], [0, "Reply", "div.left div.left"]), now);
-  assert.deepEqual([a.evidence, a.looks.length, a.looks[0]!.schema, a.points], ["Reply", 1, VERIFICATION_SCHEMA, []]);
+  const now = { steps: (agent: Agent) => agent.do(SEND).then(() => agent.assert(REPLY)) };
+  const there = moments([-1, HELLO], [0, HELLO, inReply("Reply")]);
+  const a = await chat(there, now);
+  assert.deepEqual([a.evidence, a.looks.length, a.looks[0]!.schema, a.points], ["Hello\nReply", 1, VERIFICATION_SCHEMA, []]);
   assert.doesNotMatch(a.looks[0]!.system + a.looks[0]!.prompt, /x and y|Screenshot:/);
   // Its timeout was taken out by hand: the words are recorded in the proof's place, and nothing is waited for that is not looked for.
-  const taken = await chat(moments([-1, "Hello", "div.left"], [0, "Reply", "div.left div.left"]), { ...now, data: talked("appeared: 1 × div.left") });
-  assert.deepEqual([taken.evidence, taken.at < 5], ["Reply", true]);
+  const taken = await chat(there, { ...now, data: talked("appeared: 1 × div words left") });
+  assert.deepEqual([taken.evidence, taken.at < 5], ["Hello\nReply", true]);
 });
 
-test("a proof that had held at a look which found the claim unproven proves nothing: the next block is taken, or the words", async () => {
-  // The sent message stands in a turn of its own with the reply to it, and for a while nothing shows that a reply is on its way.
-  const turn = await chat(moments([-1, "Hello", "ul.turns"], [0, "Do you ship?", "ul.turns li.turn div.message"], [9_000, "Do you ship?\nReply", "ul.turns li.turn div.message div.message"]), { around: "div.message li.turn ul.turns" });
-  assert.equal(turn.evidence, "appeared: 2 × div.message", "one more turn had come with the message alone");
-  // A reply that takes the place of three dots in the words of its block: no element says that it has come.
-  const inPlace = await chat(moments([-1, "Hello", "ul"], [0, "Do you ship?\n...", "ul div.right div.left"], [9_000, "Do you ship?\nReply", "ul div.right div.left"]), { around: "div.left ul" });
-  assert.equal(inPlace.evidence, "Do you ship?\nReply");
-  // The block was there at such a look, and still being written: a page that moves is none a run would pass on.
-  const moving = await chat(moments([-1, "Hello", "ul"], [0, "Do you ship?", "ul div.right"], ...writing(1_000, 5_000, "Well,", "ul div.right div.left"), [5_000, "Reply", "ul div.right div.left"]), { around: "div.left ul" });
-  assert.deepEqual([moving.evidence, moving.looks.length], ["appeared: 1 × div.left", 2]);
+test("a block that had come on a page which the verifier found not to prove the claim proves nothing, and the words are the evidence; a verifier that was wrong about the page the claim holds on says nothing against the block", async () => {
+  // The reply was there when the verifier saw none, and the claim held once a button stood beside it: a run would pass on the reply's block without the button.
+  const beside = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [1_000, HELLO, ASKED, inReply("Reply")], [7_000, HELLO, ASKED, inReply("Reply"), ["button.copy"]]), { blind: 1 });
+  assert.deepEqual([beside.evidence, beside.looks.length], ["Hello\nDo you ship?\nReply", 3]);
   // A verifier that was wrong about a page that has not changed since says nothing against the proof.
-  const wrong = await chat(moments([-1, "Hello", "ul"], [0, "Do you ship?", "ul div.right"], [1_000, "Do you ship?\nReply", "ul div.right div.left"]), { around: "div.left ul", blind: 1 });
-  assert.deepEqual([wrong.evidence, wrong.looks.length], ["appeared: 1 × div.left", 2]);
+  const wrong = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [1_000, HELLO, ASKED, inReply("Reply")]), { blind: 1 });
+  assert.deepEqual([wrong.evidence, wrong.looks.length], ["appeared: 1 × div words left, 1 before", 2]);
+  // The block was there at such a look, and still being written: a page that moves is none a run would pass on.
+  const written = await chat(moments([-1, HELLO], [0, HELLO, ASKED], ...writing(1_000, 5_000, (la) => [HELLO, ASKED, inReply(`Well, ${la}`)]), [5_000, HELLO, ASKED, inReply("Reply")]));
+  assert.deepEqual([written.evidence, written.looks.length], ["appeared: 1 × div words left, 1 before", 2]);
 });
 
 /** A chat that is still opening when the message is sent: its greeting comes `hello` ms after it was opened, and nothing it shows before says so; the reply so many ms after the message. */
 const opening = (reply: number, hello = 1_500) => (since: number, now: number): Shown => {
-  const greeting = now < hello ? "" : " div.left";
-  if (since < 0) return ["Chat", `main${greeting}`];
-  return since < reply ? ["Do you ship?", `main${greeting} div.right`] : ["Do you ship?\nReply: We do", `main${greeting} div.right div.left`];
+  const there: Shown = [["#head h1 words", "Chat"], ...(now < hello ? [] : [HELLO])];
+  return since < 0 ? there : [...there, ASKED, ...(since < reply ? [] : [inReply("Reply: We do")])];
 };
 
 test("a replay counts from a page at rest: what the page before the message still loads (a chat's greeting) is no reply", async () => {
-  const data = talked("appeared: 1 × div.left; gone: div.typing");
+  const data = talked("appeared: 1 × div words left; gone: moving");
   const cached = { explore: false, pending: () => Date.now() < 1_500 };
   const answered = await chat(opening(20_000), { ...cached, data });
   assert.deepEqual([answered.ended, answered.at], ["passed", 21], "the greeting had not been taken for the reply");
   const never = await chat(opening(Infinity), { ...cached, data });
-  assert.match(never.ended, /: no new div\.left came within 180 s; /);
+  assert.match(never.ended, /: no new div words left came within 180 s; /);
   // The step it counts from is not always the one before it: an assert on what the page shows at once stands between.
   const shown = "the sent message is in the chat";
   const steps = async (agent: Agent) => { await agent.do(SEND); await agent.assert(shown); await agent.assert(REPLY, { timeout: 180_000 }); };
-  const between = { t: { [SENT]: data.t![SENT]!, [stepKey(1, shown)]: { claim: shown, evidence: "Do you ship?" }, [stepKey(2, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div.left" } } };
+  const between = { t: { [SENT]: data.t![SENT]!, [stepKey(1, shown)]: { claim: shown, evidence: "Do you ship?" }, [stepKey(2, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div words left" } } };
   const later = await chat(opening(20_000), { ...cached, data: between, steps });
   assert.deepEqual([later.ended, later.at], ["passed", 21]);
   // A test whose assert was reworded replays the steps before it: what the assert then records is counted from a page at rest too.
-  const reworded = await chat((since, now) => (since < 20_000 ? opening(Infinity)(since, now) : ["Reply", "main div.left div.right div.left"]), { ...cached, explore: true, data: { t: { [SENT]: data.t![SENT]! } }, around: "div.left main" });
-  assert.equal(reworded.evidence, "appeared: 1 × div.left, 1 before");
+  const reworded = await chat(opening(20_000), { ...cached, explore: true, data: { t: { [SENT]: data.t![SENT]! } } });
+  assert.equal(reworded.evidence, "appeared: 1 × div words left, 1 before");
   // Every other step goes on at once, the last of a test too: the message was sent before the greeting, and the reply is there by its words.
   for (const explore of [false, true]) {
     const words = await chat(opening(3_000), { ...cached, explore, data: talked("We do") });
@@ -1023,63 +1109,77 @@ test("a replay counts from a page at rest: what the page before the message stil
 
 test("a replayed step begins once the page has as many blocks of the result's kind as its proof was made beside: a greeting that comes by itself, with no request open, is not taken for the reply", async () => {
   // The model took its time, so the assistant had said hello before the message was sent. A replay sent it after a second, and the greeting came then.
-  const walk = await chat(opening(20_000), { around: "div.left main" });
-  assert.deepEqual([walk.ended, walk.evidence], ["passed", "appeared: 1 × div.left, 1 before"]);
+  const walk = await chat(opening(20_000));
+  assert.deepEqual([walk.ended, walk.evidence], ["passed", "appeared: 1 × div words left, 1 before"]);
   const cached = { explore: false, data: walk.data };
   const answered = await chat(opening(20_000, 3_000), cached);
   assert.deepEqual([answered.ended, answered.sent, answered.at], ["passed", 4, 21]);
   const never = await chat(opening(Infinity, 3_000), cached);
-  assert.match(never.ended, /: no new div\.left came within 180 s; /);
+  assert.match(never.ended, /: no new div words left came within 180 s; /);
   // A page that never has as many (the account's list was emptied) is waited for as long as anything a replay looks for. The step then goes on, and the result is one more than there is.
   const emptied = await chat(opening(20_000, Infinity), cached);
   assert.deepEqual([emptied.ended, emptied.sent, emptied.at], ["passed", 5, 21]);
   // Evidence written before the number was kept says of none, and its step begins once the page stands still, as it did.
-  const older = await chat(opening(20_000, 3_000), { explore: false, data: talked("appeared: 1 × div.left") });
+  const older = await chat(opening(20_000, 3_000), { explore: false, data: talked("appeared: 1 × div words left") });
   assert.equal(older.sent, 1);
 });
 
 test("a replayed step waits for what each of the asserts that count from it was proven beside, not the first alone", async () => {
   const shown = "the message appeared in the chat";
   const steps = async (agent: Agent) => { await agent.do(SEND); await agent.assert(shown, { timeout: 180_000 }); await agent.assert(REPLY, { timeout: 180_000 }); };
-  const data = { t: { [SENT]: talked("").t![SENT]!, [stepKey(1, shown)]: { claim: shown, evidence: "appeared: 1 × div.right" }, [stepKey(2, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div.left, 1 before" } } };
+  const data = { t: { [SENT]: talked("").t![SENT]!, [stepKey(1, shown)]: { claim: shown, evidence: "appeared: 1 × div words right" }, [stepKey(2, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div words left, 1 before" } } };
   const answered = await chat(opening(20_000, 3_000), { explore: false, data, steps });
   assert.deepEqual([answered.ended, answered.sent, answered.at], ["passed", 4, 21]);
   const never = await chat(opening(Infinity, 3_000), { explore: false, data, steps });
-  assert.match(never.ended, /^recording stale at step 3 [^\n]*: no new div\.left came within 180 s; /);
+  assert.match(never.ended, /^recording stale at step 3 [^\n]*: no new div words left came within 180 s; /);
 });
 
 test("a proof that differs from the recorded one by the number of blocks before the step alone is the same proof: a list that has grown since heals nothing, and another device's list is no evidence of its own", async () => {
-  const data = talked("appeared: 1 × div.left, 1 before; gone: div.typing");
-  const three = "div.left div.left div.left";
+  const data = talked(CAME);
+  const three: Shown = ["one", "two", "three"].map((name) => [`#${name} div.left words left`, name]);
   // The reply came after its time, while the model was looking.
-  const grown = await chat(moments([-1, "Hello", three], [0, "Hello\nDo you ship?", `${three} div.right`], [179_900, "Reply", `${three} div.right div.left div.typing`], [181_500, "Reply", `${three} div.right div.left`]), { data, around: "div.left" });
-  assert.deepEqual([grown.ended, grown.data, grown.reports], ["passed", data, [`omniqa: verified step 2 (${JSON.stringify(REPLY)}): appeared: 1 × div.left, 3 before; gone: div.typing (${grown.looks.length} model calls)`]]);
-  // The phone's page has three replies before the message, where the desktop's had one.
+  const grown = await chat(moments([-1, ...three], [0, ...three, ASKED], [179_900, ...three, ASKED, inReply("Reply"), DOTS], [181_500, ...three, ASKED, inReply("Reply")]), { data });
+  assert.deepEqual([grown.ended, grown.data, grown.reports], ["passed", data, [`omniqa: verified step 2 (${JSON.stringify(REPLY)}): appeared: 1 × div words left, 3 before; gone: moving (${grown.looks.length} model calls)`]]);
+  // The phone's page has three replies before the message, where the desktop's had one. Its reply comes at the third look after the click.
   const drawn = fakeEngine([page([el("e1", "button", "Send")], "Hello"), page([el("e1", "button", "Send")], "Reply")]).engine;
-  const engine: Engine = { ...drawn, kinds: async (at) => ({ counts: { "div.left": (await drawn.snapshot()).text === "Reply" ? 4 : 3 }, ...(at === undefined ? {} : { at: ["div.left"] }) }) };
-  const desktops = talked("appeared: 1 × div.left, 1 before").t!;
+  let [looks, since, came] = [0, -1, 0];
+  const engine: Engine = {
+    ...drawn,
+    async replay(action) {
+      await drawn.replay(action);
+      since = looks;
+    },
+    async kinds(at, ask) {
+      const look = ++looks;
+      const there = since >= 0 && look > since + 2;
+      if (there && came === 0) came = look;
+      return { counts: { "div words left": there ? 4 : 3 }, look, size: there ? 5 : 0, ...(ask?.since === undefined ? {} : { came: there ? { "div words left": 1 } : {}, fresh: false }), ...(at === undefined ? {} : { at: there ? [{ kind: "div words left", from: came }] : [], changed: came }) };
+    },
+  };
+  const desktops = talked("appeared: 1 × div words left, 1 before").t!;
   const phone = await onPhone(desktops, { pages: [], engine, stillTime: 20, script: { executor: [{ holds: true, pending: false, evidence: "Reply", reasoning: "a reply is there", x: 300, y: 200 }] } });
   await phone.agent.do(SEND);
   await phone.agent.assert(REPLY, { timeout: 5_000 });
-  assert.deepEqual([phone.reports, await phone.steps()], [[`omniqa: verified step 2 (${JSON.stringify(REPLY)}) on mobile: appeared: 1 × div.left, 3 before (1 model call)`], desktops]);
+  assert.deepEqual([phone.reports, await phone.steps()], [[`omniqa: verified step 2 (${JSON.stringify(REPLY)}) on mobile: appeared: 1 × div words left, 3 before (1 model call)`], desktops]);
 });
 
 /** A chat whose assistant types for four seconds before it says hello, and types again once the message is sent; the reply comes so many ms after the message. */
 const greeting = (reply: number) => (since: number, now: number): Shown => {
-  if (since < 0) return now < 4_000 ? ["Chat", "main div.typing"] : ["Hi, I am Ann", "main div.left"];
-  return since < reply ? ["Hi, I am Ann\nDo you ship?", "main div.left div.right div.typing"] : ["Hi, I am Ann\nDo you ship?\nWe do", "main div.left div.right div.left"];
+  const [head, hi]: Block[] = [["#head h1 words", "Chat"], ["#hi div.left words left", "Hi, I am Ann"]];
+  if (since < 0) return now < 4_000 ? [head, DOTS] : [head, hi];
+  return [head, hi, ASKED, since < reply ? DOTS : inReply("We do")];
 };
 
 test("a replay counts from the page its first action finds: what comes while that action waits for its element is no result of it, with a recorded wait before it and without one", async () => {
   // The message can be sent once the assistant has said hello. The page stands still long before, and the greeting passed for the reply of a product that gives none.
   for (const first of [[], [{ verb: "wait" }]] as Action[][]) {
-    const data = talked("appeared: 1 × div.left; gone: div.typing");
+    const data = talked("appeared: 1 × div words left; gone: moving");
     (data.t![SENT] as DoEntry).actions.unshift(...first);
     const cached = { explore: false, opens: 4_000, data };
     const answered = await chat(greeting(20_000), cached);
     assert.deepEqual([answered.ended, answered.sent, answered.at], ["passed", 4, 21]);
     const never = await chat(greeting(Infinity), cached);
-    assert.match(never.ended, /: no new div\.left came within 180 s; /);
+    assert.match(never.ended, /: no new div words left came within 180 s; /);
   }
 });
 
@@ -1106,10 +1206,10 @@ test("the page is counted at a step's first action that acts, right before it, a
 });
 
 /** A chat whose reply comes in a bubble that shows typing dots first, and no word of them: the bubble so many ms after the message, its words in the dots' place. */
-const bubble = (from: number, filled: number) => moments([-1, "Hello", "main"], [0, "Hello\nDo you ship?", "main div.mine"], [from, "Hello\nDo you ship?", "main div.mine div.bubble i.dot"], [filled, "Hello\nDo you ship?\nReply: we do", "main div.mine div.bubble"]);
+const bubble = (from: number, filled: number) => moments([-1, HELLO], [0, HELLO, ASKED], [from, HELLO, ASKED, ["#reply div.bubble moving", ["i.dot moving"]]], [filled, HELLO, ASKED, ["#reply div.bubble words left", "Reply: we do"]]);
 
-test("what comes and goes while a step waits is seen, in the step that sent the message and in one of its own after it: a later run is not over once the bubble is there, but once its dots have gone", async () => {
-  // The dots were there only while the executor's wait stayed on the page. The recording had the bubble alone, and a product that never answers has that.
+test("what moves and stops while a step waits is seen, in the step that sent the message and in one of its own after it: the recording says that it has gone, whoever was waiting meanwhile", async () => {
+  // The dots were there only while the executor's wait stayed on the page: nobody had looked meanwhile, and the recording said nothing of them.
   const AWAIT = "wait for the reply";
   const own = { decisions: [d("click", "e1"), d("done"), d("wait"), d("done")], steps: async (agent: Agent) => { await agent.do(SEND); await agent.do(AWAIT); await agent.assert(REPLY, { timeout: 180_000 }); } };
   const sending = { decisions: [d("click", "e1"), d("wait"), d("done")] };
@@ -1121,31 +1221,31 @@ test("what comes and goes while a step waits is seen, in the step that sent the 
     ["the engine's own part of the sending step's wait", 2_500, 5_500, { ...sending, idle: 5_000 }],
     ["the engine's own part of the wait of a step of its own", 4_500, 7_500, { ...own, idle: 5_000 }],
   ] as const) {
-    const walk = await chat(bubble(from, filled), { ...o, around: "div.bubble main" });
+    const walk = await chat(bubble(from, filled), o);
     const proof = Object.values(walk.data.t!).flatMap((entry) => ("evidence" in entry ? [entry.evidence] : []));
-    assert.deepEqual([walk.ended, proof], ["passed", ["appeared: 1 × div.bubble; gone: i.dot"]], who);
+    assert.deepEqual([walk.ended, proof], ["passed", [CAME]], who);
     const cached = { ...o, data: walk.data, explore: false };
     const answered = await chat(bubble(4_000, 20_000), cached);
     assert.deepEqual([answered.ended, answered.at], ["passed", 21], who);
     const never = await chat(bubble(4_000, Infinity), cached);
-    assert.match(never.ended, /^recording stale at step \d \("a reply to the message appeared"\): i\.dot did not go within 180 s; /, who);
+    assert.match(never.ended, /^recording stale at step \d \("a reply to the message appeared"\): no new div words left came within 180 s; /, who);
   }
 });
 
-test("a replayed wait is watched as the executor's is: where the steps replay and the assert after them is recorded anew, the dots that came and went within the wait are recorded as gone", async () => {
+test("a replayed wait is watched as the executor's is: where the steps replay and the assert after them is recorded anew, the dots that pulsed and stopped within the wait are recorded as gone", async () => {
   // The assert was reworded, or the product gave its reply another block. The reply stood where the dots had been when the replayed wait
-  // was over, and nobody had looked meanwhile: the bubble alone was recorded, and a product that never answers has that.
-  for (const was of [undefined, "appeared: 1 × li.answer"]) {
+  // was over, and nobody had looked meanwhile.
+  for (const was of [undefined, "appeared: 1 × li words"]) {
     const data = talked(was ?? "");
     (data.t![SENT] as DoEntry).actions.push({ verb: "wait" });
     if (was === undefined) delete data.t![REPLIED];
-    const anew = await chat(bubble(1_000, 3_000), { data, idle: 5_000, around: "div.bubble main" });
-    assert.deepEqual([anew.ended, anew.evidence], ["passed", "appeared: 1 × div.bubble; gone: i.dot"], was);
+    const anew = await chat(bubble(1_000, 3_000), { data, idle: 5_000 });
+    assert.deepEqual([anew.ended, anew.evidence], ["passed", CAME], was);
     const cached = { data: anew.data, idle: 5_000, explore: false };
     const answered = await chat(bubble(1_000, 20_000), cached);
     assert.deepEqual([answered.ended, answered.at], ["passed", 21], was);
     const never = await chat(bubble(1_000, Infinity), cached);
-    assert.match(never.ended, /^recording stale at step 2 \("a reply to the message appeared"\): i\.dot did not go within 180 s; /, was);
+    assert.match(never.ended, /^recording stale at step 2 \("a reply to the message appeared"\): no new div words left came within 180 s; /, was);
   }
 });
 
@@ -1154,17 +1254,17 @@ test("a step that only scrolls or finds its goal reached starts nothing: an asse
   const key = stepKey(2, REPLY);
   const recording = { ...talked("").t, [stepKey(1, "scroll to the newest message")]: { intent: "scroll to the newest message", actions: [{ verb: "scroll" as const, value: "down" }] } };
   delete recording[REPLIED];
-  const a = await chat(TALK, { data: { t: recording }, around: "div.left", steps: down });
-  assert.deepEqual(a.data.t![key], { claim: REPLY, evidence: "appeared: 1 × div.left, 1 before; gone: div.typing, i.dot" });
+  const a = await chat(TALK, { data: { t: recording }, steps: down });
+  assert.deepEqual(a.data.t![key], { claim: REPLY, evidence: CAME });
 });
 
 test("what something else does to the product after a step ends what an assert counts from: the block came with the step, so an assert with a timeout is proven by words, and a proof recorded before is none", async () => {
   // The message opens a ticket, and the shop's admin answers in it: the block the reply stands in was there before the reply.
   let answered = false;
-  const ticket = (since: number): Shown => (since < 0 ? ["Hello", "main"] : [answered ? "Do you ship?\nReply: on Sundays" : "Do you ship?", "main div.ticket"]);
+  const ticket = (since: number): Shown => (since < 0 ? [HELLO] : [["#ticket div.ticket words", "Do you ship?", ...(answered ? ["Reply: on Sundays"] : [])]]);
   const run = (answers: boolean, data: Record<string, Record<string, Entry>>, explore = true) => {
     answered = false;
-    return chat(ticket, { data, explore, around: "div.ticket main", steps: async (agent) => {
+    return chat(ticket, { data, explore, steps: async (agent) => {
       await agent.do(SEND);
       agent.elsewhere();
       answered = answers;
@@ -1179,31 +1279,81 @@ test("what something else does to the product after a step ends what an assert c
   const step = `step 2 (${JSON.stringify(REPLY)})`;
   const broken = await run(false, first.data, false);
   assert.equal(broken.ended, `recording stale at ${step}: evidence ${JSON.stringify(words)} is no longer visible; run with --heal or --allow-explore staging`);
-  const before = talked("appeared: 1 × div.ticket");
+  const before = talked("appeared: 1 × div words");
   const asked = await run(true, before);
   assert.deepEqual([asked.ended, asked.looks.length, asked.evidence], ["passed", 1, words]);
   const unanswered = await run(false, before);
-  assert.equal(unanswered.ended, `behavior changed at ${step}: evidence "appeared: 1 × div.ticket" is gone and the claim no longer holds: no reply yet`);
+  assert.equal(unanswered.ended, `behavior changed at ${step}: evidence "appeared: 1 × div words" is gone and the claim no longer holds: no reply yet`);
   // The next step is counted from as ever.
-  const next = await chat(TALK, { around: "div.left", steps: async (agent) => {
+  const next = await chat(TALK, { steps: async (agent) => {
     agent.elsewhere();
     await agent.do(SEND);
     await agent.assert(REPLY, { timeout: 180_000 });
   } });
-  assert.equal(next.evidence, "appeared: 1 × div.left, 1 before; gone: div.typing, i.dot");
+  assert.equal(next.evidence, CAME);
 });
 
 test("with replay off the verifier judges every run, and a proof is left as it was recorded", async () => {
-  const data = talked("appeared: 1 × div.left; gone: div.typing");
-  const a = await chat(TALK, { data, replay: false, around: "div.left" });
-  assert.deepEqual([a.ended, a.evidence, a.looks.length > 0], ["passed", "appeared: 1 × div.left; gone: div.typing", true]);
+  const data = talked("appeared: 1 × div words left; gone: moving");
+  const a = await chat(TALK, { data, replay: false });
+  assert.deepEqual([a.ended, a.evidence, a.looks.length > 0], ["passed", "appeared: 1 × div words left; gone: moving", true]);
   assert.match(a.reports.at(-1)!, /^omniqa: verified step 2 /);
 });
 
 test("a kind that carries an account's value is not kept", async () => {
-  const named = '[data-testid="demo@shop.test"]';
-  const a = await chat(moments([-1, "Hello", "ul"], [0, "Do you ship?", `ul i${named}`], [9_000, "Reply", `ul div.left b${named}`]), { around: `b${named} div.left ul`, redact });
-  assert.equal(a.evidence, "appeared: 1 × div.left");
+  const a = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [9_000, HELLO, ASKED, ['#row li[role="demo@shop.test"] words left', ["#reply div.bubble words filled", "Reply"]]]), { redact });
+  assert.equal(a.evidence, "appeared: 1 × div words filled");
+});
+
+test("on a test's first run the verifier looks once at the page on which a recorded proof has come, where a model may look: the proof stands if the claim holds there, and is none if it does not", async () => {
+  // A replay is faster than the walk that recorded the proof, and sees a page that walk never saw: a row that says who answers, of the reply's kind, before the reply.
+  const who: Block = ["#who div.left words left", "Ann is answering"];
+  const answering = (reply: number) => moments([-1, HELLO], [0, HELLO, ASKED], [3_000, HELLO, ASKED, who], [reply, HELLO, ASKED, who, inReply()]);
+  const proof = "appeared: 1 × div words left, 1 before";
+  const step = `step 2 (${JSON.stringify(REPLY)})`;
+  // The page on which it came does not prove the claim: the assert goes on as when it was recorded, and no block that had come there proves anything.
+  const first = await chat(answering(9_000), { data: talked(proof), firstRun: true });
+  assert.deepEqual([first.ended, first.evidence, first.at >= 9], ["passed", "appeared: 2 × div words left, 1 before", true]);
+  assert.equal(first.reports.at(-1), `omniqa: re-verified ${step}: evidence "${proof}" -> "appeared: 2 × div words left, 1 before" (a reply is there; ${first.looks.length} model calls)`);
+  // It proves the claim: the proof stands, for one model call.
+  const sound = await chat(TALK, { data: talked(CAME), firstRun: true });
+  assert.deepEqual([sound.ended, sound.evidence, sound.looks.length, sound.at, sound.reports], ["passed", CAME, 1, 12, [`omniqa: verified ${step}: ${CAME} (1 model call)`]]);
+  // The claim never holds: the test's own recording says nothing of a change in the product, and the error says what had been recorded.
+  const never = await chat(answering(Infinity), { data: talked(proof), firstRun: true });
+  assert.equal(never.ended, `assertion failed at ${step}: no reply yet; what was recorded came without it (${proof})`);
+  // On any later run the proof is waited for and nobody looks, nor on a first run where no model may.
+  for (const o of [{ firstRun: false }, { firstRun: true, explore: false }]) {
+    const later = await chat(answering(9_000), { data: talked(proof), ...o });
+    assert.deepEqual([later.ended, later.looks.length, later.at, later.evidence], ["passed", 0, 4, proof], JSON.stringify(o));
+  }
+});
+
+test("a proof an earlier version made, by its block's markup, is waited for as that version counted it and stays as it is on a run it comes on; the run that verifies the assert again records what a user sees", async () => {
+  const then = "appeared: 1 × div.left; gone: div.typing, i.dot";
+  const step = `step 2 (${JSON.stringify(REPLY)})`;
+  const replay = await chat(TALK, { data: talked(then), explore: false });
+  assert.deepEqual([replay.ended, replay.at, replay.looks.length, replay.evidence], ["passed", 10, 0, then]);
+  // The engine counts that version's kinds for this test alone, at every look.
+  assert.deepEqual([replay.asks.length > 10, replay.asks.filter((ask) => ask.earlier !== true).length], [true, 0]);
+  const stale = async (shown: Parameters<typeof chat>[0]) => (await chat(shown, { data: talked(then), explore: false })).ended;
+  assert.equal(await stale(moments([-1, HELLO], [0, HELLO, ASKED])), `recording stale at ${step}: no new div.left came within 180 s; run with --heal or --allow-explore staging`);
+  assert.equal(await stale(moments([-1, HELLO], [0, HELLO, ASKED, DOTS], [9_000, HELLO, ASKED, inReply(), DOTS])), `recording stale at ${step}: div.typing did not go within 180 s; run with --heal or --allow-explore staging`);
+  // To that version a reply's block was one more of its markup while it held nothing but its dots, and the result once those had gone.
+  const dotted = await chat(moments([-1, HELLO], [0, HELLO, ASKED, ["#reply div.left moving", ["i.dot moving"]]], [9_000, HELLO, ASKED, inReply()]), { data: talked(then), explore: false });
+  assert.deepEqual([dotted.ended, dotted.at], ["passed", 10]);
+  // The product gave the reply another block, and a model may look: what it sees is recorded by what a user sees of it.
+  const healed = await chat(TALK, { data: talked("appeared: 1 × li.answer") });
+  assert.deepEqual([healed.ended, healed.evidence], ["passed", CAME]);
+  assert.equal(healed.reports.at(-1), `omniqa: re-verified ${step}: evidence "appeared: 1 × li.answer" -> "${CAME}" (a reply is there; 1 model call)`);
+});
+
+test("a step that opens another page: that page knows nothing of the look before the step and every block on it is new to it, so as many came as there are more of the kind", async () => {
+  const a = await chat(TALK, { opened: 0 });
+  assert.deepEqual([a.ended, a.evidence], ["passed", CAME]);
+  const replay = await chat(TALK, { opened: 0, data: a.data, explore: false });
+  assert.deepEqual([replay.ended, replay.at, replay.looks.length], ["passed", 10, 0]);
+  const never = await chat(moments([-1, HELLO], [0, HELLO, ASKED, DOTS]), { opened: 0, data: a.data, explore: false });
+  assert.match(never.ended, /: no new div words left came within 180 s; /);
 });
 
 test("executorPrompt tells the model where its last action took the page", () => {
@@ -2647,13 +2797,13 @@ test("on a device's first run an assert gives the default project's evidence the
 });
 
 test("a device's first run that has no block to count for the default project's proof records what it saw: its quote is the device's own evidence, which the test's reviewer reads and later runs there replay; a proof of the device's own is never replaced by words", async () => {
-  const [proof, words] = ["appeared: 1 × div.reply; gone: div.typing", "Reply: on Sundays"];
+  const [proof, words] = ["appeared: 1 × div words left; gone: moving", "Reply: on Sundays"];
   const desktops = talked(proof).t!;
   const withOwn = (mobile: string): Record<string, StoredEntry> => ({ ...desktops, [REPLIED]: { claim: REPLY, evidence: proof, projects: { mobile } } });
   /** The test on the phone, whose page has a place for the reply from the start: the verifier sees it there, and no element more. */
   const run = async (steps: Record<string, StoredEntry>, firstRun: boolean) => {
     const drawn = fakeEngine([page([el("e1", "button", "Send")], "Hello"), page([el("e1", "button", "Send")], words)]).engine;
-    const engine: Engine = { ...drawn, kinds: async (at) => ({ counts: { main: 1, "div.reply": 1 }, ...(at === undefined ? {} : { at: ["div.reply", "main"] }) }) };
+    const engine: Engine = { ...drawn, kinds: async (at) => ({ counts: { "main words": 1, "div words": 1 }, ...(at === undefined ? {} : { at: [], changed: 0 }) }) };
     const phone = await onPhone(steps, { pages: [], engine, firstRun, stillTime: 20, script: { executor: [{ holds: true, pending: false, evidence: words, reasoning: "a reply is there", x: 300, y: 200 }] } });
     await phone.agent.do(SEND);
     await phone.agent.assert(REPLY, { timeout: 200 });
@@ -2664,9 +2814,9 @@ test("a device's first run that has no block to count for the default project's 
   assert.deepEqual(await run(desktops, true), { looks: 1, reports: [`omniqa: re-verified ${step}: evidence "${proof}" -> "${words}" (a reply is there; 1 model call)`], steps: own });
   assert.deepEqual(await run(own, false), { looks: 0, reports: [], steps: own });
   // A verifier that shows no block says nothing against a proof this device recorded itself, on its first run or on any other.
-  const counted = withOwn("appeared: 1 × li.reply");
+  const counted = withOwn("appeared: 1 × li words");
   for (const firstRun of [true, false]) assert.deepEqual(await run(counted, firstRun), { looks: 1, reports: [`omniqa: verified ${step}: "${words}" (1 model call)`], steps: counted });
-  const desktop = await chat(moments([-1, "Hello", "main div.left"], [0, words, "main div.left"]), { data: talked(proof), around: "div.left main" });
+  const desktop = await chat(moments([-1, ["#place div.left words left", "Hello"]], [0, ["#place div.left words left", words]]), { data: talked(proof) });
   assert.deepEqual([desktop.ended, desktop.looks.length, desktop.evidence], ["passed", 1, proof]);
 });
 
@@ -2685,7 +2835,7 @@ test("a claim that does not hold on a device's first run, against the default pr
   const why = "the cart of [redacted] is still open";
   const there = "; the claim held on the device the test was written on";
   assert.equal(await fails(by("Thank you, demo@shop.test")), `${failed}${why}${there} ("Thank you, [redacted]")`);
-  assert.equal(await fails(by("appeared: 1 × div.receipt; gone: i.spinner")), `${failed}${why}${there} (appeared: 1 × div.receipt; gone: i.spinner)`);
+  assert.equal(await fails(by("appeared: 1 × div words; gone: moving")), `${failed}${why}${there} (appeared: 1 × div words; gone: moving)`);
   assert.equal(await fails(by("Thank you"), { timeout: 900 }), `${failed}nothing on the page was still being made, so the wait ended after 0 s of its 0.9 s: ${why}${there} ("Thank you")`);
   assert.equal(await fails(by("Cart: 1 item"), { replay: false }), `${failed}${why}${there} ("Cart: 1 item")`, "words that are here too and prove nothing here");
   assert.equal(await fails({}), `${failed}${why}`, "no recording, no other device to speak of");

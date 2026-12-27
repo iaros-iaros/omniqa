@@ -812,7 +812,8 @@ test("a result that is another one on every run (a chat's reply) is recorded by 
     chatHtml = chat("We do, every Sunday");
     const first = await run("--env", "staging", "--project", "desktop", "tests/reply.e2e.ts");
     assert.equal(first.code, 0, first.stdout + first.stderr);
-    const evidence = 'appeared: 1 × div[role="article"].bubble.left, 1 before; gone: i.typing';
+    // The page gives its bubbles no side: the sent message is one more block of the reply's kind, so the reply is the second.
+    const evidence = 'appeared: 2 × div[role="article"] words, 1 before';
     const recorded = await readFile(file, "utf8");
     assert.deepEqual(Object.values((JSON.parse(recorded) as Record<string, Record<string, { evidence?: string }>>)["a visitor gets a reply"]!).map((step) => step.evidence), [undefined, evidence]);
     assert.doesNotMatch(recorded, /every Sunday/);
@@ -824,7 +825,7 @@ test("a result that is another one on every run (a chat's reply) is recorded by 
     chatHtml = chat(undefined, true);
     const silent = await run("--env", "production", "--project", "desktop", "tests/reply.e2e.ts");
     assert.equal(silent.code, 1, silent.stdout + silent.stderr);
-    assert.match(flat(silent.stdout), /recording stale at step 2 \("a reply appeared"\) on desktop: no new div\[role="article"\]\.bubble\.left came within 6 s; run with --heal or --allow-explore production/);
+    assert.match(flat(silent.stdout), /recording stale at step 2 \("a reply appeared"\) on desktop: 1 of 2 new div\[role="article"\] words came within 6 s; run with --heal or --allow-explore production/);
     assert.equal((await calls()).length, n, "neither run made a model call");
     assert.equal(await readFile(file, "utf8"), recorded);
   } finally {
