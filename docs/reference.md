@@ -1715,7 +1715,7 @@ id and no class name. Markup changes with every rework of a page; what a user go
 | `between` | of a control that reads as others do, or has no words as others have none, where nothing beside it tells it from them: the texts around it that its step's words cover, those before it (`after`: it stands after them) and those after it (`before`), each no further away than the next control alike. They find nothing: they say whether the control found without them is still the step's (more on it below) |
 | `item` | the item of the list it is in: which item, which control in it, and where the list stands |
 | `by: "item"` | the element is the control of its kind in its item of its list, while the list has as many items as it had and that control still has no words (or reads as it did): kept of one of many controls without a word that show the same picture, where nothing else tells them apart |
-| `by: "place"` | the element is whatever stands at its place in its list, whatever it reads: kept of a step whose words name a place (`open the first project`). `"from": "end"` in its `item`: that place counts from the end of the list (`open the last message`); `"from": "both"`: it may count from either, as the last item of several does where the step did not say `end`; its number, `nth`, counts from the start either way. `"as"`: the kind of list it was counted in, whose items are ones the page marks as items of a list (`item`), the controls themselves (`control`) or plain blocks that hold them (`block`) |
+| `by: "place"` | the element is whatever stands at its place in its list, whatever it reads: kept of a step whose words name a place (`open the first project`). `"from": "end"` in its `item`: that place counts from the end of the list (`open the last message`); `"from": "both"`: it may count from either, kept of every item but the first that the executor said to count from the start and of the first of several that it said to count from the end, until the step planned again on a list of another length shows which; its number, `nth`, counts from the start either way. `"as"`: the kind of list it was counted in, whose items are ones the page marks as items of a list (`item`), the controls themselves (`control`) or plain blocks that hold them (`block`) |
 | `frame` (beside `seen`) | each iframe on the way to it: what it is called (its `title` or `aria-label`) and which of its page's frames it is |
 
 A replay looks for the element on the page as it is, by these. Nothing is scored and no nearest match is taken: each rule
@@ -1766,14 +1766,19 @@ first, as a planned action's is: by its words, by the address it leads to and by
 step 1 ("open the first project"): recorded action 1 click link "Apollo", item 1 of its list under "Projects" is link
 "Delete all projects" today, which matches deny pattern "delete" for environment "prod"`).
 
-- **The last.** `open the last message` and `open the fourth message` name the same one of four, and the executor says now and
-  then of the last one that it counts from the start. So the last item of a list of two or more is kept from the end alone
-  only where the executor says so; where it says that the place counts from the start, both counts are kept. While the
-  list has as many items as it had, a replay takes the item that is the fourth and the last; once it is longer or shorter
-  they are two, and the step is planned again, never done on the one it may not have meant. The price is a step that did
-  mean its number, or `the first project` where the one project stands after a tile of its list that makes a new one (the
-  second of two): it is planned again on every list of another length. Record such a step on a longer list, or name the
-  item by what it reads.
+- **The end it counts from.** `open the last message` and `open the fourth message` name the same one of four, and the
+  executor says now and then of the last one, or of the second to last, that it counts from the start; asked a second time
+  in one step, it may name the other end. So one end alone is kept only where the other could not be meant: of the first
+  item where the executor says that it counts from the start, and of any other where it says that it counts from the end.
+  Every other place in a list of two or more keeps both counts. While the list has as many items as it had, a replay takes
+  the item that stands at both; once it is longer or shorter they are two, and the step is planned again, never done on
+  the one it may not have meant. That plan settles it: its item stands at one of the two counts, the reviewer is told at
+  which (`stands where the element of recorded action 1 stood, counted from the end of its list, which has 5 items and had
+  4 when recorded`), and the healed recording keeps that end alone. The price is one plan and one heal for each such step
+  (`open the second project`, `the fourth message` of four, `the first project` where the one project stands after a tile
+  of its list that makes a new one), the first time its list is longer or shorter; from then on it replays with no model
+  asked. Where a list got such a tile in between, and no item of its kind, the step is settled from the end it does not
+  mean: name the item by what it reads there. A recording that an earlier version made keeps the count it has.
 - **A list of one.** One project is a list too where the page itself says that it is an item of a list: an `li` of a
   `ul` or an `ol`, a row of a table's body, an element with `role="listitem"`, or one with `role="row"` inside a table
   or a grid role (a row of column headers is none). `open the first project` recorded on an account with one project then
