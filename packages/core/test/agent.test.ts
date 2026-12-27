@@ -740,7 +740,8 @@ const TALK = moments([-1, HELLO], [0, HELLO, ASKED, DOTS], [9_000, HELLO, ASKED,
  * A chat on the test's own clock: the message is sent, then the reply asserted. `page` says what is shown so many ms after the
  * message was sent (-1 before) and so many after the chat was opened. A model takes two seconds; the verifier goes by the words it
  * is shown, a reply being there once they say `Reply` (`replies` times, in a chat that had said so before), and points at the last block that says so, or at the one `around` names (its kind,
- * or `#` and its name; `null`: at nothing); its first `blind` looks do not see one, and it quotes all the page says, or `quote`. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
+ * or `#` and its name; `null`: at nothing); its first `blind` looks do not see one, and it quotes all the page says, or `quote`. Of a page that has no reply yet it names the lines that say
+ * `Making`: what that page says of its work. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
  * waits for it, and then does what the agent wants done `before` it, as the web engine does. The executor clicks Send and is done,
  * where no other `decisions` are given; the engine's own part of a `wait`, until the network is idle, takes `idle` ms, performed or replayed.
  * `unread`: while a model thinks about a step the page cannot be read, as one that is on its way to another address.
@@ -848,7 +849,8 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
         const words = request.prompt.split("Visible text:\n")[1] as string;
         const holds = words.split("Reply").length > (o.replies ?? 1) && seen.length > (o.blind ?? 0);
         const at = holds && o.around !== null ? { x: 300, y: 200 } : { x: -1, y: -1 };
-        return { holds, pending: !holds, evidence: holds ? (o.quote ?? words) : "", reasoning: holds ? "a reply is there" : "no reply yet", ...at } as T;
+        const works = words.split("\n").filter((line) => line.includes("Making")).join("\n");
+        return { holds, pending: !holds, evidence: holds ? (o.quote ?? words) : works, reasoning: holds ? "a reply is there" : "no reply yet", ...at } as T;
       },
     };
     const { store, data } = memoryStore(structuredClone(o.data ?? {}));
@@ -1005,6 +1007,35 @@ const pictures = (state: (percent: number) => string, gone = 20_000, made = gone
   return [...old, ["#today h2.day words", "Today"], ...(since < gone ? cardsOf(["slot1", "slot2"], state(Math.min(99, 5 + 9 * Math.floor(since / 2_000)))) : since < made ? [] : cardsOf(["made1", "made2"], "Reply"))];
 };
 const CAPTION = (percent: number): string => `Making your picture... ${percent}%`;
+/** What the made pictures are recorded by. */
+const MADE = 'appeared: 1 × img picture, 2 before; gone: "Making your picture"';
+
+test("where the page that waited has as many blocks as the one with the result, the proof says which of its words are gone: what the verifier named of the page's work while it waited, without its numbers", async () => {
+  // 0.44.0 recorded the heading the verifier quoted, which had come with the click: every later run passed 50 ms after it, with nothing made.
+  const walk = await chat(pictures(CAPTION), { around: "img picture", quote: "Today" });
+  assert.deepEqual([walk.ended, walk.evidence], ["passed", MADE]);
+  assert.equal(walk.reports.at(-1), `omniqa: verified step 2 (${JSON.stringify(REPLY)}): ${MADE} (${walk.looks.length} model calls)`);
+  assert.doesNotMatch(walk.evidence!, /Today|%|\d\d/, "nothing the page showed while it waited and shows still, and none of its numbers");
+  // The verifier is asked for those words, where the page is counted.
+  assert.match(walk.looks[0]!.system, /\nWhile the claim does not hold and pending is true, evidence is instead what the page says of still working on it, /);
+  assert.match((walk.looks[0]!.schema.properties as Record<string, { description: string }>).evidence!.description, /while pending, the page's own words for still working on it/);
+  // A reply that takes the place of a line which says that it is being written: no block came with it, and the line is gone.
+  const inPlace = await chat(moments([-1, HELLO], [0, HELLO, ASKED, inReply("Making a reply...")], [9_000, HELLO, ASKED, inReply("Reply")]));
+  assert.equal(inPlace.evidence, 'appeared: 1 × div words left, 1 before; gone: "Making a reply"');
+  // Words that hold a secret are none to keep: redacted they would never be on a page again, and nothing would be waited for.
+  const secret = await chat(moments([-1, HELLO], [0, HELLO, ASKED, inReply("Making a reply for demo@shop.test")], [9_000, HELLO, ASKED, inReply("Reply")]), { redact });
+  assert.equal(secret.evidence, "Hello\nDo you ship?\nReply");
+});
+
+test("a later run waits for the words to go as for the block to come, and asks no model: it passes neither while the page says that it is working nor on a page between that says nothing and has no result yet", async () => {
+  const replay = (shown: Parameters<typeof chat>[0]) => chat(shown, { data: talked(MADE), explore: false, around: "img picture" });
+  const passed = await replay(pictures(CAPTION));
+  assert.deepEqual([passed.ended, passed.looks.length, Math.floor(passed.at), passed.evidence], ["passed", 0, 24, MADE], `at ${passed.at} s: a second after the pictures`);
+  const [stale, how] = [`recording stale at step 2 (${JSON.stringify(REPLY)}): `, " within 180 s; run with --heal or --allow-explore staging"];
+  assert.equal((await replay(pictures(CAPTION, Infinity))).ended, `${stale}"Making your picture" did not go${how}`);
+  assert.equal((await replay(pictures(CAPTION, 20_000, Infinity))).ended, `${stale}no new img picture came${how}`);
+});
+
 test("a quote the page showed while its result was awaited is not recorded where nothing else proves the result: a replay would pass on those words without it, so every run asks the model and says why", async () => {
   const step = `step 2 (${JSON.stringify(REPLY)})`;
   const unkept = `omniqa: nothing recorded for ${step}: the page showed "Today" while the result was still awaited, and a replay would pass on those words without it; every run asks the model, until the claim names what the page shows only once the result is there`;
@@ -1013,6 +1044,9 @@ test("a quote the page showed while its result was awaited is not recorded where
   // The cards say a number and nothing else: no words that could be gone.
   const wordless = await chat(pictures((percent) => `${percent}%`), { around: "img picture", quote: "Today" });
   assert.deepEqual([wordless.ended, wordless.evidence, wordless.reports.slice(-2)], ["passed", undefined, lines(wordless)]);
+  // The cards said another thing between the verifier's looks, which it never named: the words it did name are gone on that page too, and a run would pass on it.
+  const renamed = await chat(pictures((percent) => (percent < 50 ? CAPTION(percent) : "Almost there")), { around: "img picture", quote: "Today" });
+  assert.deepEqual([renamed.ended, renamed.evidence, renamed.reports.slice(-2)], ["passed", undefined, lines(renamed)]);
   // The pictures were there at the verifier's first look, a second and a half after the click: no look found the claim not to hold, and the page that had stood still meanwhile said the words.
   const quick = await chat(pictures(CAPTION, 1_500, 1_500), { around: "img picture", quote: "Today" });
   assert.deepEqual([quick.ended, quick.evidence, quick.looks.length, quick.reports.slice(-2)], ["passed", undefined, 1, lines(quick)]);
@@ -1031,6 +1065,24 @@ test("a quote the page showed while its result was awaited is not recorded where
   const kept = await chat(pictures((percent) => `${percent}%`), { data: talked(early), firstRun: true, around: null, quote: "Today" });
   const stays = unkept.replace(/every run .*$/, "what is recorded came before the result on this run and stays, so a later run passes on it: word the claim for what the page shows only once the result is there");
   assert.deepEqual([kept.ended, kept.evidence, kept.reports.slice(-2)], ["passed", early, [stays, lines(kept)[1]]]);
+});
+
+test("the words of a recorded proof are held against a later run's pages like those its own verifier names: a first run that saw the claim denied and then proven on the page the proof came on keeps the proof, and a proof whose blocks come no more is made anew with them", async () => {
+  const step = `step 2 (${JSON.stringify(REPLY)})`;
+  // The look at the page the proof came on found no result, and the next look at the same page did. No look of this run saw the
+  // page at work, so none named its words: without the recorded ones no proof was made, and the quote took its place or nothing did.
+  const twice = await chat(pictures(CAPTION), { data: talked(MADE), firstRun: true, around: "img picture", blind: 1, quote: "Today" });
+  assert.deepEqual([twice.ended, twice.evidence, twice.looks.length, twice.reports.filter((line) => line.includes(" step 2 "))], ["passed", MADE, 2, [`omniqa: verified ${step}: ${MADE} (2 model calls)`]]);
+  // A proof that asks for more pictures than come: the verifier looks once the assert's time is up, when the page says nothing of
+  // its work any more, and the proof is made anew by the words the recording has.
+  const more = MADE.replace("1 ×", "3 ×");
+  const healed = await chat(pictures(CAPTION), { data: talked(more), around: "img picture", quote: "Today" });
+  assert.deepEqual([healed.ended, healed.evidence, healed.looks.length], ["passed", MADE, 1]);
+  assert.equal(healed.reports.at(-1), `omniqa: re-verified ${step}: evidence ${JSON.stringify(more)} -> ${JSON.stringify(MADE)} (a reply is there; 1 model call)`);
+  // Words the recording has that no page of this run said are none of the new proof's.
+  const other = MADE.replace("Making your picture", "Drawing it");
+  const unsaid = await chat(pictures(CAPTION), { data: talked(other.replace("1 ×", "3 ×")), around: "img picture", quote: "Today" });
+  assert.deepEqual([unsaid.ended, unsaid.evidence], ["passed", other.replace("1 ×", "3 ×")], "no page that waited said them: no proof, and what is recorded stays");
 });
 
 /** A chat that keeps what it said: the reply of the run before stands there, and the reply to come says the same, `reply` ms after the message. One that is still loading shows the earlier reply only `loaded` ms after it was opened. */
