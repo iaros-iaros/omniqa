@@ -1588,11 +1588,16 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     ms: number;
   }
 
-  /** One run of a draft's test on a device; the report of the writer's own device keeps the name it had, another device's ends with its name. On another device nobody has walked the case: the run is told so (OMNIQA_FIRST_RUN) and records that device's own actions where the walked ones do not fit. */
+  /**
+   * One run of a draft's test on a device; the report of the writer's own device keeps the name it had, another device's ends with
+   * its name. The run is told that it is the test's first there (OMNIQA_FIRST_RUN): on another device than the writer's nobody has
+   * walked the case, and it records that device's own actions where the walked ones do not fit; on each, what an assert that
+   * waits recorded as having appeared is looked at once, since this run is faster than the walk.
+   */
   async function runOn(device: string, c: PlanCase, d: Draft): Promise<{ error?: string; calls: number }> {
     const report = join(cwd, "test-results", `omniqa-write-${c.id}${device === project ? "" : `-${device}`}.json`);
     await rm(report, { force: true });
-    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, ...(device === project ? {} : { OMNIQA_FIRST_RUN: "1" }) }, (line) => progress(`first run: ${line}`));
+    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, OMNIQA_FIRST_RUN: "1" }, (line) => progress(`first run: ${line}`));
     let json: JsonReport;
     try {
       json = JSON.parse(await readFile(report, "utf8")) as JsonReport;

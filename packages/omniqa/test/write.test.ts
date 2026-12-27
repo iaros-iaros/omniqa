@@ -2404,11 +2404,13 @@ check.onclick = () => setTimeout(() => {
   models.script("write-tests", [decide("list_tests", {}), decide("open_session", {}), decide("do", { intent: STOCK }), decide("do", { intent: CHECK }), decide("assert", { claim: SHOWN, timeout: 20_000 }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "do", value: STOCK }, { kind: "do", value: CHECK }, { kind: "assert", value: SHOWN, timeout: 20_000 }] }), done("written")]);
   // The date takes the page below the buttons on both devices: this point of the screenshot is in it.
   const seen = { holds: true, evidence: "Arrives on Sunday", reasoning: "the date is there", x: 200, y: 200 };
-  models.script("verifier", [seen, seen]);
+  // The session's walk, the desktop's first run, which looks once at what the walk recorded as appeared, and the phone's.
+  models.script("verifier", [seen, seen, seen]);
   models.script("review-tests", [approve]);
   const written = await runCli(["write", "--case", "shop-1"], own);
   models.script("verifier", []);
   assert.equal(written.code, 0, written.stdout + written.stderr);
+  assert.match(written.stdout, /; first run passed on desktop and mobile \(3 model calls\); /, "one look of the verifier's on the desktop, at the block its walk recorded, and the phone's own two");
   const facts = models.lastPrompt("review-tests").split("\n");
   assert.deepEqual(facts.slice(facts.indexOf("Recorded steps (tests/__recordings__/dev/e2e/shop.json):") + 1), [
     '1. do "click \\"In stock\\"": click button "In stock"',
