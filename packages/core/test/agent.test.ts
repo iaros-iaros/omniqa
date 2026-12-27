@@ -992,6 +992,47 @@ test("where the page gives no block to count, the words are the evidence as ever
   assert.deepEqual(alone.data.t![stepKey(0, REPLY)], { claim: REPLY, evidence: words });
 });
 
+/**
+ * A page that makes pictures, as one did on which an assert passed without its result: two pictures stand there, and a click shows
+ * the heading of today's under them and two cards, a picture each that says how far it is (`state`, by its percent, another every
+ * two seconds). The cards go `gone` ms after the click and the two pictures come `made` ms after it: a moment later, as there. The
+ * page that waited has as many new pictures as the one with the result, so no count tells the two apart.
+ */
+const cardsOf = (names: string[], says: string): Shown => names.map((name) => [`#${name} figure.card picture`, ["img picture"], ["p.state words", says]]);
+const pictures = (state: (percent: number) => string, gone = 20_000, made = gone + 3_000) => (since: number): Shown => {
+  const old: Shown = ["old1", "old2"].map((name) => [`#${name} figure.card picture`, ["img picture"]]);
+  if (since < 0) return old;
+  return [...old, ["#today h2.day words", "Today"], ...(since < gone ? cardsOf(["slot1", "slot2"], state(Math.min(99, 5 + 9 * Math.floor(since / 2_000)))) : since < made ? [] : cardsOf(["made1", "made2"], "Reply"))];
+};
+const CAPTION = (percent: number): string => `Making your picture... ${percent}%`;
+test("a quote the page showed while its result was awaited is not recorded where nothing else proves the result: a replay would pass on those words without it, so every run asks the model and says why", async () => {
+  const step = `step 2 (${JSON.stringify(REPLY)})`;
+  const unkept = `omniqa: nothing recorded for ${step}: the page showed "Today" while the result was still awaited, and a replay would pass on those words without it; every run asks the model, until the claim names what the page shows only once the result is there`;
+  /** The run's last two lines: that nothing is recorded and why, then the line of any assert that held. */
+  const lines = (run: { looks: unknown[] }) => [unkept, `omniqa: verified ${step}: "Today" (${run.looks.length} model call${run.looks.length === 1 ? "" : "s"})`];
+  // The cards say a number and nothing else: no words that could be gone.
+  const wordless = await chat(pictures((percent) => `${percent}%`), { around: "img picture", quote: "Today" });
+  assert.deepEqual([wordless.ended, wordless.evidence, wordless.reports.slice(-2)], ["passed", undefined, lines(wordless)]);
+  // The pictures were there at the verifier's first look, a second and a half after the click: no look found the claim not to hold, and the page that had stood still meanwhile said the words.
+  const quick = await chat(pictures(CAPTION, 1_500, 1_500), { around: "img picture", quote: "Today" });
+  assert.deepEqual([quick.ended, quick.evidence, quick.looks.length, quick.reports.slice(-2)], ["passed", undefined, 1, lines(quick)]);
+  // A recording whose words are gone is left as it is: nothing was healed, and the line of a heal is not said.
+  const stale = await chat(pictures((percent) => `${percent}%`), { data: talked("Yesterday"), around: "img picture", quote: "Today" });
+  assert.deepEqual([stale.ended, stale.evidence, stale.reports], ["passed", "Yesterday", lines(stale)]);
+  // Words that came with the result are recorded as ever, and a heal by them is a heal.
+  const healed = await chat(TALK, { data: talked("Reply: on Mondays"), around: null });
+  assert.deepEqual([healed.ended, healed.evidence, healed.reports], ["passed", "Hello\nDo you ship?\nReply: on Sundays", [`omniqa: re-verified ${step}: evidence "Reply: on Mondays" -> "Hello\\nDo you ship?\\nReply: on Sundays" (a reply is there; 1 model call)`]]);
+  // Where nothing is counted (a native app) the pages the verifier looked at are known all the same.
+  const native = await chat(pictures((percent) => `${percent}%`), { counts: false, quote: "Today" });
+  assert.deepEqual([native.ended, native.evidence, native.reports.slice(-2)], ["passed", undefined, lines(native)]);
+  // A test's first run on which the recorded proof came before the result (a card to come is a picture too), and the verifier
+  // shows no block for the result: the proof stays, as there is nothing to put in its place, and the line says what a later run does.
+  const early = "appeared: 1 × img picture, 2 before";
+  const kept = await chat(pictures((percent) => `${percent}%`), { data: talked(early), firstRun: true, around: null, quote: "Today" });
+  const stays = unkept.replace(/every run .*$/, "what is recorded came before the result on this run and stays, so a later run passes on it: word the claim for what the page shows only once the result is there");
+  assert.deepEqual([kept.ended, kept.evidence, kept.reports.slice(-2)], ["passed", early, [stays, lines(kept)[1]]]);
+});
+
 /** A chat that keeps what it said: the reply of the run before stands there, and the reply to come says the same, `reply` ms after the message. One that is still loading shows the earlier reply only `loaded` ms after it was opened. */
 const SAID = "Reply: on Sundays";
 const repeating = (reply: number, loaded = 0) => (since: number, now: number): Shown => {
@@ -1008,10 +1049,11 @@ test("words the page showed before the step, and shows still when the assert beg
     const run = await chat(repeating(reply), { data, explore: false });
     assert.deepEqual([run.ended, run.looks.length, run.at < 1], [`recording stale at ${step}: ${stood}; run with --heal or --allow-explore staging`, 0, true], `a reply after ${reply} ms, at ${run.at} s`);
   }
-  // Where a model may be asked, it looks until the reply is there, and the recording is its to write again.
+  // Where a model may be asked, it looks until the reply is there. This one quotes all the page says, and the page said each line of
+  // it while the reply was awaited, the reply's too: recorded, as up to 0.44.0, it passed on the next run the moment the message was sent.
   const asked = await chat(repeating(9_000), { data, around: null, replies: 2 });
-  assert.deepEqual([asked.ended, asked.looks.length > 1, asked.at >= 9], ["passed", true, true], `at ${asked.at} s, ${asked.looks.length} looks`);
-  assert.match(asked.reports.at(-1)!, /^omniqa: re-verified step 2 \("a reply to the message appeared"\): evidence "Reply: on Sundays" -> /);
+  assert.deepEqual([asked.ended, asked.looks.length > 1, asked.at >= 9, asked.evidence], ["passed", true, true, SAID], `at ${asked.at} s, ${asked.looks.length} looks`);
+  assert.deepEqual(asked.reports.map((line) => line.split(" step 2 ")[0]), ["omniqa: nothing recorded for", "omniqa: verified"]);
   // A verifier that quotes the recorded words once more has healed nothing: the recording stands, and the line says what a first run says.
   const same = await chat(repeating(9_000), { data, around: null, replies: 2, quote: SAID });
   assert.deepEqual([same.ended, same.evidence, same.reports.at(-1)], ["passed", SAID, `omniqa: verified ${step}: ${JSON.stringify(SAID)} (${same.looks.length} model calls)`]);
@@ -1062,10 +1104,10 @@ test("an assert without a timeout asks and answers what it always did, and a pro
   assert.deepEqual([taken.evidence, taken.at < 5], ["Hello\nReply", true]);
 });
 
-test("a block that had come on a page which the verifier found not to prove the claim proves nothing, and the words are the evidence; a verifier that was wrong about the page the claim holds on says nothing against the block", async () => {
-  // The reply was there when the verifier saw none, and the claim held once a button stood beside it: a run would pass on the reply's block without the button.
+test("a block that had come on a page which the verifier found not to prove the claim proves nothing, and nor do the words that page said; a verifier that was wrong about the page the claim holds on says nothing against the block", async () => {
+  // The reply was there when the verifier saw none, and the claim held once a button stood beside it: a run would pass on the reply's block without the button, and on its words as well.
   const beside = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [1_000, HELLO, ASKED, inReply("Reply")], [7_000, HELLO, ASKED, inReply("Reply"), ["button.copy"]]), { blind: 1 });
-  assert.deepEqual([beside.evidence, beside.looks.length], ["Hello\nDo you ship?\nReply", 3]);
+  assert.deepEqual([beside.evidence, beside.looks.length, beside.reports.at(-2)!.split(" step 2 ")[0]], [undefined, 3, "omniqa: nothing recorded for"]);
   // A verifier that was wrong about a page that has not changed since says nothing against the proof.
   const wrong = await chat(moments([-1, HELLO], [0, HELLO, ASKED], [1_000, HELLO, ASKED, inReply("Reply")]), { blind: 1 });
   assert.deepEqual([wrong.evidence, wrong.looks.length], ["appeared: 1 × div words left, 1 before", 2]);
