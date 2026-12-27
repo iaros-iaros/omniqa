@@ -530,16 +530,18 @@ export const seen = (() => {
     if (by) d.item.as = mine.as;
     // An executor answers now and then that "the last message" or "the second to last" counts from the start, and an answer that
     // is asked again another end than the first one said. So one end alone is kept only where the other could not be meant: the
-    // first item counted from the start, and any other counted from the end, which no executor was seen to say of a step that
-    // counts from the start. Every other place keeps both counts, for a lookup to refuse where they point at two items: the item
-    // the step is planned on then, on a list of another length, shows which count was meant (`settled`, in core). An only item
-    // is its list's first and its last, and is kept as it was said to count.
-    // ponytail: so "the second message", "the fourth message" of exactly four and "the first project" after a tile that makes a
-    // new one are planned again the first time their list is longer or shorter. The step's own words (a number or "first"
-    // against "last", "newest", "latest") would tell which count is meant, if that one plan is one too many.
+    // first item of several counted from the start, and an item counted from the end that is not the first of several, which no
+    // executor was seen to say of a step that counts from the start. Every other place keeps both counts, for a lookup to refuse
+    // where they point at two items: the item the step is planned on then, on a list of another length, shows which count was
+    // meant (`settled`, in core). An only item is its list's first and its last, and "the last message" of one is said to count
+    // from the start as the last of several is: it keeps both counts too.
+    // ponytail: so "the second message", "the fourth message" of exactly four and "the first project" of an account that has
+    // one, or after a tile that makes a new one, are planned again the first time their list is longer or shorter. The step's
+    // own words (a number or "first" against "last", "newest", "latest") would tell which count is meant, if that one plan is
+    // one too many.
     const several = its.items.length > 1, first = its.index === 0;
     if (by === 'end') d.item.from = several && first ? 'both' : 'end';
-    else if (by && several && !first) d.item.from = 'both';
+    else if (by && !(several && first)) d.item.from = 'both';
     return d;
   }
 
@@ -547,8 +549,9 @@ export const seen = (() => {
    * What is kept of an element when a step is recorded; null for an element that is no control of the page as a user sees it.
    * `o.by`: the step's words name a place, counted from the start of a list (`place`: the first) or from its end (`end`: the last),
    * so the item of its list is what a lookup goes by, whatever stands there reads, and null where it is in none. One end alone is
-   * kept of the first item counted from the start and of any other counted from the end; every other place of several keeps both
-   * counts. An only item is a list of one where the page marks it as an item.
+   * kept of the first item of several counted from the start and of any other item counted from the end; every other place keeps
+   * both counts, an only item's that was said to count from the start among them. An only item is a list of one where the page
+   * marks it as an item.
    * Left to itself, an element is found by its words, and by the item it is in (`by: "item"`) only where its words do not find it
    * again on the page as it is and its item does: one of many controls without a word that look the same. The item of its list is
    * kept either way: it says where an element stood once its words have changed.

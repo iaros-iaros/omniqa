@@ -486,7 +486,7 @@ test("a place counted from the end of its list is the item as far from the last 
   assert.equal(await found(remove), "found remove-barbara");
 });
 
-test("a place keeps both counts where its step's words may have counted from the other end, for an executor says now and then that `the second to last message` counts from the start: any item but the first that was said to count from the start, and the first of several that was said to count from the end. It is found while the two counts point at one item, and is a miss once they point at two; the first counted from the start and every other counted from the end keep that count alone, and an only item the count it was said to have", async () => {
+test("a place keeps both counts where its step's words may have counted from the other end, for an executor says now and then that `the second to last message` counts from the start: any item but the first that was said to count from the start, and the first of several that was said to count from the end. It is found while the two counts point at one item, and is a miss once they point at two; the first of several counted from the start and every other counted from the end keep that count alone. An only item is its list's first and its last: said to count from the start it keeps both counts too, and said to count from the end that count alone", async () => {
   await messages("a", "b", "c", "d");
   const [last, third, first] = [await seenOf("[data-is=d]", { by: "place" }), await seenOf("[data-is=c]", { by: "place" }), await seenOf("[data-is=a]", { by: "place" })];
   assert.deepEqual([last.item?.from, third.item?.from, first.item?.from], ["both", "both", undefined]);
@@ -513,29 +513,37 @@ test("a place keeps both counts where its step's words may have counted from the
   assert.deepEqual([second.item?.nth, second.item?.of, second.item?.from], [2, 2, "both"]);
   await afterNew("b", "a");
   assert.equal(await found(second), "its list has 3 items, 2 when recorded");
-  // The only item of a list is its first and its last: it is kept as it was said to count, and a second item decides which it was.
+  // The only item of a list is its first and its last, and `the last message` of one is said to count from the start as the last
+  // of several is: it keeps both counts, and is a miss once a second message has come. Said to count from the end, it is the last.
   await messages("a");
   const [only, onlyLast] = [await seenOf("[data-is=a]", { by: "place" }), await seenOf("[data-is=a]", { by: "end" })];
-  assert.deepEqual([only.item?.from, onlyLast.item?.from], [undefined, "end"]);
+  assert.deepEqual([only.item?.nth, only.item?.of, only.item?.from, onlyLast.item?.from], [1, 1, "both", "end"]);
+  assert.deepEqual([await found(only), await found(onlyLast)], ["found a", "found a"]);
+  await messages("x");
+  assert.deepEqual([await found(only), await found(onlyLast)], ["found x", "found x"], "another only message");
   await messages("a", "b");
-  assert.deepEqual([await found(only), await found(onlyLast)], ["found a", "found b"]);
+  assert.deepEqual([await found(only), await found(onlyLast)], ["its list has 2 items, 1 when recorded", "found b"]);
+  // The one count a plan on the two has left it: the first of them, or the last.
+  assert.deepEqual([await found(fromItsStart(only)), await found({ ...only, item: { ...only.item, from: "end" } } as Seen)], ["found a", "found b"]);
 });
 
-test("an only item is a list of one to a step that names a place, where the page itself says that it is an item of a list: of the two that stand there later, the place is the first or the last as the step counts; a lone block of plain elements has no place, and what is kept by words keeps no item of one", async () => {
+test("an only item is a list of one to a step that names a place, where the page itself says that it is an item of a list: of the two that stand there later, the place is the last where the step counts from the end, and the first or the last where it was said to count from the start, which a plan on the two settles; a lone block of plain elements has no place, and what is kept by words keeps no item of one", async () => {
   /** A page with one list of projects, named `a`, `b`… */
   const projects = (...all: string[]) => page.setContent(`<main><h2>Projects</h2><ul>${all.map((is) => `<li><a href="/p/${is}" data-is="${is}">Project ${is}</a></li>`).join("")}</ul></main>`);
   await projects("a");
   const [first, last, named] = [await seenOf("[data-is=a]", { by: "place" }), await seenOf("[data-is=a]", { by: "end" }), await seenOf("[data-is=a]")];
-  assert.deepEqual([first.name, first.by, first.item], ["Project a", "place", { nth: 1, of: 1, lists: 1, row: 1, as: "item", after: "", before: "", under: "Projects", in: "main" }]);
+  assert.deepEqual([first.name, first.by, first.item], ["Project a", "place", { nth: 1, of: 1, lists: 1, row: 1, as: "item", after: "", before: "", under: "Projects", in: "main", from: "both" }]);
   assert.deepEqual([last.by, last.item], ["place", { ...first.item, from: "end" }]);
   // Kept by its words it is in no list, as before: only a place counts one item as a list.
   assert.deepEqual([named.by, named.item], [undefined, undefined]);
   assert.deepEqual([await found(first), await found(last), await found(named)], ["found a", "found a", "found a"]);
-  // A second project: the first is the new one where it was put before the old one, the last where it was put after it.
+  // A second project in the same list: the one said to count from the start may be either of the two, until a plan on them has
+  // left it one count (`start`); the last is the new one where that was put after the old one.
+  const start = fromItsStart(first);
   await projects("b", "a");
-  assert.deepEqual([await found(first), await found(last), await found(named)], ["found b", "found a", "found a"], "a new first project");
+  assert.deepEqual([await found(first), await found(start), await found(last), await found(named)], ["its list has 2 items, 1 when recorded", "found b", "found a", "found a"], "a new first project");
   await projects("a", "b");
-  assert.deepEqual([await found(first), await found(last), await found(named)], ["found a", "found b", "found a"], "a new last project");
+  assert.deepEqual([await found(first), await found(start), await found(last), await found(named)], ["its list has 2 items, 1 when recorded", "found a", "found b", "found a"], "a new last project");
   // The page says it in four ways: a list's `li`, a row of a table's body, and the roles of a list's item and of a row of a table or a grid.
   const marked: [string, (...all: string[]) => string][] = [
     ["an li of an ol", (...all) => `<ol>${all.map((is) => `<li><button data-is="${is}">Open ${is}</button></li>`).join("")}</ol>`],
@@ -548,7 +556,7 @@ test("an only item is a list of one to a step that names a place, where the page
     const only = await page.locator("[data-is=a]").seen({ by: "place" });
     assert.deepEqual([only?.by, only?.item?.nth, only?.item?.of], ["place", 1, 1], what);
     await page.setContent(`<main><h2>Orders</h2>${list("b", "a")}</main>`);
-    assert.equal(await found(only as Seen), "found b", what);
+    assert.deepEqual([await found(only as Seen), await found(fromItsStart(only as Seen))], ["its list has 2 items, 1 when recorded", "found b"], what);
   }
   // The one row of a table's head is no item of its body, and a row is one only inside a table or a grid.
   await page.setContent(`<main>${(marked[1] as (typeof marked)[number])[1]("a")}<div><div role="row"><button data-is="alone">Open</button></div></div></main>`);
@@ -569,10 +577,12 @@ const blocks = (...all: [string, string[]][]) => page.setContent(`<main>${all.ma
 test("a list of one is the nearest that the page marks, whatever the blocks around it hold: not the side bar and the content of a page, nor the sections of one project and of one team; the price is that cards with one link in a list each look the same, and a place on one stays with its card", async () => {
   // The side bar and the content are two blocks that hold links, until the list has two items of its own.
   await shell("a");
-  const [first, last] = [await seenOf("[data-is=a]", { by: "place" }), await seenOf("[data-is=a]", { by: "end" })];
-  assert.deepEqual(first.item, { nth: 1, of: 1, lists: 1, row: 1, as: "item", after: "link New project", before: "", under: "Projects" });
+  const [either, last] = [await seenOf("[data-is=a]", { by: "place" }), await seenOf("[data-is=a]", { by: "end" })];
+  assert.deepEqual(either.item, { nth: 1, of: 1, lists: 1, row: 1, as: "item", after: "link New project", before: "", under: "Projects", from: "both" });
+  // The one count of it that a plan on a longer list leaves, from the start.
+  const first = fromItsStart(either);
   await shell("b", "a");
-  assert.deepEqual([await found(first), await found(last)], ["found b", "found a"]);
+  assert.deepEqual([await found(either), await found(first), await found(last)], ["its list has 2 items, 1 when recorded", "found b", "found a"]);
   await shell("a", "b");
   assert.deepEqual([await found(first), await found(last)], ["found a", "found b"]);
   // One project and one team, a section each: the first project is the first of the projects, whatever stands around them later.
@@ -580,7 +590,7 @@ test("a list of one is the nearest that the page marks, whatever the blocks arou
   const project = await seenOf("[data-is=a]", { by: "place" });
   assert.deepEqual([project.item?.of, project.item?.under], [1, "Projects"]);
   await blocks(["Projects", ["b", "a"]], ["Teams", ["t"]]);
-  assert.equal(await found(project), "found b", "a new first project");
+  assert.deepEqual([await found(project), await found(fromItsStart(project))], ["its list has 2 items, 1 when recorded", "found b"], "a new first project");
   await blocks(["Favourites", ["f"]], ["Projects", ["a"]], ["Teams", ["t", "u"]]);
   assert.equal(await found(project), "found a", "a section before it, and a second team");
   // The price: plans as cards, one link in a list in each, are the same page to it. `The first plan` is the only item of its

@@ -808,17 +808,20 @@ test("an action kept by its place from the start of a list that gets a new first
     assert.equal(await clicked(own), "Skylab");
   }));
 
-test("an action kept by its place on the only item of a list is done on what stands at that place once the list has two: the new first item, and the new last one where the step counts from the end", () =>
-  onLists(5_000, async (own, lists) => {
+test("an action kept by its place on the only item of a list: where the step counts from the end it is done on the new last item once the list has two; where its place was said to count from the start it is done on the only item of another day, and is a miss with nothing done once the list has two: the step may have meant the last one", () =>
+  onLists(1_500, async (own, lists) => {
     await showList(own, ["Apollo"]);
     const [first, last] = [await clickedByPlace(own, "Apollo", "place"), await clickedByPlace(own, "Apollo", "end")];
-    assert.deepEqual([first.seen?.by, first.seen?.item?.of, first.seen?.item?.from, last.seen?.by, last.seen?.item?.of, last.seen?.item?.from], ["place", 1, undefined, "place", 1, "end"]);
-    await showList(own, ["Skylab", "Apollo"]);
-    await lists.replay(first);
-    assert.equal(await clicked(own), "Skylab");
+    assert.deepEqual([first.seen?.by, first.seen?.item?.of, first.seen?.item?.from, last.seen?.by, last.seen?.item?.of, last.seen?.item?.from], ["place", 1, "both", "place", 1, "end"]);
     await showList(own, ["Apollo", "Skylab"]);
     await lists.replay(last);
     assert.equal(await clicked(own), "Skylab");
+    await showList(own, ["Gemini"]);
+    await lists.replay(first);
+    assert.equal(await clicked(own), "Gemini");
+    await showList(own, ["Skylab", "Apollo"]);
+    await assert.rejects(lists.replay(first), (e) => e instanceof ReplayMiss && e.message === "its list has 2 items, 1 when recorded");
+    assert.equal(await clicked(own), "");
   }));
 
 test("an action on the last item of a list whose place was said to count from the start is done on the item at that place while it is the last one, and is a miss with nothing done once the list has grown: the step may have meant the last one", () =>

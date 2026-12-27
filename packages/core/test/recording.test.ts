@@ -281,6 +281,7 @@ test("an action is said in a user's words: the element's role and words, the wor
   // One before the last that keeps both counts is said by both, as the last is: its step may have counted from either end.
   assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, nth: 3, from: "both" } } }), 'click link "Parking", item 3 and item 2 from the end of its list under "Messages"');
   assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, nth: 1, from: "both" } } }), 'click link "Parking", item 1 and item 4 from the end of its list under "Messages"');
+  assert.equal(describeAction({ verb: "click", seen: { ...LAST, item: { ...FOURTH, nth: 1, of: 1, from: "both" } } }), 'click link "Parking", item 1 and the last of its list under "Messages"');
   assert.equal(describeAction({ verb: "fill", seen: { role: "textbox", type: "input:email", name: "Email" }, value: "ada@example.com" }), 'fill textbox "Email" = "ada@example.com"');
   // For a reader that has to tell it from a look-alike: where it stands, too.
   assert.equal(describeSeen(PAY, true), 'button "Pay now" (under "Checkout", in main)');
@@ -393,6 +394,10 @@ test("a place that kept both counts is settled by the step planned on a list of 
   assert.deepEqual([endOf([at(4, 4, "both")], at(5, 5, "both")), endOf([at(4, 4, "both")], at(4, 5, "both"))], ["end", "start"]);
   // The first of four that was said to count from the end.
   assert.deepEqual([endOf([at(1, 4, "both")], at(1, 5, "both")), endOf([at(1, 4, "both")], at(2, 5, "both"))], ["start", "end"]);
+  // The only item of a list that was said to count from the start: of the two that stand there since, the plan acts on the first
+  // (whichever end its own answer names) or on the last; the second of three is neither.
+  const only = at(1, 1, "both");
+  assert.deepEqual([endOf([only], at(1, 2)), endOf([only], at(1, 2, "both")), endOf([only], at(2, 2, "both")), endOf([only], at(2, 3, "both"))], ["start", "start", "end", "both"]);
   // Nothing but the end changes, and the other actions of the step stay as they are.
   const scroll: Action = { verb: "scroll", value: "down" };
   assert.deepEqual(settled([scroll, third], [scroll, at(4, 5, "both"), scroll]), [scroll, at(4, 5, "end"), scroll]);
