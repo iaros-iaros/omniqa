@@ -137,6 +137,9 @@ export interface AssertEntry {
  * meanwhile and is gone again. A kind says what a user sees of a block (`div words left`, `showsOf`), and what is gone is `moving`:
  * whatever kept moving while the result was made (typing dots, a loader, the cursor of a reply being written). In a proof an
  * earlier version made, a kind is a block's markup, and the kinds that are gone are the loader's and the dots' own.
+ * Where the page that waited had as many blocks as the one with the result, and something on that one moves still, neither tells
+ * the two apart: what does is what the page said while it waited and says no more (`words`: "Making your picture..."). Those are
+ * the product's own words for its work, the same on every run, and none of the result's.
  */
 export interface Appeared {
   count: number;
@@ -144,6 +147,8 @@ export interface Appeared {
   /** How many of the kind the page had already when that step acted: a replay does the step on a page that is as far. Left out where it had none, and unknown in evidence written before it was kept. */
   before?: number;
   gone: string[];
+  /** What the page said while the result was made and says no more once it is there. Left out where nothing of the kind is kept. */
+  words?: string[];
 }
 
 export type Entry = DoEntry | AssertEntry;
@@ -450,13 +455,31 @@ const APPEARED = new RegExp(`^appeared: ([1-9]\\d*) × (${KIND})(?:, ([1-9]\\d*)
  */
 export const showsOf = (kind: string): "words" | "picture" | undefined => SHOWS.exec(kind)?.[1] as "words" | "picture" | undefined;
 
-/** What appeared as an assert's evidence: `appeared: 1 × div words left, 2 before; gone: moving`. */
-export const appearedText = ({ count, kind, before = 0, gone }: Appeared): string => `appeared: ${count} × ${kind}${before === 0 ? "" : `, ${before} before`}${gone.length === 0 ? "" : `; gone: ${gone.join(", ")}`}`;
+/**
+ * What appeared as an assert's evidence: `appeared: 1 × div words left, 2 before; gone: moving`. The words that are gone stand
+ * after the kinds, each quoted as JSON quotes a string (`; gone: moving, "Making your picture..."`): a kind begins with its tag,
+ * so what begins with a quote is words.
+ */
+export const appearedText = ({ count, kind, before = 0, gone, words = [] }: Appeared): string => {
+  const left = [...gone, ...words.map((one) => JSON.stringify(one))];
+  return `appeared: ${count} × ${kind}${before === 0 ? "" : `, ${before} before`}${left.length === 0 ? "" : `; gone: ${left.join(", ")}`}`;
+};
 
 /** The evidence `appearedText` wrote, read back, an earlier version's too; undefined for the words of a page. */
 export function readAppeared(evidence: string): Appeared | undefined {
   const [, count, kind, before, gone] = APPEARED.exec(evidence) ?? [];
-  return kind === undefined ? undefined : { count: Number(count), kind, ...(before === undefined ? {} : { before: Number(before) }), gone: gone?.match(new RegExp(KIND, "g")) ?? [] };
+  if (kind === undefined) return undefined;
+  const left = gone?.match(new RegExp(KIND, "g")) ?? [];
+  const words: string[] = [];
+  for (const one of left.filter((item) => item.startsWith('"'))) {
+    // A file written by hand may quote what JSON does not: no evidence of this kind then, and the page's words as any other.
+    try {
+      words.push(JSON.parse(one) as string);
+    } catch {
+      return undefined;
+    }
+  }
+  return { count: Number(count), kind, ...(before === undefined ? {} : { before: Number(before) }), gone: left.filter((one) => !one.startsWith('"')), ...(words.length === 0 ? {} : { words }) };
 }
 
 /** An assert's evidence as a line prints it: the page's words in quotes, what appeared as it is. */
