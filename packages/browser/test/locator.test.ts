@@ -242,6 +242,50 @@ test("`before` runs once the element takes the action and before the page hears 
   assert.equal(await page.locator("#size").evaluate((el: HTMLSelectElement) => el.value), "S", "nothing was chosen after the timeout");
 });
 
+/** An item of a list with a button that writes down which one it is. */
+const openItem = (is: string): string => `<li><button data-is="${is}" onclick="document.title = this.dataset.is">Open</button></li>`;
+
+test("`before` is given the very element the action is about to be done on: one that moves meanwhile stays the one, and where the page has put another in its place that one is found and given", async () => {
+  await page.goto("/second");
+  await page.setContent(`<ul>${openItem("one")}</ul>`);
+  const given: unknown[] = [];
+  /** Clicks the first button, where `then` is what the page does to its list between the first call and the click. */
+  const clickFirst = async (then: () => Promise<unknown>) => {
+    given.length = 0;
+    await page.locator("li:first-child button").click({ before: async (element) => given.push(await element.evaluate((el: HTMLElement) => el.dataset.is)) === 1 && then() });
+    return [...given, await page.title()];
+  };
+  assert.deepEqual(await clickFirst(() => page.evaluate((html: string) => document.querySelector("ul")?.insertAdjacentHTML("afterbegin", html), openItem("two"))), ["one", "one"]);
+  assert.deepEqual(await clickFirst(() => page.evaluate((html: string) => void ((document.querySelector("ul") as HTMLElement).innerHTML = html), openItem("three"))), ["two", "three", "three"]);
+});
+
+test("an element the page replaces while its caller's `before` runs is not the one acted on, whichever the action: the one in its place is found and given, and nothing goes to another field", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-replaced-"));
+  await writeFile(join(dir, "photo.png"), "png");
+  after(() => rm(dir, { recursive: true, force: true }));
+  await page.goto("/second");
+  type Options = { before: () => Promise<unknown> };
+  const control = page.locator("li > *");
+  for (const [what, html, act, then] of [
+    ["fill", "<input>", (o: Options) => control.fill("7", o), "7"],
+    ["selectOption", "<select><option>S</option><option>M</option></select>", (o: Options) => control.selectOption("M", o), "M"],
+    ["setInputFiles", '<input type="file">', (o: Options) => control.setInputFiles(join(dir, "photo.png"), o), "photo.png"],
+    ["press", "<input>", (o: Options) => control.press("7", o), "7"],
+    ["uncheck", '<input type="checkbox" checked>', (o: Options) => control.uncheck(o), "off"],
+    ["click", `<button onclick="this.value = 'clicked'">Go</button>`, (o: Options) => control.click(o), "clicked"],
+  ] as const) {
+    await page.setContent(`<input id="search" autofocus><ul><li>${html}</li></ul>`);
+    await page.locator("#search").evaluate((el: HTMLElement) => el.focus());
+    let calls = 0;
+    await act({ before: async () => ++calls === 1 && page.evaluate((again: string) => void ((document.querySelector("li") as HTMLElement).innerHTML = again), html) });
+    const state = await page.evaluate(() => {
+      const el = document.querySelector("li > *") as HTMLInputElement;
+      return [el.type === "file" ? el.files?.[0]?.name : el.type === "checkbox" ? (el.checked ? "on" : "off") : el.value, (document.getElementById("search") as HTMLInputElement).value];
+    });
+    assert.deepEqual([calls, ...state], [2, then, ""], what);
+  }
+});
+
 test("the call log of an action nobody asked anything before is Playwright's, line by line", async () => {
   await page.goto("/overlay");
   const message = await page.locator("#b").click({ timeout: 1_000 }).then(() => "clicked", (err: Error) => err.message);
@@ -515,6 +559,39 @@ test("check and uncheck time out under their own name and budget; a checked radi
   await assert.rejects(page.locator("#c").check({ timeout: 400 }), (e: Error) => e instanceof TimeoutError && first(e) === "locator.check: Timeout 400ms exceeded." && e.message.includes("- element is not enabled"));
   await assert.rejects(page.locator("#r").uncheck(), (e: Error) => first(e) === "locator.uncheck: Cannot uncheck radio button. Radio buttons can only be unchecked by selecting another radio button in the same group.");
   assert.equal(await page.locator("#r").isChecked(), true);
+});
+
+test("a tick and an untick are judged on the box they were made on, and made only where that one needs it: a page may move an item with its tick, take it away with it, or have put another in its place by then", async () => {
+  await page.goto("/second");
+  for (const on of [true, false]) {
+    /** The boxes `a`, `b` and `c`, the last one alone as the action wants it, on a page that does `answer` to the item of a box that changes. */
+    const show = (answer: string) => page.setContent(`<ul>${["a", "b", "c"].map((name) => `<li><input type="checkbox" name="${name}" ${(name === "c") === on ? "checked" : ""}></li>`).join("")}</ul>
+<script>document.querySelector("ul").addEventListener("change", ({ target }) => { const item = target.closest("li"); ${answer} });</script>`);
+    /** The boxes in order, one that is not as the action wants it with a question mark. */
+    const boxes = () => page.evaluate((wanted: boolean) => [...document.querySelectorAll("input")].map((box) => box.name + (box.checked === wanted ? "" : "?")).join(" "), on);
+    const what = on ? "check" : "uncheck";
+    const [top, named] = [page.locator("li:first-child input"), page.locator("input[name=a]")];
+    const refused = (e: Error) => e.message === `locator.${what}: Clicking the checkbox did not change its state`;
+    await show("item.parentElement.append(item);");
+    await top[what]({ timeout: 5_000 });
+    assert.equal(await boxes(), "b? c a", `${what}: moved to the end`);
+    await show("target.checked = !target.checked; item.parentElement.append(item);");
+    await assert.rejects(top[what]({ timeout: 5_000 }), refused);
+    assert.equal(await boxes(), "b? c a?", `${what}: refused, and moved to the end`);
+    await show("item.remove();");
+    const started = Date.now();
+    await named[what]({ timeout: 5_000 });
+    assert.equal(await boxes(), "b? c", `${what}: taken away`);
+    assert.ok(Date.now() - started < 3_000, `${what}: no wait for a box that is gone`);
+    // Drawn anew as the page keeps them: `a` is another element then, and as it was before the click.
+    await show("const list = item.parentElement, html = list.innerHTML; list.innerHTML = html;");
+    await assert.rejects(named[what]({ timeout: 5_000 }), refused);
+    // The page puts `c` in the place of `a` once `a` was found: it is as it should be, and a click would turn it round.
+    await show("");
+    let calls = 0;
+    await top[what]({ timeout: 5_000, before: async () => ++calls === 1 && page.evaluate(() => document.querySelector("li")?.replaceWith(document.querySelector("li:last-child") as Element)) });
+    assert.deepEqual([calls, await boxes()], [2, "c b?"], `${what}: another in its place`);
+  }
 });
 
 test("a radio or checkbox the page hides under its own label is clicked through that label; a link of the label and an overlay still intercept", async () => {

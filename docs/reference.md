@@ -1714,7 +1714,8 @@ id and no class name. Markup changes with every rework of a page; what a user go
 | `bare` | of a control without words: a digest of the picture it shows, how many show the same, and its number among those without words |
 | `between` | of a control that reads as others do, or has no words as others have none, where nothing beside it tells it from them: the texts around it that its step's words cover, those before it (`after`: it stands after them) and those after it (`before`), each no further away than the next control alike. They find nothing: they say whether the control found without them is still the step's (more on it below) |
 | `item` | the item of the list it is in: which item, which control in it, and where the list stands |
-| `by: "item"` | the element is the control of its kind in its item of its list, while that control still has no words (or reads as it did): kept of one of many controls without a word that show the same picture, where nothing else tells them apart |
+| `by: "item"` | the element is the control of its kind in its item of its list, while the list has as many items as it had and that control still has no words (or reads as it did): kept of one of many controls without a word that show the same picture, where nothing else tells them apart |
+| `by: "place"` | the element is whatever stands at its place in its list, whatever it reads: kept of a step whose words name a place (`open the first project`). `"from": "end"` in its `item`: that place counts from the end of the list (`open the last message`); `"from": "both"`: it may count from either, as the last item of several does where the step did not say `end`; its number, `nth`, counts from the start either way. `"as"`: the kind of list it was counted in, whose items are ones the page marks as items of a list (`item`), the controls themselves (`control`) or plain blocks that hold them (`block`) |
 | `frame` (beside `seen`) | each iframe on the way to it: what it is called (its `title` or `aria-label`) and which of its page's frames it is |
 
 A replay looks for the element on the page as it is, by these. Nothing is scored and no nearest match is taken: each rule
@@ -1728,8 +1729,84 @@ finds exactly one element or refuses.
 4. Without words: the one that shows its picture; where several show it, the one after the same named control, then the
    one between the same two; else its number among those without words, while they are as many as they were.
 5. By its item (`by: "item"`): the item at its number in the only list under its heading, or in the list between the same
-   two named controls; in that item, the control of its kind, while it has no words as the recorded one had none. One that
-   reads something now is another control (`the button at its place reads "Delete", and it had no words`).
+   two named controls, while that list has as many items as it had (`its list has 4 items, 3 when recorded`: with a new
+   first item every item is another); in that item, the control of its kind, while it has no words as the recorded one
+   had none. One that reads something now is another control (`the button at its place reads "Delete", and it had no
+   words`).
+6. By its place (`by: "place"`): the same item of the same list, and in it the control of its kind, whatever it reads.
+   Counted from the end (`"from": "end"`), that is the item as far from the last one as it was: recorded as the last of
+   four messages, it is the fifth of five. A list too short for it is a miss (`its list has 2 items, and it was item 3
+   from the end`). Counted from both (`"from": "both"`), it is that item while the two counts point at one, in a list as long as
+   it was, and a miss in any other (`its list has 5 items, 4 when recorded`). To a place, an only item that the page marks as
+   one (an `li`, a row of a table's body) is a list of one: a place recorded on it is found in the list of several that stands
+   there later, and the other way round. Its list is the nearest one whose items the page marks so, and the nearest blocks of
+   any kind where it marks none; the items are counted in the order a user sees them; a list of another kind than the
+   recorded one (`as`) is not its list (`0 lists where its list was, 1 when recorded`); and a heading that says how many its
+   list holds is the same heading under another number.
+   It is taken once the same element has stood at the place for half a second on end: a page fills its list item by item,
+   and the last one so far is not the last one. So such a step takes half a second longer on
+   a replay (a second after a recorded `wait`), and a list that does not stop changing within `missTimeout` is a miss (`its
+   list is still changing: nothing has stood at its place for 500 ms on end`). An item that comes later than that half second
+   is not waited for.
+   Where the page takes the element away before the action is done on it (it draws its list anew), what stands at the place
+   then is looked for in the same way, for the ten seconds an action has, and where none stays long enough the step is a
+   miss as well, with nothing done.
+   A tick or an untick is judged on the box it was made on, wherever the page moves that one with it (a thing that is done
+   goes to the end of its list), and not on the one that stands at the place by then.
+
+**A step that names a place.** `open the first project` means whichever project is first on the day of the run, and `open
+the project "Apollo"` means Apollo wherever it stands. The executor says which with every action on an element (`by`, one
+more field of the answer it already gives, so no call is added): `name`, or a place, counted from the start of its list
+(`place`: the first, the second) or from its end (`end`: the last, the second to last). The newest and the latest are
+places too, at the end of the list where the newest stand. A place is followed only where the step's words do not say
+what the element reads, or where several controls read the same (`click the first Open link`): a step that names its
+control by its words is never kept by its place, since a link put before that one would then be clicked in its place with
+nothing said. A replay by place asks no model. Under a `deny` list the very element it is about to act on is judged
+first, as a planned action's is: by its words, by the address it leads to and by what its Enter would send (`denied at
+step 1 ("open the first project"): recorded action 1 click link "Apollo", item 1 of its list under "Projects" is link
+"Delete all projects" today, which matches deny pattern "delete" for environment "prod"`).
+
+- **The last.** `open the last message` and `open the fourth message` name the same one of four, and the executor says now and
+  then of the last one that it counts from the start. So the last item of a list of two or more is kept from the end alone
+  only where the executor says so; where it says that the place counts from the start, both counts are kept. While the
+  list has as many items as it had, a replay takes the item that is the fourth and the last; once it is longer or shorter
+  they are two, and the step is planned again, never done on the one it may not have meant. The price is a step that did
+  mean its number, or `the first project` where the one project stands after a tile of its list that makes a new one (the
+  second of two): it is planned again on every list of another length. Record such a step on a longer list, or name the
+  item by what it reads.
+- **A list of one.** One project is a list too where the page itself says that it is an item of a list: an `li` of a
+  `ul` or an `ol`, a row of a table's body, an element with `role="listitem"`, or one with `role="row"` inside a table
+  or a grid role (a row of column headers is none). `open the first project` recorded on an account with one project then
+  opens the first of two on a later day, and `open the last project` the last of them. The only item is kept as the
+  executor said it counts, from the start or from the end: it is the first and the last. It is the nearest such list,
+  whatever the blocks around it hold: a side bar beside it, or the section of one team beside the section of one
+  project. The price is a page of cards that hold one link in a list each (`choose the first plan`), which looks the
+  same: the step is kept in its card's own list, and under a heading of its own that card is found again wherever it
+  stands, not the plan that is first on the day of the run. Name such a card by what it reads.
+- **The order a user sees.** A chat that is drawn from the bottom up holds its newest message first and shows it last. A
+  place is counted as the list is drawn: where every item stands above the one the page holds before it, or before it in
+  its line, the list is counted the other way round, and `open the last message` is the one at the bottom. A list drawn
+  from its end in several lines, and one whose items the page orders one by one (the `order` of a flex item), are counted
+  as the page holds them.
+- **The list the page marks.** A project's name and its owner are two links of one item, each in a block of its own.
+  `open the first project` counts the projects: its list is the nearest one whose items the page marks as items of a
+  list (the same marks as for a list of one), and the nearest blocks that hold a control each only where the page marks
+  none. The price is a page whose sections are the items of a list and hold cards of plain blocks: `open the second card`
+  is counted among the sections, and in its section the card is found by its words, or by its number among the section's
+  controls where no control reads so. Name such a card by what it reads.
+- **The kind of list.** A place keeps the kind of list it was counted in (`as`): items the page marks, the controls
+  themselves, or plain blocks that hold them. On a day with no project, the two links an empty page offers in the list's
+  place (`Create a project`, `Import`) are a list too, of another kind: the step is planned again, never done on `Create
+  a project`. The price is a product that draws the same list with other elements (a `ul` where blocks were): its step is
+  planned again once.
+- **A heading that counts.** `Messages (3)` is `Messages (4)` once a message has come. Where no list stands under the
+  recorded heading, the place is looked for under the same words with the count left out: a number in brackets, and a
+  number that is the length of its list (`3 messages`). `Top 10` over three items is no count, and under `Top 20` that
+  step is planned again.
+- **No list.** An element in no list has no such place and is kept by its words. A lone block built of plain elements
+  (the one card of a grid of `div`s) is no list of one: nothing on the page says that a second one would stand beside it.
+  Recorded on one such card, `open the first project` is not the first of two cards on a later run: the step opens the
+  card it was recorded on, by its words, or is planned again.
 
 **Rows that stand side by side.** In a list whose rows have no block around each
 (`Lamp $10 [Remove]  Chair $10 [Remove]  Desk $10 [Remove]`), nothing in the page ties a row's words to its control. The

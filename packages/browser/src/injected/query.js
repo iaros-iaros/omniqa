@@ -157,6 +157,8 @@ export function query(root, steps) {
         // One look at the document, whatever the scope: the element it finds counts where the scope holds it.
         const found = step.frame === true ? seen.findFrame(step.seen).el : seen.find(step.seen).el;
         next = found === null ? [] : scopes.some((s) => s.nodeType === 9 || s.contains(found)) ? [found] : [];
+        // Of a place, what stands there counts once it has stood there for a while.
+        if (step.still && !seen.stood(step.still, next[0])) next = [];
         break;
       }
       case 'held': {

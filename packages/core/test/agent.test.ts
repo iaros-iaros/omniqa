@@ -9,7 +9,7 @@ import type { Models, ModelRequest } from "../src/model.ts";
 import { converted, openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type Seen, type StoredEntry, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
-import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, verifierPrompt, type Agent, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
+import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, namesByPlace, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, verifierPrompt, type Agent, type AgentOptions, type Decision, type Engine, type Snapshot, type SnapshotElement } from "../src/agent.ts";
 import { pngWithMarkers } from "./png.ts";
 
 const el = (ref: string, role: string, name: string, extra: Partial<SnapshotElement> = {}): SnapshotElement => ({ ref, role, name, ...extra });
@@ -17,7 +17,7 @@ const page = (elements: SnapshotElement[], text = ""): Snapshot => ({ url: "http
 /** The rows of the element table in a prompt. */
 const tableOf = (prompt: string): string[] => prompt.split("\n").filter((line) => /^e\d+ \| /.test(line));
 /** A decision as the executor answers it: with a ref, at (10, 10), inside every fake screenshot; without one, at -1. */
-const d = (verb: Decision["verb"], ref = "", value = "", reason = "because", at = ref === "" ? { x: -1, y: -1 } : { x: 10, y: 10 }): Decision => ({ verb, ref, value, reason, ...at });
+const d = (verb: Decision["verb"], ref = "", value = "", reason = "because", at = ref === "" ? { x: -1, y: -1 } : { x: 10, y: 10 }): Decision => ({ verb, ref, value, reason, by: "name", ...at });
 
 /** The fake engines' screenshot: a blank 1280 × 720 PNG. */
 const SHOT = pngWithMarkers(1280, 720).toString("base64");
@@ -1997,7 +1997,7 @@ test("the verifier is told that the screenshot decides for quotes of page text, 
 });
 
 test("the decision carries the point where the executor sees its element, and the executor is told that rows that read the same say where they are and that an unseen element calls for a scroll or blocked", () => {
-  assert.deepEqual(DECISION_SCHEMA.required, ["verb", "ref", "value", "x", "y", "reason"]);
+  assert.deepEqual(DECISION_SCHEMA.required, ["verb", "ref", "value", "x", "y", "by", "reason"]);
   assert.deepEqual([DECISION_SCHEMA.properties?.x?.type, DECISION_SCHEMA.properties?.y?.type], ["integer", "integer"]);
   assert.match(EXECUTOR_SYSTEM, /\nPoints: the screenshot shows where things are\. Rows that read the same \(the same words, or none: a control without words is a row that says its kind twice, `button \| button`\) are different controls: each of them also says where its element is \(`at x, y`: its centre in the screenshot's pixels\), so that you can tell which row is the control you see\. An action on an element \(click, fill, select, check, upload, and press with a ref\) also answers x and y, the centre of that element as you see it in the screenshot/);
   assert.match(EXECUTOR_SYSTEM, /An element you cannot see in the screenshot calls for a scroll or for blocked, never for a guessed point\./);
@@ -2718,9 +2718,11 @@ const seenOf = (snapshot: Snapshot, ref: string): Seen => {
 /**
  * An engine that keeps what a user sees. `find` is its lookup, the row a recorded action's element is on a page: by its role and
  * its words, and of an earlier version's action by the words of its fingerprint. A replay misses where it finds none, and answers
- * an earlier version's action as it is kept now. Pages advance one state per action.
+ * an earlier version's action as it is kept now; `rowIn` is what it says of the element it is about to act on. Pages advance one
+ * state per action.
  */
-function seenEngine(pages: Snapshot[], find: (action: Action, snapshot: Snapshot) => SnapshotElement | undefined = (action, snapshot) => snapshot.elements.find((e) => (action.seen !== undefined ? e.role === action.seen.role && e.name === action.seen.name : e.name === action.fingerprint?.text))) {
+type Find = (action: Action, snapshot: Snapshot) => SnapshotElement | undefined;
+function seenEngine(pages: Snapshot[], find: Find = (action, snapshot) => snapshot.elements.find((e) => (action.seen !== undefined ? e.role === action.seen.role && e.name === action.seen.name : e.name === action.fingerprint?.text)), rowIn = find) {
   let current = 0;
   const replayed: Action[] = [];
   const at = () => pages[Math.min(current, pages.length - 1)] as Snapshot;
@@ -2730,15 +2732,23 @@ function seenEngine(pages: Snapshot[], find: (action: Action, snapshot: Snapshot
     async perform(decision, snapshot) {
       const action: Action = { verb: decision.verb as Verb };
       if (decision.ref !== "") action.seen = seenOf(snapshot, decision.ref);
+      // Asked for its place, it keeps the item its row is, and that it counts from the end where it was asked so: every page of these tests is one list.
+      const nth = snapshot.elements.findIndex((e) => e.ref === decision.ref) + 1;
+      if (action.seen !== undefined && decision.by !== "name") action.seen = { ...action.seen, by: "place", item: { ...itemOf(nth), ...(decision.by === "end" ? { of: snapshot.elements.length, from: "end" } : {}) } };
       if (decision.value !== "") action.value = decision.value;
       current++;
       return action;
     },
-    async replay(action) {
-      replayed.push(action);
+    async replay(action, before) {
       const row = action.seen === undefined && action.targets === undefined ? undefined : find(action, at());
       if (row === undefined && (action.seen !== undefined || action.targets !== undefined)) throw new ReplayMiss(action.seen === undefined ? "no candidate matched" : `no ${action.seen.role} reads ${JSON.stringify(action.seen.name)}`);
       const kept = row !== undefined && action.seen === undefined ? converted(action, seenOf(at(), row.ref), []) : undefined;
+      // As the driver does it: asked once the element is there and nothing is done to it yet, and what is thrown then comes back under the action's name.
+      await before?.(async (snapshot) => rowIn(action, snapshot)?.ref).catch((err: Error) => {
+        err.message = `locator.click: ${err.message}`;
+        throw err;
+      });
+      replayed.push(action);
       current++;
       return kept;
     },
@@ -2852,6 +2862,8 @@ test("the reviewer is told of each recorded element whether the re-plan acted on
   // A list's new first item, where the recorded one was the first.
   const item = itemOf;
   assert.match(reviewerSees([click({ role: "link", name: "Apollo", under: "Projects", item: item(1) })], [click({ role: "link", name: "Skylab", under: "Projects", item: item(1) })]), /stood \(the same kind of control, link, in item 1 of the same list\); it reads "Skylab", and the recorded one read "Apollo"\./);
+  // A list's new last item, where the recorded place counts from the end: its number is another one today, and its place is not.
+  assert.match(reviewerSees([click({ role: "link", name: "Apollo", under: "Projects", by: "place", item: { ...item(3), from: "end" } })], [click({ role: "link", name: "Skylab", under: "Projects", item: { ...item(4), of: 4 } })]), /stood \(the same kind of control, link, in the last item of the same list\); it reads "Skylab", and the recorded one read "Apollo"\./);
   // One of several side by side, recorded with the text its step says around it: the Remove after "Chair". The row is gone and the
   // fresh plan clicked the Remove of the row in its place, the same item of the list. By the recorded text it is another row's.
   const chair: Seen = { role: "button", name: "Remove", under: "Cart", twin: { nth: 2, of: 3, near: 2, nearOf: 3, shows: "words", alike: 3, listed: true }, between: { after: ["Chair"], before: [] }, item: item(2) };
@@ -2864,6 +2876,106 @@ test("the reviewer is told of each recorded element whether the re-plan acted on
   // In another frame it is another element; with nothing acted on there is nothing to compare.
   assert.match(reviewerSees([click(header)], [click({ ...header, name: "Start free" }, { frame: [{ name: "Ad", nth: 1, of: 1 }] })]), /\nNo element the re-plan acted on is the one recorded action 1 names, or stands where it stood\.\n/);
   assert.doesNotMatch(reviewerSees([click(header)], [{ verb: "navigate", value: "/start" }]), /recorded action 1/);
+});
+
+const projects = (...names: string[]): Snapshot => page(names.map((name, i) => el(`e${i + 1}`, "link", name)));
+/** The lookup of an action kept by its place: the row at its item's number, or as far from the last row as it was, whatever it reads. */
+const atItsPlace = (action: Action, snapshot: Snapshot): SnapshotElement | undefined => {
+  const { nth, of, from } = action.seen?.item ?? itemOf(0);
+  return snapshot.elements[from === "end" ? snapshot.elements.length - 1 - (of - nth) : nth - 1];
+};
+const byItsPlace = (decision: Decision, by: "place" | "end" = "place"): Decision => ({ ...decision, by });
+/** What a lookup of the step's element goes by: `place`, `place from the end`, or nothing but its words. */
+const keptBy = (data: Record<string, Record<string, Entry>>): string | undefined => {
+  const seen = (Object.values(data.t ?? {})[0] as DoEntry).actions[0]?.seen;
+  return seen?.item?.from === undefined ? seen?.by : `${seen.by} from the ${seen.item.from}`;
+};
+
+test("a step whose words name a place is kept by its place where the executor says so; one whose words say what its element reads is kept by them, whatever the executor says", async () => {
+  const run = async (intent: string, names: string[], answer = byItsPlace(d("click", "e1"))) => {
+    const a = agentWith({ pages: [], engine: seenEngine([projects(...names), done]).engine, script: { executor: [answer, d("done")] } });
+    await a.agent.do(intent);
+    return keptBy(a.data);
+  };
+  assert.equal(await run("open the first project", ["Apollo", "Mercury"]), "place");
+  // The step says what the link reads: a link put before it on a later day must not be clicked in its place.
+  assert.equal(await run('open the project "Apollo"', ["Apollo", "Mercury"]), undefined);
+  assert.equal(await run("Open APOLLO.", ["Apollo", "Mercury"]), undefined);
+  // Two read the same, and the step's "first" is what tells them apart.
+  assert.equal(await run("click the first Open link", ["Open", "Open"]), "place");
+  // Counted from the end of its list where the executor says so, and on the same condition.
+  const last = byItsPlace(d("click", "e2"), "end");
+  assert.equal(await run("open the last project", ["Apollo", "Mercury"], last), "place from the end");
+  assert.equal(await run("click the last Open link", ["Open", "Open"], last), "place from the end");
+  assert.equal(await run('open the project "Mercury"', ["Apollo", "Mercury"], last), undefined);
+  // Words inside another word are not the element's: "Go" is not said by "category".
+  const [snapshot, go] = [projects("Go", "Stop"), el("e1", "link", "Go")];
+  assert.equal(namesByPlace(byItsPlace(d("click", "e1")), go, "open the first category", snapshot), "place");
+  assert.equal(namesByPlace(byItsPlace(d("click", "e1"), "end"), go, "open the last category", snapshot), "end");
+  assert.equal(namesByPlace(byItsPlace(d("click", "e1")), go, "click Go", snapshot), undefined);
+  assert.equal(namesByPlace(byItsPlace(d("click", "e1"), "end"), go, "click Go", snapshot), undefined);
+  assert.equal(namesByPlace(d("click", "e1"), go, "open the first category", snapshot), undefined, "the executor did not say place");
+  assert.equal(namesByPlace(byItsPlace(d("click", "e1")), el("e1", "button", ""), "open the first menu", page([el("e1", "button", "")])), "place", "one without words has none a step could say");
+  // The executor is asked for one of the three, and told that the newest is a place, at the end of the list where the newest stand.
+  assert.ok(DECISION_SCHEMA.required?.includes("by"));
+  assert.deepEqual(DECISION_SCHEMA.properties?.by?.enum, ["name", "place", "end"]);
+  assert.match(EXECUTOR_SYSTEM, /^By: an action on an element also answers by, how the step's words name that element\. "place": .*the newest or the latest where the newest stand first.* "end": .*the newest or the latest where the newest stand last.* "name": /m);
+});
+
+test("a step kept by its place replays on whatever stands there with no model asked, and under a deny list that element is judged first by what it reads and where it leads today", async () => {
+  const intent = "open the first project";
+  const kept = (): Record<string, Record<string, Entry>> => ({ t: { [stepKey(0, intent)]: { intent, actions: [{ verb: "click", seen: { role: "link", name: "Apollo", after: "", before: "link Mercury", by: "place", item: itemOf(1) }, reaction: "screen" }] } } });
+  const run = (first: SnapshotElement, deny?: string[], script?: Partial<Record<Role, unknown[]>>, rowIn: Find = atItsPlace) => {
+    const { engine, replayed } = seenEngine([page([first, el("e2", "link", "Apollo")]), done], atItsPlace, rowIn);
+    return { ...agentWith({ pages: [], engine, data: kept(), deny, script }), replayed };
+  };
+  const moved = run(el("e1", "link", "Gemini"));
+  await moved.agent.do(intent);
+  assert.deepEqual([moved.calls.length, moved.replayed.length, moved.reports], [0, 1, []], "another project is first today: it is the one opened");
+  const allowed = run(el("e1", "link", "Gemini"), ["delete"]);
+  await allowed.agent.do(intent);
+  assert.deepEqual([allowed.calls.length, allowed.replayed.length], [0, 1]);
+  const words = run(el("e1", "link", "Delete all projects"), ["delete"]);
+  await assert.rejects(words.agent.do(intent), /^Error: denied at step 1 \("open the first project"\): recorded action 1 click link "Apollo", item 1 of its list under "Projects" is link "Delete all projects" today, which matches deny pattern "delete" for environment "staging"$/);
+  const address = run(el("e1", "link", "Gemini", { href: "https://app/projects/7/delete" }), ["/delete"]);
+  await assert.rejects(address.agent.do(intent), /is link "Gemini" today, which matches deny pattern "\/delete"/);
+  assert.deepEqual([words.replayed.length, address.replayed.length, words.calls.length], [0, 0, 0], "nothing was done, and no model was asked");
+  // A place that counts from the end is judged the same way, on the last one of a list that has grown.
+  const lastOne = "open the last project";
+  const grown = seenEngine([page([el("e1", "link", "Apollo"), el("e2", "link", "Gemini"), el("e3", "link", "Delete all projects")]), done], atItsPlace);
+  const end = agentWith({ pages: [], engine: grown.engine, deny: ["delete"], data: { t: { [stepKey(0, lastOne)]: { intent: lastOne, actions: [{ verb: "click", seen: { role: "link", name: "Gemini", after: "link Apollo", before: "", by: "place", item: { ...itemOf(2), of: 2, from: "end" } }, reaction: "screen" }] } } } });
+  await assert.rejects(end.agent.do(lastOne), /recorded action 1 click link "Gemini", the last item of its list under "Projects" is link "Delete all projects" today, which matches deny pattern "delete"/);
+  assert.equal(grown.replayed.length, 0);
+  // Where the page does not say which row stands there, the step is planned, and the plan's own gate judges it.
+  const unread = run(el("e1", "link", "Delete all projects"), ["delete"], { executor: [d("click", "e1")] }, () => undefined);
+  await assert.rejects(unread.agent.do(intent), /^Error: blocked at step 1 \("open the first project"\): click "Delete all projects" matches deny pattern "delete"/);
+  assert.equal(unread.replayed.length, 0);
+});
+
+/** `open the first project`, recorded by its place on Apollo. */
+const FIRST = "open the first project";
+const firstByPlace = (): Record<string, Record<string, Entry>> => ({ t: { [stepKey(0, FIRST)]: { intent: FIRST, actions: [{ verb: "click", seen: { role: "link", name: "Apollo", after: "", before: "link Mercury", by: "place", item: itemOf(1) }, reaction: "screen" }] } } });
+/** An engine on `pages` whose list becomes `then` while a replay waits for it to stand still. */
+function listTurns(pages: Snapshot[], then: Snapshot) {
+  const { engine, replayed } = seenEngine(pages, atItsPlace);
+  return { replayed, engine: { ...engine, replay: (action, before) => { pages[0] = then; return engine.replay(action, before); } } satisfies Engine };
+}
+
+test("under a deny list the element a replay by place is about to act on is the one that is judged: what came to the place since the page was read is not acted on where it is denied, and the step says so in its own words", async () => {
+  const { engine, replayed } = listTurns([projects("Gemini", "Apollo"), done], projects("Delete all projects", "Gemini", "Apollo"));
+  const a = agentWith({ pages: [], engine, deny: ["delete"], data: firstByPlace() });
+  await assert.rejects(a.agent.do(FIRST), /^Error: denied at step 1 \("open the first project"\): recorded action 1 click link "Apollo", item 1 of its list under "Projects" is link "Delete all projects" today, which matches deny pattern "delete" for environment "staging"$/);
+  assert.deepEqual([replayed.length, a.calls.length], [0, 0], "nothing was done, and no model was asked");
+});
+
+test("what a list got while a replay by place waited for it to stand still is no answer to the action: one that then changes nothing fails its step", async () => {
+  const more = projects("Apollo", "Gemini", "Mercury");
+  // The page has one state more after the click, or none.
+  const answered = listTurns([projects("Apollo", "Gemini"), done], more);
+  await agentWith({ pages: [], engine: answered.engine, data: firstByPlace() }).agent.do(FIRST);
+  const dead = listTurns([projects("Apollo", "Gemini")], more);
+  await assert.rejects(agentWith({ pages: [], engine: dead.engine, data: firstByPlace() }).agent.do(FIRST), /click link "Apollo", item 1 of its list under "Projects" changed nothing on the page; when recorded it /);
+  assert.deepEqual([answered.replayed.length, dead.replayed.length], [1, 1]);
 });
 
 test("of two controls without words the reviewer is told whether they show the same picture: the speaker under a reply stands where its thumbs-up stood", () => {

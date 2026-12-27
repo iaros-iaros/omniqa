@@ -9,7 +9,7 @@ export type Step =
   | { kind: "label" | "placeholder" | "text"; text: Pattern; exact?: boolean }
   | { kind: "testid"; attribute: string; value: string }
   | { kind: "nth"; index: number }
-  | { kind: "seen"; seen: Seen | SeenFrame; frame?: true }
+  | { kind: "seen"; seen: Seen | SeenFrame; frame?: true; still?: { ms: number; id: number } }
   | { kind: "held"; id: number }
   | { kind: "frame"; selector: string }
   | { kind: "frame"; seen: SeenFrame };
@@ -71,6 +71,9 @@ export function describeSteps(steps: Step[]): string {
     .join(".");
 }
 
+/** The last number given to a locator that waits for a place to stand still: each goes by its own looks. */
+let waiting = 0;
+
 /** The query steps shared by pages, frames, frame locators and locators. */
 export abstract class QueryRoot {
   abstract readonly frame: FrameBase;
@@ -104,9 +107,14 @@ export abstract class QueryRoot {
     return this.#with({ kind: "text", text: pattern(text), ...(o.exact === undefined ? {} : { exact: o.exact }) });
   }
 
-  /** The one element a description of what a user sees means on the page as it is (injected/seen.js); none where the description fits none or several. */
-  getBySeen(seen: Seen): Locator {
-    return this.#with({ kind: "seen", seen });
+  /**
+   * The one element a description of what a user sees means on the page as it is (injected/seen.js); none where the description
+   * fits none or several. `still`: of a description by a place, whatever stands there, and only once this locator has found the
+   * same element there for that many ms on end, whether it is asked or acts: a list that is still being filled has a first and a
+   * last item at every look.
+   */
+  getBySeen(seen: Seen, o: { still?: number } = {}): Locator {
+    return this.#with({ kind: "seen", seen, ...(o.still === undefined ? {} : { still: { ms: o.still, id: ++waiting } }) });
   }
 
   /** The iframe a description of a frame means (`Locator.seenFrame`): the element itself, where `frameLocator` is what it shows. */
@@ -145,13 +153,18 @@ const describeStates = (states: string[]): string => (states.length === 1 ? (sta
 type Act = (handle: ElementLike, attempt: number, note: (line: string) => void, deadline: Deadline) => Promise<"done" | string | undefined>;
 /**
  * What an action is given: its time, and what its caller does right `before` it (a replay counts the page's elements), once the element
- * is there and in the states the action waits for. An attempt that fails (a covered element) is made again, and so is the call: the
- * last one is the one the action followed.
+ * is there and in the states the action waits for. It is given that element, the very one the action is then done on. An attempt that
+ * fails (a covered element, one that left the page) is made again, and so is the call: the last one is the one the action followed.
  */
 interface Acting<Time = number> {
   timeout?: Time;
-  before?: () => Promise<unknown>;
+  before?: (element: ElementLike) => Promise<unknown>;
 }
+
+/** The states a click waits for. */
+const CLICKABLE = ["visible", "enabled", "stable"];
+/** What a tick reads of its box: whether it is ticked, whether it is a radio button, and whether it has left the page. */
+type BoxState = { checked: boolean; radio: boolean; left: boolean };
 
 /** The elements a query resolves to in the frame it ends in; null when a frameLocator's iframe is not there (or lives beyond the driver's reach). */
 interface Resolved {
@@ -220,9 +233,11 @@ export class Locator extends QueryRoot {
    */
   async #retry(api: string, timeout: number | Deadline | undefined, log: string[], step: (deadline: Deadline, attempt: number) => Promise<boolean>): Promise<void> {
     const deadline = timeout instanceof Deadline ? timeout : new Deadline(timeout ?? this.#timeout);
+    // A place that has to stand still is looked at as often as that is counted: 100 ms between two looks at most (`stood` of seen.js).
+    const most = this.steps.some((s) => s.kind === "seen" && s.still !== undefined) ? 100 : Infinity;
     const work = async (): Promise<void> => {
       for (let attempt = 0; ; attempt++) {
-        if (attempt > 0) await sleep(WAITS[Math.min(attempt - 1, WAITS.length - 1)] as number);
+        if (attempt > 0) await sleep(Math.min(most, WAITS[Math.min(attempt - 1, WAITS.length - 1)] as number));
         try {
           if (await step(deadline, attempt)) return;
         } catch (err) {
@@ -343,13 +358,13 @@ export class Locator extends QueryRoot {
 
   /**
    * What a user sees of the one element, to find it again by (`getBySeen`); null for an element that is no control of the page as
-   * a user sees it. `by: "place"`: the item of its list is what is kept, and null where it is in no list. `around`: of an
-   * element that is no control itself, the control around it; and null where what would be kept does not find that control
-   * on the page as it is (one of several that nothing tells apart): for a caller that replaces what it had by this. `step`: the
-   * words of the step that acts on it: of one of several alike that nothing beside it tells apart, the texts around it that
-   * those words cover are kept too.
+   * a user sees it. `by`: the item of its list is what is kept, counted from the list's start (`place`; the last of several
+   * keeps both counts) or from its end (`end`), and null where it is in no list. `around`: of an element that is no control itself,
+   * the control around it; and null where what would be kept does not find that control on the page as it is (one of several that
+   * nothing tells apart): for a caller that replaces what it had by this. `step`: the words of the step that acts on it: of one of
+   * several alike that nothing beside it tells apart, the texts around it that those words cover are kept too.
    */
-  async seen(o: { by?: "place"; around?: boolean; step?: string; timeout?: number } = {}): Promise<Seen | null> {
+  async seen(o: { by?: "place" | "end"; around?: boolean; step?: string; timeout?: number } = {}): Promise<Seen | null> {
     return (await this.#one("locator.seen", o.timeout, "(el, o, injected) => injected.seen.describe(el, o)", { ...(o.by === undefined ? {} : { by: o.by }), ...(o.step === undefined ? {} : { step: o.step }), around: o.around === true }, false)).value as Seen | null;
   }
 
@@ -364,7 +379,7 @@ export class Locator extends QueryRoot {
    * once, with no waiting: a page on its way to another document has no answer but that.
    */
   async missing(): Promise<string | null> {
-    const why = "function (injected, steps) { const els = injected.query(document, steps); if (els.length === 1) return null; const last = steps[steps.length - 1]; const found = last && last.kind === 'seen' ? (last.frame === true ? injected.seen.findFrame(last.seen) : injected.seen.find(last.seen)) : null; return found === null ? els.length + ' elements' : (found.why || 'it is outside of what it is looked for in'); }";
+    const why = "function (injected, steps) { const els = injected.query(document, steps); if (els.length === 1) return null; const last = steps[steps.length - 1]; const found = last && last.kind === 'seen' ? (last.frame === true ? injected.seen.findFrame(last.seen) : injected.seen.find(last.seen)) : null; return found === null ? els.length + ' elements' : (found.why || (last.still ? 'its list is still changing: nothing has stood at its place for ' + last.still.ms + ' ms on end' : 'it is outside of what it is looked for in')); }";
     try {
       let frame = this.frame;
       let steps = this.steps;
@@ -409,26 +424,33 @@ export class Locator extends QueryRoot {
   /**
    * Playwright's action loop: resolve the one element (strict), check `states` in-page (`checkElementStates`, stability included),
    * call the caller's `before`, run `act`; a miss, a missing state or an outcome line is logged and the attempt retried at
-   * Playwright's cadence until the timeout.
+   * Playwright's cadence until the timeout. The log's last such line is why the time ran out: `replay` of the web engine reads there
+   * that there was no element to act on.
    */
   async #action(name: string, o: Acting<number | Deadline>, states: string[], act: Act, api = `locator.${name}`): Promise<void> {
-    const log = [`waiting for ${describeSteps(this.steps)}`];
-    let lastLine = "";
+    const looking = `waiting for ${describeSteps(this.steps)}`;
+    const log = [looking];
+    let lastLine = looking;
     const note = (line: string): void => {
       if (line !== lastLine) log.push(line);
       lastLine = line;
     };
     await this.#retry(api, o.timeout, log, async (deadline, attempt) => {
       const resolved = await this.#resolve();
-      if (resolved === null) return false;
+      if (resolved === null) {
+        note(looking);
+        return false;
+      }
       const found = await resolved.frame.callInjected(`function (injected, steps) { const els = injected.query(document, steps); if (els.length !== 1) return els.length === 0 ? "__none__" : "__many__:" + els.length; return els[0]; }`, [resolved.steps]);
       const marker = typeof found.value === "string" ? found.value : "";
       if (marker.startsWith("__many__:")) throw new Error(`${api}: Error: strict mode violation: ${describeSteps(this.steps)} resolved to ${marker.slice(9)} elements`);
       const handle = found.asElement();
       if (marker === "__none__" || handle === null) {
         await found.dispose();
+        note(looking);
         return false;
       }
+      const attached = () => handle.evaluate((element: Element) => element.isConnected);
       note(attempt === 0 ? `attempting ${name} action` : `retrying ${name} action`);
       try {
         if (states.length > 0) {
@@ -449,12 +471,19 @@ export class Locator extends QueryRoot {
         // ponytail: a click still scrolls to its element and looks what is at its point after this; what the page does in those
         // milliseconds is after the call. Call it right before the events if that is ever taken for what the click did.
         if (o.before !== undefined) {
-          await o.before();
+          await o.before(handle);
           if (deadline.passed) return false;
+          // The page may have put another element in its place meanwhile. A click finds that out by itself; a value would be typed into
+          // whatever has the focus, and a choice made where nobody sees it.
+          if (!(await attached())) {
+            note("element is not attached to the DOM");
+            return false;
+          }
         }
         const outcome = await act(handle, attempt, note, deadline);
         if (outcome === "done") return true;
-        if (outcome !== undefined) note(outcome);
+        // One that left while it was acted on has no box to click either: that it left is why.
+        if (outcome !== undefined) note((await attached()) ? outcome : "element is not attached to the DOM");
         return false;
       } finally {
         await handle.dispose();
@@ -502,13 +531,13 @@ export class Locator extends QueryRoot {
   }
 
   /**
-   * Playwright's pointer action: states (stable included), the scroll alignment of the attempt, the clickable point, the hit-target
+   * Playwright's pointer action, on an element in the states it needs: the scroll alignment of the attempt, the clickable point, the hit-target
    * check before and during the trusted events, then the navigation wait when `waitAfter`. ponytail: an element in an iframe gets no
    * check at its point before the events (Playwright translates the point into the frame and checks the parent chain); the
    * interceptor checks the events' own points, which the browser delivers in the frame's coordinates.
    */
-  async #pointerAction(name: string, o: Acting<number | Deadline> & { waitForEnabled: boolean; waitAfter: boolean; events: "mouse" | "hover" }, perform: (point: Point, handle: ElementLike) => Promise<void>, api?: string): Promise<void> {
-    await this.#action(name, o, o.waitForEnabled ? ["visible", "enabled", "stable"] : ["visible", "stable"], async (handle, attempt, note, deadline) => {
+  #pointer(name: string, o: { waitAfter: boolean; events: "mouse" | "hover" }, perform: (point: Point, handle: ElementLike) => Promise<void>, api = `locator.${name}`): Act {
+    return async (handle, attempt, note, deadline) => {
       const page = handle.frame.page;
       note("scrolling into view if needed");
       const scrolled = await handle.scrollIntoViewIfNeeded(SCROLLS[attempt % SCROLLS.length]);
@@ -531,7 +560,7 @@ export class Locator extends QueryRoot {
         const hit = await this.#stopInterceptor(interceptor);
         // Reported done, such a click let an agent click until its budget ended and a replay fail at a later assert. It is not made
         // again: the tab's input stays held, and where the verdict were ever wrong a second click would be a second order.
-        if (hit === "error:noevents") throw new Error(`${api ?? `locator.${name}`}: the ${name}'s events did not reach the page: ${INPUT_HELD}`);
+        if (hit === "error:noevents") throw new Error(`${api}: the ${name}'s events did not reach the page: ${INPUT_HELD}`);
         if (hit !== "done") return `${hit} intercepts pointer events`;
         note(`${name} action done`);
         if (barrier !== undefined && !(await this.#settleNavigations(page, barrier, note, deadline))) return undefined;
@@ -541,7 +570,7 @@ export class Locator extends QueryRoot {
         if (!stopped) await this.#stopInterceptor(interceptor);
         barrier?.dispose();
       }
-    }, api);
+    };
   }
 
   /**
@@ -575,16 +604,16 @@ export class Locator extends QueryRoot {
   }
 
   async click(o: Acting = {}): Promise<void> {
-    await this.#click(o, true);
+    await this.#action("click", o, CLICKABLE, this.#click(true));
   }
 
-  /** `waitAfter`: wait for a navigation the click requested to commit (Playwright's default for click; check and uncheck click without it, under their own name and deadline). */
-  #click(o: Acting<number | Deadline>, waitAfter: boolean, api?: string): Promise<void> {
-    return this.#pointerAction("click", { ...o, waitForEnabled: true, waitAfter, events: "mouse" }, (point, handle) => handle.frame.page.mouse.click(point.x, point.y), api);
+  /** `waitAfter`: wait for a navigation the click requested to commit (Playwright's default for click; check and uncheck click without it by default, under their own name and deadline). */
+  #click(waitAfter: boolean, api?: string): Act {
+    return this.#pointer("click", { waitAfter, events: "mouse" }, (point, handle) => handle.frame.page.mouse.click(point.x, point.y), api);
   }
 
   async hover(o: { timeout?: number } = {}): Promise<void> {
-    await this.#pointerAction("hover", { ...o, waitForEnabled: false, waitAfter: false, events: "hover" }, (point, handle) => handle.frame.page.mouse.move(point.x, point.y));
+    await this.#action("hover", o, ["visible", "stable"], this.#pointer("hover", { waitAfter: false, events: "hover" }, (point, handle) => handle.frame.page.mouse.move(point.x, point.y)));
   }
 
   async fill(value: string, o: Acting = {}): Promise<void> {
@@ -623,24 +652,44 @@ export class Locator extends QueryRoot {
     });
   }
 
-  /** Playwright's _setChecked: the state read, the click (without the navigation wait), the state read again; one deadline under the api's own name. */
-  async #setChecked(name: string, checked: boolean, o: Acting): Promise<void> {
+  /**
+   * Playwright's _setChecked: the state read, the click (without the navigation wait, unless the caller asks for it), the state read
+   * again; one deadline under the api's own name. The click is made and judged on one element: a page may move an item with its tick,
+   * and by the time of the click another may stand where the state was read, which a click would turn round. One that left the page
+   * with the click is read again only where the locator finds it right there (a list drawn anew): a page that swaps a chosen option
+   * for its summary has nothing left to read, and is not waited for.
+   */
+  async #setChecked(name: string, checked: boolean, o: Acting & { waitAfter?: boolean }): Promise<void> {
     const api = `locator.${name}`;
     const deadline = new Deadline(o.timeout ?? this.#timeout);
-    const state = async (): Promise<{ checked: boolean; radio: boolean }> =>
-      (await this.#one(api, deadline, "(el, _, injected) => { const target = injected.retarget(el, 'follow-label'); return { checked: injected.elementState(el, 'checked'), radio: target !== null && target.nodeName === 'INPUT' && target.type === 'radio' }; }", undefined, false)).value as { checked: boolean; radio: boolean };
+    const read = "(el, _, injected) => { const target = injected.retarget(el, 'follow-label'); return { checked: injected.elementState(el, 'checked'), radio: target !== null && target.nodeName === 'INPUT' && target.type === 'radio', left: !el.isConnected }; }";
+    const state = async (): Promise<BoxState> => (await this.#one(api, deadline, read, undefined, false)).value as BoxState;
     const before = await state();
     if (before.checked === checked) return;
     if (!checked && before.radio) throw new Error(`${api}: Cannot uncheck radio button. Radio buttons can only be unchecked by selecting another radio button in the same group.`);
-    await this.#click({ ...o, timeout: deadline }, false, api);
-    if ((await state()).checked !== checked) throw new Error(`${api}: Clicking the checkbox did not change its state`);
+    const click = this.#click(o.waitAfter === true, api);
+    let after = before;
+    await this.#action("click", { ...o, timeout: deadline }, CLICKABLE, async (handle, attempt, note, by) => {
+      const own = async (): Promise<BoxState> => (await handle.evaluateInjected(`function (injected) { return (${read})(this, undefined, injected); }`, [])) as BoxState;
+      after = await own();
+      if (after.checked === checked) return "done";
+      const outcome = await click(handle, attempt, note, by);
+      // A document that went with the click took its box along. Thrown on, the loop would look for the box in the next one and click again.
+      if (outcome === "done") after = await own().catch(() => ({ ...after, left: true }));
+      return outcome;
+    }, api);
+    if (after.left) {
+      if ((await this.count()) !== 1) return;
+      after = await state();
+    }
+    if (after.checked !== checked) throw new Error(`${api}: Clicking the checkbox did not change its state`);
   }
 
-  check(o: { timeout?: number } = {}): Promise<void> {
+  check(o: Acting & { waitAfter?: boolean } = {}): Promise<void> {
     return this.#setChecked("check", true, o);
   }
 
-  uncheck(o: Acting = {}): Promise<void> {
+  uncheck(o: Acting & { waitAfter?: boolean } = {}): Promise<void> {
     return this.#setChecked("uncheck", false, o);
   }
 
