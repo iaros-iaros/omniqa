@@ -1,5 +1,21 @@
 # omniqa
 
+## 0.44.0
+
+### Minor Changes
+
+- 40ccc4e: An assert that waits (`agent.assert(…, { timeout })`) records the block of its result by what a user sees of it, and nothing of the page's markup: `appeared: 1 × div words left; gone: moving` where it was `appeared: 1 × div.reply; gone: div.typing`. A block's kind is its tag, whether it shows words or a picture, the side it sits on and whether something in it keeps moving; a class name or a test id, which the next rework of a page renames and a build may generate anew, is no part of it. The block is the one at the verifier's point that came since the step, and its number is one more than any page had that stood still before the result came, so a row that came with the sent message is not taken for the reply. A new test's first run has the verifier look once at the page on which the recorded blocks have come (one model call for each such assert): a replay is faster than the walk that recorded them, and may see a page the walk never saw. A result that was there the moment its step was done is recorded by its words, a click that opens a page on which the result already is among them. A recording made by an earlier version is waited for as before and stays as it is until its assert is verified again.
+
+### Patch Changes
+
+- b3c06a3: A step that names a place on the only item of its list (`open the last message` on a day with one message) is no longer kept counted from the start where the executor says so, which a later run on a list of two answered by opening the first of them with nothing said. An only item is its list's first and its last, so one that was said to count from the start now keeps both counts, as the last item of several does: it replays while it is the only one, and is planned again the first time the list has more. That plan settles it as it settles any place that keeps both counts: the item it acts on is the first or the last, the reviewer is told which, and the healed recording keeps that end alone. The price is that plan and its heal for `open the first project` recorded on an account with one project, once. An only item that the executor said to count from the end is kept from the end as before, and a recording made by an earlier version keeps the count it has.
+- @omniqa/browser@0.44.0
+  - @omniqa/core@0.44.0
+  - @omniqa/device@0.44.0
+  - @omniqa/github@0.44.0
+  - @omniqa/gitlab@0.44.0
+  - @omniqa/web@0.44.0
+
 ## 0.43.1
 
 ### Patch Changes
