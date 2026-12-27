@@ -86,7 +86,7 @@ says so. Other keys of `omniqa.config.ts`:
 | Key | Default | Effect |
 |---|---|---|
 | `testDir` | `tests` | where the tests, their recordings, the plan and the coverage live |
-| `testIdAttribute` | `data-testid` | the attribute read as an element's test id: [an assert that waits](#what-the-executor-sees) tells its block from others by it, and a recording an earlier version made still finds its element by it. No step recorded now keeps one ([how a recording names an element](#how-a-recording-names-an-element)) |
+| `testIdAttribute` | `data-testid` | the attribute read as an element's test id in recordings an earlier version made: an action's element is still found by it, and the block of [an assert that waits](#what-the-executor-sees) still told by it. Nothing recorded now keeps one ([how a recording names an element](#how-a-recording-names-an-element)) |
 | `scope` | `{ e2e: true, api: false, visual: false }` | the kinds of tests that are planned and written; `e2e` is always on (a `false` there is read and changes nothing); on a project that exists, `omniqa add api` and `omniqa add visual` set `api` and `visual` with what each kind needs |
 | `engines` | `["web"]` | the one value this version takes; a native app is a project with a `platform` ([docs/devices.md](devices.md)) |
 
@@ -2081,20 +2081,39 @@ The claim is then worded for something this page does not show, or the step befo
 its result without a sign of it on the page is at rest to the verifier too, and an assert on that result ends early.
 
 A chat's reply, a generated text or a picture is another one on every run, so a quote of it would never be on the page
-again. What such an assert records is that the result came, and not a word of what it says. OmniQA counts the page's
-elements by kind (the tag with its test id, else with its role and class names) before the step that started the result; the
-verifier points at the result in its screenshot; and the recording keeps how many more blocks of that kind there are, how
-many there were before (left out where there was none), and the kinds that came meanwhile and are gone:
+again. What such an assert records is that the result came, and not a word of what it says, nor anything of the page's
+markup: no class name and no test id, as with [the element of an action](#how-a-recording-names-an-element). OmniQA counts
+the page's blocks by what a user sees of each, its kind:
+
+| Part of a kind | What it says of the block |
+|---|---|
+| its tag, with an explicit role | `div`, `img`, `li[role="listitem"]` |
+| `words` or `picture` | what it shows, with all that is in it. A picture is an image, a video or a canvas of 32 px or more each way, or a block of that size whose background is an image file; an icon is none. A block that shows neither has its tag alone |
+| `left`, `right`, `across`, `centre` | where what is filled in it sits (a bubble's background, a picture): on one side of the block, as wide as the block, or with room on both sides. A block with nothing filled in it has no side |
+| `filled` | it is itself what is filled: the bubble in its row |
+| `moving` | something in it keeps moving: the cursor that blinks while a reply is written |
+
+It counts them before the step that started the result and at every look after it, each time with the blocks that came
+since: a block that shows something, did not before the step or was not there, and shows what the page did not show then
+(a list that the page builds anew whole has not come). The verifier points at the result in its screenshot, and the
+recording keeps the block there that came: how many of its kind came, how many of the kind there were before (left out
+where there was none), and that what kept moving meanwhile (typing dots, a loader) is gone:
 
 ```
-appeared: 1 × div[data-testid="reply"], 2 before; gone: div[data-testid="typing"], span.dots
+appeared: 1 × div words left, 2 before; gone: moving
 ```
 
-A replay (`replay: true`) waits for just that, as long as the `timeout` says, with no model call: one more such block than
-before the step, no typing dots left, and the page standing still for a second (digits aside, or a page with a clock on it
-never would), so a reply that is still being written is waited for. A result that does not come in time fails the test in words that say what
-was missing (`no new div[data-testid="reply"] came within 180 s`); where a model may look (`explore`, `--heal`), the verifier
-looks once more, and a result that came as another block is recorded anew.
+Of the blocks at that point the outermost that came is taken, so a reply of three paragraphs is one block, and the innermost
+where the result is a picture. The number is one more than any page had that stood still between the step and the result:
+where the page shows a sent message as a block of the reply's kind (both on one side), the reply is the second
+(`appeared: 2 × li words`).
+
+A replay (`replay: true`) waits for just that, as long as the `timeout` says, with no model call: so many new blocks of that
+kind since the step, nothing left that keeps moving and did not before the step, and the page standing still for a second
+(digits aside, or a page with a clock on it never would), so a reply that is still being written is waited for. A result
+that does not come in time fails the test in words that say what was missing (`no new div words left came within 180 s`);
+where a model may look (`explore`, `--heal`), the verifier looks once more, and a result that came as another block is
+recorded anew.
 
 - The count starts at the last step that did something on the page, so the assert goes right after the step that starts the
   result. A step between the two that only waits or scrolls starts nothing: the count goes on through it, and typing dots that
@@ -2107,8 +2126,21 @@ looks once more, and a result that came as another block is recorded anew.
   count from: what came is no longer that step's doing alone, and the evidence is a quote.
 - It says that a result came and is finished, not that it is the right one: an error that a chat shows as a reply passes for
   a reply. What holds on every run (the reply's Copy button) is another assert after it, without a `timeout`.
+- A walk is slower than a replay: a model answers at every step of it, and a replay may see a page the walk never saw (a row
+  that says who is answering, of the reply's kind, before the reply). So a test's first run, which `omniqa write` makes on
+  each device of the case, has the verifier look once at the page on which the recorded blocks have come: one model call
+  for each such assert. Where the claim does not hold there, the assert goes on as on the walk and records what proves it
+  (`appeared: 2 × div words left`).
+- A block on a side counts as one `across` as well, and one `across` as one on either side: a bubble is as wide as its row
+  on a narrow screen and for a long reply, and a proof recorded on a wide screen holds there.
+- What keeps moving is what the browser animates without end (a CSS animation, the Web Animations API). A loader that a
+  script moves, or an animated image, is not seen moving, and nothing of it is recorded.
+- A recording an earlier version made names the block by its markup (`appeared: 1 × div.reply; gone: div.typing`). It is
+  waited for as that version did (the tag with its test id, else with its role and class names) and stays as it is while it
+  comes; the run that verifies the assert again (a heal, the case written anew) records what a user sees.
 - Where nothing can be counted, the evidence is the verifier's quote, as in any other assert: a picture drawn again in the
-  same place, a result inside an iframe, a native app. A replay then waits for those words, so claim what the page says the
+  same place, a result that was there the moment its step was done (no page stood without it: a click that opens a page on
+  which the result already is), a result inside an iframe, a native app. A replay then waits for those words, so claim what the page says the
   same way each time (`the page says the picture is ready`). Where it says no such thing, `omniqa write` leaves the case to a
   human, who can put its group into the environment's `noReplay`: the model then judges the result on every run.
 - Words that were on the page before the step, and are there still when the assert begins, prove no result: a chat that
