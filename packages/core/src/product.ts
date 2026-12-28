@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { isMap, parse, parseDocument } from "yaml";
 import { DEVICE_PLATFORMS, type DevicePlatform } from "./config.ts";
 
-/** A cookie set on every browser context before its first navigation: what the product stores when a cookie banner is answered. */
+/** A cookie set on every browser context before its first navigation: a switch of the product, or what turns off a modal that only shows now and then. A notice every visitor answers is a test's step, not one of these. */
 export interface SeedCookie {
   name: string;
   value: string;
@@ -14,7 +14,7 @@ export interface SeedCookie {
   path?: string;
 }
 
-/** A localStorage item set on every page of the environment's origin before it loads: what the product stores when a news modal is dismissed. */
+/** A localStorage item set on every page of the environment's origin before it loads: the same, where the product keeps it there (a news modal dismissed). */
 export interface SeedItem {
   key: string;
   value: string;

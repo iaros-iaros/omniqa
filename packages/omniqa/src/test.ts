@@ -302,7 +302,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     })();
     return browser;
   },
-  // Every test's context carries the environment's cookies and localStorage before its first page, so a cookie banner or a news modal is never in the way.
+  // Every test's context carries the environment's cookies and localStorage before its first page: a modal that only shows now and then is turned off there, a notice every visitor answers is the test's own step.
   context: async (s, info) => {
     const o = options();
     const context = await openContext(s);

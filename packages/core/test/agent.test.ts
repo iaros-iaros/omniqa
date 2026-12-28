@@ -95,10 +95,10 @@ function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unkn
   return { agent, performed, replayed, calls, data, reports, edges };
 }
 
-test("a click an overlay intercepts names the cookies and localStorage knob in the executor's prompt and in the step's failure", async () => {
+test("a click an overlay intercepts says, in the executor's prompt and in the step's failure, that a notice a visitor answers is a step of its own, and names the cookies and localStorage knob for a modal that only shows now and then", async () => {
   const covered: Engine = { async snapshot() { return cartPage; }, screenshot: async () => ({ png: SHOT, scale: 1 }), perform: () => Promise.reject(new Error('locator.click: Timeout 10000ms exceeded. <div class="overlay"> intercepts pointer events')), replay: () => Promise.reject(new Error("unused")) };
   const { agent, calls } = agentWith({ pages: [], engine: covered, stepBudget: 2, script: { executor: [d("click", "e1"), d("click", "e1")] } });
-  await assert.rejects(agent.do(INTENT), /^Error: step budget of 2 exhausted at step 1 \("add the product to the cart"\); last error: click e1 failed: locator\.click: Timeout 10000ms exceeded\. <div class="overlay"> intercepts pointer events \(an overlay is in the way: a cookie banner or a modal the product hides behind a cookie or a localStorage item is seeded through cookies: or localStorage: of the environment in product\.yaml\)$/);
+  await assert.rejects(agent.do(INTENT), /^Error: step budget of 2 exhausted at step 1 \("add the product to the cart"\); last error: click e1 failed: locator\.click: Timeout 10000ms exceeded\. <div class="overlay"> intercepts pointer events \(an overlay is in the way: a notice a visitor answers first is a step of its own before this one, and a modal that only shows now and then is turned off through cookies: or localStorage: of the environment in product\.yaml\)$/);
   assert.match(calls[1]!.request.prompt, /^Last attempt failed: click e1 failed: [^\n]*intercepts pointer events \(an overlay is in the way: [^\n]*product\.yaml\)$/m);
   // A point the web engine refuses because something covers the element gets the same hint; a native app's cover (an alert) is no seed's to remove.
   const script = () => ({ executor: [d("click", "e1", "", "because", { x: 40, y: 12 }), d("click", "e1", "", "because", { x: 150, y: 12 }), d("done")] });

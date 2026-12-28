@@ -30,6 +30,18 @@ test("the writer, reviewer and fixer skills carry the user-flow rule: one goto, 
   assert.match(await loadSkill("fix-test"), /a control the change set removed was removed, never renamed or moved/);
 });
 
+test("the writer and the reviewer know that what lies over the page for every new visitor is answered by a step of the test, before its sign-in, and never by a seed", async () => {
+  const write = await loadSkill("write-tests");
+  const rule = /\n- What lies over the page for every new visitor until it is answered [^\n]*/.exec(write)?.[0] ?? "";
+  assert.match(rule, /\(a cookie or an age notice, a tour of a first visit\) is part of the journey: a visitor answers it, so the test does, in a `do` step of its own where it shows \(`accept the cookie notice`, `skip the tour`\)\. What only stands beside the flow and blocks nothing \(a bar at the foot of the page, a tip\) is left alone\./);
+  assert.match(rule, /the test's first step, before `login` or `signUp`: `open_session` with the path alone[^\n]*refused under such a notice[^\n]*`do` the answer, then sign in with `login`[^\n]*or sign up with `sign_up`[^\n]*after that `do`/);
+  assert.match(rule, /the executor answered it on the way: `close` and walk again with the notice as a step of its own/);
+  assert.match(rule, /never asked for in `cookies:` or `localStorage:`[^\n]*What shows only now and then \(a news or promo modal, a survey\) is no step[^\n]*On a read-only production/);
+  assert.doesNotMatch(write, /A cookie banner, a modal or a sign-up prompt in the way is not part of the journey/);
+  assert.match(write, /`open_session\(path\?, account\?\)`, `login\(account, wrongPassword\?\)`, `sign_up`, `do\(intent\)`/);
+  assert.match(await loadSkill("review-tests"), /\n- Notices: a first step that answers what lies over the page for every new visitor \(a cookie or an age notice, a tour of a first visit\) is the flow as a visitor makes it[^\n]*`login` or `signUp` step stands after it[^\n]*never ask for it to be dropped/);
+});
+
 test("the writer, the reviewer and the fixer know the mail steps: a letter is read at the test's own address where the product has a mailbox, and an email is a promise a test keeps there", async () => {
   const write = await loadSkill("write-tests");
   assert.match(write, /\nWhere the product summary names a mailbox, [^\n]*`open_session` with `signUp` signs the account up at it[^\n]*`mailExpect`[^\n]*empty value first[^\n]*never a code, a link or an address[^\n]*after a `signUp` or a `mailFill`/);

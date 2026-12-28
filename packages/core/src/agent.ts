@@ -366,8 +366,8 @@ export const DEFAULT_STEP_BUDGET = 25;
 /** How long a page that is still working (a result it is making, an answer it has not got) is waited for, in ms. The wait is not the test's time. */
 export const WORK_WAIT = 180_000;
 
-/** Appended to a click an overlay intercepted, in the executor's prompt and in the step's failure: the fix is a seed, not a step. */
-export const OVERLAY_HINT = " (an overlay is in the way: a cookie banner or a modal the product hides behind a cookie or a localStorage item is seeded through cookies: or localStorage: of the environment in product.yaml)";
+/** Appended to a click an overlay intercepted, in the executor's prompt and in the step's failure: a notice is the test's own step, and only what comes and goes is a seed's to turn off. */
+export const OVERLAY_HINT = " (an overlay is in the way: a notice a visitor answers first is a step of its own before this one, and a modal that only shows now and then is turned off through cookies: or localStorage: of the environment in product.yaml)";
 
 export const EXECUTOR_SYSTEM = `You operate a web page through a test runner to complete one step of an end-to-end test.
 You see a screenshot of the page as it is on screen, a numbered table of its interactive elements and its visible text. Reply with exactly one JSON action.
@@ -1358,7 +1358,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       } catch (err) {
         // A refused point is the engine's one line as it stands; any other failure is named after the decision.
         lastError = err instanceof PointRefused ? err.message : `${decision.verb} ${decision.ref} failed: ${(err as Error).message.split("\n")[0]}`;
-        // A web element under an overlay is seeded free through product.yaml; a native app's cover (an alert) is not.
+        // What lies over a web element is a step's to answer or a seed's to turn off; a native app's cover (an alert) is neither.
         if (/intercepts pointer events/.test(lastError) || (o.platform === undefined && /: it is covered by /.test(lastError))) lastError += OVERLAY_HINT;
         continue;
       }

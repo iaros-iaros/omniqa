@@ -686,7 +686,7 @@ function environmentBlock(e: EnvironmentAnswer, first: boolean, devices: string[
   if (e.tier === "prod") lines.push("    # api: { mode: page }   # API tests go through a page that opened the url first (the production default; a host behind bot management serves browsers only); request is the dev default");
   if (first) {
     lines.push("    # httpAuth: { username: preview, password: $STAGING_PASSWORD }   # the site sits behind an HTTP sign-in (a staging server's prompt): answered on this environment's host alone, the password by a variable's name", "    # ownCertificate: true  # the site's certificate is its own (self-signed, an authority this machine does not know): taken for this environment, refused for every other");
-    lines.push('    # cookies: [{ name: cookiesAccepted, value: "1" }]   # seeded on every browser context before the first page: what the product stores when its cookie banner is answered', '    # localStorage: [{ key: hideNewsModal, value: "1" }] # likewise for a news or promo modal; values may be $VAR references');
+    lines.push('    # cookies: [{ name: hideNewsModal, value: "1" }]     # set on every browser context before the first page: what turns off a modal that only shows now and then (news, a promo); a notice every visitor answers (cookies, an age to confirm) is a step of the test, never a line here', '    # localStorage: [{ key: hidePromo, value: "1" }]     # likewise; values may be $VAR references');
     lines.push("    # apps:                 # the build each device project opens here, by platform (omniqa.config.ts projects with a platform)", "    #   ios: com.example.app", "    #   android: com.example.app");
   }
   return `${lines.join("\n")}\n`;
@@ -1238,8 +1238,9 @@ ${a.environments.map((e, i) => environmentBlock(e, i === 0, replayed)).join("")}
      knowledge base do not state, a few lines. For example:
 
 Test accounts have no payment method: checkout flows stop at the payment page.
-A cookie banner or a news modal does not belong here: seed the cookie or localStorage item the product stores when it is
-answered under the environment's cookies: or localStorage: in .omniqa/product.yaml, and no test meets it.
+A notice every visitor answers (cookies, an age to confirm) needs no line here: a test answers it in a step, as a visitor does.
+A news or promo modal that only shows now and then is turned off under the environment's cookies: or localStorage: in
+.omniqa/product.yaml, and no test meets it.
 Pages under /admin are out of scope in every environment.
 -->
 ${a.notes.length === 0 ? "" : `\n${a.notes.join("\n")}\n`}`,

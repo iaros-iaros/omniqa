@@ -21,8 +21,9 @@ export function contextOptionsFor(seed: Pick<ContextSeed, "httpAuth" | "ownCerti
 }
 
 /**
- * Set the environment's cookies and localStorage items on a context before its first navigation: what a cookie banner or a
- * news modal stores when it is answered, so no test, authoring session or crawl meets the overlay.
+ * Set the environment's cookies and localStorage items on a context before its first navigation: a switch of the product, or
+ * what turns off a modal that only shows now and then, so no test, authoring session or crawl meets it. A notice every visitor
+ * answers is not seeded: a test answers it in a step.
  */
 export async function seedContext(context: ContextLike, seed: ContextSeed, baseUrl: string): Promise<void> {
   const base = new URL(baseUrl);
