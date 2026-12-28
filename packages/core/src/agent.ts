@@ -304,7 +304,7 @@ export interface AgentOptions {
   firstRun?: boolean;
   /** Max model-planned actions per do(). Default 25. */
   stepBudget?: number;
-  /** How long a replayed assert waits for its recorded evidence to appear, in ms. Default 5 s. */
+  /** How long a replayed assert waits for its recorded evidence to appear, and a replayed action for a page that has just opened to come up, in ms. Default 5 s. */
   missTimeout?: number;
   /** How long the screenshot a model is shown is taken again for until two in a row are the same picture, in ms. Default 1.5 s on the web; a native app's is taken once. */
   settleTimeout?: number;
@@ -312,7 +312,7 @@ export interface AgentOptions {
   waitTimeout?: number;
   /** How long a page that is still working is waited for, in ms: by the `wait`s of a step together, by a replay for the element that comes after one (`missTimeout` where the recording is another device's), and by an action whose request has no answer yet. Default WORK_WAIT. */
   workTimeout?: number;
-  /** How long a page must have stood still for a result on it to be finished, in ms; it is looked at every quarter of that. Default a second. */
+  /** How long a page must have stood still for a result on it to be finished, in ms; it is looked at every quarter of that. A page that has just opened has come up after half of it with nothing new on its screen. Default a second. */
   stillTime?: number;
   /** Runs a wait for a page that is still working, `ms` at most: a test lifts its deadline around it. */
   waiting?: <T>(ms: number, work: () => Promise<T>) => Promise<T>;
@@ -619,10 +619,12 @@ interface Look {
 /** Whether two pages have as many elements of every kind. Which of them came is not asked: a feed that swaps a row for a new one all the time is at rest with other elements at every look. */
 const sameKinds = (a: Kinds, b: Kinds): boolean => isDeepStrictEqual([a.counts, a.earlier?.counts], [b.counts, b.earlier?.counts]);
 
-/** Whether two looks found the same page: as many elements of every kind and the same screen, its digits aside, since a clock or the countdown of an offer never stands still. */
+/** A page's address and what is on its screen, its digits aside, since a clock or the countdown of an offer never stands still. */
+const standing = (snapshot: Snapshot): string => `${snapshot.url}\n${screenOf(snapshot).replace(/\d+/g, "0")}`;
+
+/** Whether two looks found the same page: as many elements of every kind and the same screen, its digits aside. */
 function samePage(a: Look, b: Look): boolean {
-  const screen = ({ snapshot }: Look) => `${snapshot.url}\n${screenOf(snapshot).replace(/\d+/g, "0")}`;
-  return sameKinds(a.seen, b.seen) && screen(a) === screen(b);
+  return sameKinds(a.seen, b.seen) && standing(a.snapshot) === standing(b.snapshot);
 }
 
 /** What keeps moving on a page, whatever it is, as a kind of its own: typing dots, a loader, the cursor of a reply that is being written. */
@@ -1245,6 +1247,47 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     else if (onElement(action)) patient = false;
   };
 
+  /**
+   * The address of the page the last action began on, and whether the step that is running began by waiting for its page to stand
+   * still (`rest`): it has waited for that page already.
+   */
+  let address: string | undefined;
+  let rested = false;
+
+  /**
+   * Before a replayed action, gives a page that has just opened the time to come up: a page at another address than the last
+   * action began on. A replay acts the moment its element is there, and a page shows that before it is done opening. A chat dimmed
+   * itself under a hint a second after it opened, which any click closes: the walk that recorded the test clicked its first button
+   * with the hint there, as a person does, and a replay had clicked it before, so the hint lay over the next step's button for good.
+   * The page has come up once its first requests are answered and nothing new has come on its screen for half of `stillTime` since,
+   * its digits aside, and is waited for the miss timeout at most, as an element is. No element says so in its place: on that chat
+   * the next step's button was there a quarter of a second before the hint, and one that only an earlier step brings never comes.
+   * ponytail: a page loaded again at its own address is not waited for, a layer that comes later than that after the page's last
+   * change is met as before, and a page that keeps a request open from the start (a long poll) costs the miss timeout each time
+   * it opens. The engine's count of the documents it loaded if the first bites, a click that a layer blocks planned again if the
+   * second does, and for the third what `pending` of the web engine names.
+   */
+  async function comeUp(): Promise<void> {
+    // An engine that does not see a page's requests (a native app) has no page that opens.
+    if (engine.pending === undefined) return;
+    let page = await engine.snapshot();
+    const wait = async (): Promise<void> => {
+      const until = Date.now() + missTimeout;
+      let answered = false;
+      for (let since = Date.now(); ; ) {
+        if (!answered && (await engine.pending?.()) !== true) [answered, since] = [true, Date.now()];
+        if ((answered && Date.now() - since >= stillTime / 2) || Date.now() >= until) return;
+        await new Promise((resolve) => setTimeout(resolve, stillTime / 8));
+        const now = await engine.snapshot();
+        if (standing(now) !== standing(page)) since = Date.now();
+        page = now;
+      }
+    };
+    // What comes while the page opens is none of the step's doing: it is counted as while a step waits.
+    if (page.url !== address && !(rested && starting)) await watched(wait());
+    address = page.url;
+  }
+
   /** Whether this is the test's first run on this project and it has recorded nothing of its own for the step: what the store gives is the default project's, made on another device. */
   const borrows = (key: string): boolean => o.firstRun === true && store.owns?.(title, key) === false;
 
@@ -1350,6 +1393,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       }
       const at = pointed ? { x: decision.x / shot.scale, y: decision.y / shot.scale } : { x: -1, y: -1 };
       let action: Action;
+      // The page a model has read is no page that has just opened: a replayed action after this one does not wait for it (`comeUp`).
+      address = snapshot.url;
       try {
         const work = engine.perform({ ...decision, ...at, by: namesByPlace(decision, element, intent, snapshot) ?? "name" }, snapshot, intent);
         // A wait is watched from its first moment: the engine's own part of it lasts while the network is busy, as it is for as long
@@ -1424,6 +1469,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // A borrowed action's is the miss timeout: a phone's first run stood for three minutes before a link that phone keeps
         // behind its menu. The step is then planned, and the executor waits for a page that is still working as in any step it plans.
         const ms = borrowed ? missTimeout : workTimeout;
+        // A navigation opens its page itself, and a wait is one.
+        if (action.verb !== "navigate" && action.verb !== "wait") await comeUp();
         if (patient && onElement(action) && engine.ready !== undefined) await waiting(ms, async () => engine.ready?.(action, ms));
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         const placed = action.seen?.by === "place" && (before !== undefined || deny.length > 0);
@@ -1592,6 +1639,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       running = { at: where(n, intent) };
       try {
         await (proofs === undefined ? count() : rest(Date.now() + missTimeout, async (now) => proofs.every((proof) => ((madeEarlier(proof) ? now.earlier?.counts : now.counts)?.[proof.kind] ?? 0) >= (proof.before ?? 0)) && (await engine.pending?.()) !== true));
+        rested = proofs !== undefined;
         await act(index, n, intent);
       } catch (err) {
         if (!(err instanceof NoReaction)) throw err;
