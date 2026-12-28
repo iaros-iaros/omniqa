@@ -1,5 +1,20 @@
 # omniqa
 
+## 0.45.0
+
+### Minor Changes
+
+- adc0453: A notice every visitor answers (cookies, an age to confirm) is now a step of the test, as a visitor answers it, and no longer something to seed away. `omniqa write` makes it the test's first step, before the sign-in: its session opens as a guest, answers the notice in a `do` step, and signs in or signs up after it (the writer's new `login` and `sign_up` tools; `omniqa_login` in an MCP session). A sign-in of a test or a session stops at a login form something lies over, where it used to type under it: `could not log in as free: the login form is covered by div "We use cookies…": a visitor answers that before signing in, so it is a step of the test before the login`. A test that calls `logIn` under such a notice fails with that line until the step is added (`await agent.do("accept the cookie notice")` before the `logIn`), or the case is written again with `omniqa write --case <id>`. The writer's session is refused a sign-up at open while a layer lies over the whole page. `cookies:` and `localStorage:` of an environment stay for what no step can count on: a switch of the product, a news or promo modal that only shows now and then. A crawl signs in as it did.
+
+### Patch Changes
+
+- @omniqa/browser@0.45.0
+  - @omniqa/core@0.45.0
+  - @omniqa/device@0.45.0
+  - @omniqa/github@0.45.0
+  - @omniqa/gitlab@0.45.0
+  - @omniqa/web@0.45.0
+
 ## 0.44.1
 
 ### Patch Changes
