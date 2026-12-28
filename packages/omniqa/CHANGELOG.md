@@ -1,5 +1,17 @@
 # omniqa
 
+## 0.44.1
+
+### Patch Changes
+
+- c12c177: An assert that waits (`agent.assert(…, { timeout })`) no longer records a quote that the page showed while its result was still awaited: a replay passes on a quote the moment the page says it, so a heading that came with the click passed every later run 50 ms after it, with nothing made yet. Where the page that waited has as many blocks as the one with the result (a card for each picture to come, a line in the reply's place that says it is being written), the proof now also says which of the page's words are gone, the ones the verifier named of the page's work while it waited, without their numbers: `appeared: 1 × img picture, 2 before; gone: "Generating image"`. A replay waits for the block and for those words to go, with no model call. Where nothing proves the result that way, nothing is recorded and the run says so under the test (`nothing recorded for step 4 …`): every run asks the model until the claim names what the page shows only once the result is there. A quote of that kind which an earlier version recorded is replayed as it is: delete the step's entry in the recording file to have it proven again.
+- @omniqa/browser@0.44.1
+  - @omniqa/core@0.44.1
+  - @omniqa/device@0.44.1
+  - @omniqa/github@0.44.1
+  - @omniqa/gitlab@0.44.1
+  - @omniqa/web@0.44.1
+
 ## 0.44.0
 
 ### Minor Changes
