@@ -581,8 +581,11 @@ start page on each project and name what still covers it in their To do.
 
 ### 5.3 Two knobs real sites need
 
-- **Cookie banners and modals**: list what the product stores when they are answered under the environment's `cookies:` or
-  `localStorage:` in `.omniqa/product.yaml`; every browser context gets them before its first page.
+- **Cookie notices, age gates and modals**: a notice every visitor answers (cookies, an age to confirm) is a step of the
+  test, as a visitor answers it: `omniqa write` makes it the test's first step, before the sign-in, and a `logIn` at a login
+  form such a notice covers fails with a line that names it. What only shows now and then (a news or promo modal) no step can
+  count on: list what turns it off under the environment's `cookies:` or `localStorage:` in `.omniqa/product.yaml`; every
+  browser context gets them before its first page.
 - **Bot management**: a host that stalls plain HTTP clients still answers a browser; `api: { mode: page }` (the default on a
   production tier) sends the API tests' requests from a page that opened the site first.
 
@@ -860,7 +863,8 @@ screenshot with every call, so it must read images; for Opus 4.6, Sonnet 4.6 and
 | `stage plan needs OPENROUTER_API_KEY in .env` | put the key in the project's `.env` (section 4.3) |
 | `… refused the key in ANTHROPIC_API_KEY (HTTP 401)` | the key is not one that API takes: `ANTHROPIC_API_KEY` holds an Anthropic API key, while an OpenRouter key goes with OpenRouter, `3` at the interview's provider question (`omniqa init --force` asks it again) |
 | the shop: `EADDRINUSE` | `PORT=3001 ~/.omniqa/bun ~/omniqa/examples/shop/server.js`, and that url in the interview |
-| a web step fails with `it is covered by …` or `intercepts pointer events` | a cookie banner or modal: the environment's `cookies:` or `localStorage:` (section 5.3) |
+| a web step fails with `it is covered by …` or `intercepts pointer events` | something lies over the element: a notice every visitor answers is a step of the test before that one; a modal that only shows now and then is turned off by the environment's `cookies:` or `localStorage:` (section 5.3) |
+| `could not log in as …: the login form is covered by …` | a notice a visitor answers before signing in: it is a step of the test before its `logIn` (`await agent.do("accept the cookie notice")`); `omniqa write --case <id>` writes the case again with it |
 | a web test runs into its timeout at `page.goto`, or a step the model plans fails with `page.screenshot: Timeout …ms exceeded` | a web font whose host never answers (the load waits for the fonts the page asks for while loading, the model's screenshot for all of them): let the test machine reach the font host, or block it so the request fails fast |
 | API tests time out or answer 403 on production | bot management: `api: { mode: page }` on that environment |
 | logins demand a captcha on a test environment after a few wrong-password tests | ask the product team for a test captcha key (reCAPTCHA has one) or an exemption for test traffic; until then keep wrong-password cases few |
