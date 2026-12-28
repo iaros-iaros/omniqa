@@ -114,3 +114,51 @@ test("an action whose document is answered after the action's own time is made o
   const busy = `<!doctype html><title>Shop</title><button onclick="const end = Date.now() + 3000; while (Date.now() < end);">Export</button>`;
   await assert.rejects(run(busy, sent, 1_500), /^TimeoutError: locator\.click: Timeout 1500ms exceeded/);
 });
+
+test("a replay's first action on a page that has just opened waits until the page has come up: a layer that comes with the page's data and goes at any click is closed by that click, as it was when a person recorded it, and the next step's button is free", async (t) => {
+  // The chat of a product: its greeting and its suggestion come with its data, and with them a layer over the chat that any click
+  // closes. A person, and the walk that recorded the steps, click the notice's button with the layer there. A replay that clicked
+  // at once left the layer for the next step, whose button it covers.
+  const chat = `<!doctype html><title>Chat</title>
+<main><p id="said">Lily</p><div id="suggestions"></div></main>
+<aside id="notice" style="position:fixed;left:0;right:0;bottom:0;z-index:2;background:white">We use cookies <button onclick="document.getElementById('notice').remove()">Accept</button></aside>
+<script>
+fetch("/greeting").then((answer) => answer.text()).then((greeting) => {
+  const said = document.getElementById("said");
+  said.textContent = greeting;
+  document.getElementById("suggestions").innerHTML = "<button>Keep going</button>";
+  document.querySelector("#suggestions button").onclick = () => { said.textContent = "You: Keep going"; };
+  const layer = document.createElement("div");
+  layer.className = "layer";
+  layer.style.cssText = "position:fixed;inset:0;z-index:1";
+  document.body.append(layer);
+  document.addEventListener("click", () => layer.remove(), { capture: true, once: true });
+});
+</script>`;
+  const server = createServer((req, res) => {
+    if (req.url === "/greeting") setTimeout(() => res.end("Hey! How are you doing today?"), 300);
+    else res.setHeader("content-type", "text/html").end(req.url === "/" ? chat : "");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const steps = ["accept the cookie notice", "click the Keep going suggestion"] as const;
+  const data: Record<string, Record<string, Entry>> = { t: { [stepKey(0, steps[0])]: { intent: steps[0], actions: [press("Accept")] }, [stepKey(1, steps[1])]: { intent: steps[1], actions: [press("Keep going")] } } };
+  const store: RecordingStore = { get: (title, key) => data[title]?.[key], async set(title, key, entry) { (data[title] ??= {})[key] = entry; } };
+  const page = await browser.newPage();
+  const reports: string[] = [];
+  const agent = createAgent({
+    // Two seconds for an action: the time a click on a covered button is given before it fails.
+    engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir, actionTimeout: 2_000 }),
+    models: { complete: () => Promise.reject(new Error("a cached run asks no model")) },
+    store,
+    title: "t",
+    environment: "staging",
+    explore: false,
+    report: (m) => reports.push(m),
+  });
+  await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  await agent.do(steps[0]);
+  await agent.do(steps[1]);
+  assert.equal(await page.locator("#said").textContent(), "You: Keep going");
+  assert.deepEqual(reports, []);
+});

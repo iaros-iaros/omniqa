@@ -1190,15 +1190,69 @@ test("a replay counts from a page at rest: what the page before the message stil
   // A test whose assert was reworded replays the steps before it: what the assert then records is counted from a page at rest too.
   const reworded = await chat(opening(20_000), { ...cached, explore: true, data: { t: { [SENT]: data.t![SENT]! } } });
   assert.equal(reworded.evidence, "appeared: 1 × div words left, 1 before");
-  // Every other step goes on at once, the last of a test too: the message was sent before the greeting, and the reply is there by its words.
+  // Every other step waits for the page that has just opened to come up, and no longer, the last of a test too: the message was sent half a
+  // second after the page's requests were answered, and the reply is there by its words. The step an assert counts from had its wait already.
   for (const explore of [false, true]) {
     const words = await chat(opening(3_000), { ...cached, explore, data: talked("We do") });
-    assert.deepEqual([answered.sent, words.ended, words.looks.length, words.sent], [2.5, "passed", 0, 0]);
+    assert.deepEqual([answered.sent, words.ended, words.looks.length, words.sent], [2.5, "passed", 0, 2]);
   }
-  // Nor does one wait for an assert that has nothing recorded and may not ask a model: it fails whatever has come.
+  // Nor does one wait any longer for an assert that has nothing recorded and may not ask a model: it fails whatever has come.
   const barred = await chat(opening(3_000), { ...cached, data: { t: { [SENT]: data.t![SENT]! } } });
   assert.match(barred.ended, /no recording for step 2/);
-  assert.equal(barred.sent, 0);
+  assert.equal(barred.sent, 2);
+});
+
+/**
+ * A page that has just opened when the test's first step is done, on the test's own clock: it asks its server until `asks` ms after
+ * it opened and shows `shows(ms)`. Each step is a click on the button it names, which the page answers on its screen; a click on Next
+ * opens another address, which asks and shows as the first did. The steps at `planned` have no recording: the executor does each
+ * without a thought. `blind` is an engine that does not see a page's requests. Answers when each click landed, in ms.
+ */
+function justOpened(steps: ("Accept" | "Next")[], o: { asks?: number; shows?: (ms: number) => string; planned?: number[]; blind?: boolean } = {}): Promise<number[]> {
+  return onClock(async () => {
+    let [url, from, clicks] = ["http://app/", Date.now(), 0];
+    const landed: number[] = [];
+    const click = (name: string): Action => {
+      landed.push(Date.now());
+      clicks++;
+      if (name === "Next") [url, from] = [`http://app/${"n".repeat(clicks)}`, Date.now()];
+      return { verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name } };
+    };
+    const engine: Engine = {
+      snapshot: async () => ({ ...page([el("e1", "button", "Accept"), el("e2", "button", "Next")], `${o.shows?.(Date.now() - from) ?? "Hello"} ${"*".repeat(clicks)}`), url }),
+      screenshot: async () => ({ png: SHOT, scale: 1 }),
+      perform: async (decision, snapshot) => click(snapshot.elements.find((e) => e.ref === decision.ref)!.name),
+      async replay(action) { click(action.fingerprint!.text!); },
+      ...(o.blind === true ? {} : { pending: async () => Date.now() - from < (o.asks ?? 0) }),
+    };
+    const intents = steps.map((name) => `press ${name}`);
+    const { store } = memoryStore({ t: Object.fromEntries(steps.flatMap((name, i) => (o.planned?.includes(i) === true ? [] : [[stepKey(i, intents[i]!), { intent: intents[i]!, actions: [{ ...click(name), reaction: "screen" as const }] }]]))) });
+    [url, from, clicks, landed.length] = ["http://app/", Date.now(), 0, 0];
+    const { models } = fakeModels({ executor: (o.planned ?? []).flatMap((i) => [d("click", steps[i] === "Accept" ? "e1" : "e2"), d("done")]) });
+    const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, report: () => undefined });
+    for (const intent of intents) await agent.do(intent);
+    return landed;
+  });
+}
+
+test("a replayed action on a page that has just opened waits until the page has come up: its first requests answered and nothing new on its screen for half the still time since, the miss timeout at most; an action after it on the same address is done at once, and one on another address waits again", async () => {
+  // The page is looked at every eighth of a second: it has its answers at the look after 300 ms, and half a second later the click lands.
+  assert.deepEqual(await justOpened(["Accept", "Accept", "Next", "Accept"], { asks: 300 }), [875, 875, 875, 1_750]);
+  // What comes on its screen meanwhile begins the half second anew: a layer that comes with the page's data is there by the click.
+  assert.deepEqual(await justOpened(["Accept"], { shows: (ms) => (ms < 300 ? "Loading" : "Hey! How are you doing today?") }), [875]);
+  // A page that stands still with nothing asked has come up, and its digits are no news: a clock, the countdown of an offer.
+  assert.deepEqual(await justOpened(["Accept"], { shows: (ms) => `The offer ends in ${600 - Math.floor(ms / 125)} s` }), [500]);
+  // One that never has its answers, or never shows the same twice, is acted on after the miss timeout, as it was before.
+  assert.deepEqual(await justOpened(["Accept"], { asks: Infinity }), [5_000]);
+  assert.deepEqual(await justOpened(["Accept"], { shows: (ms) => "abcdefgh"[Math.floor(ms / 125) % 8]! }), [5_000]);
+  // An engine that does not see a page's requests (a native app) is not waited for.
+  assert.deepEqual(await justOpened(["Accept"], { asks: 300, blind: true }), [0]);
+});
+
+test("a step the executor plans is not waited for, having had a model's time, and the page it acted on is no new one to the replayed step after it", async () => {
+  assert.deepEqual(await justOpened(["Accept", "Accept"], { asks: 300, planned: [0] }), [0, 0]);
+  // The page a planned click opened is a new one to the step replayed next.
+  assert.deepEqual(await justOpened(["Next", "Accept"], { asks: 300, planned: [0] }), [0, 875]);
 });
 
 test("a replayed step begins once the page has as many blocks of the result's kind as its proof was made beside: a greeting that comes by itself, with no request open, is not taken for the reply", async () => {
