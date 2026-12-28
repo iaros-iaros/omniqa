@@ -1,7 +1,7 @@
 import type { APIRequestContext } from "@omniqa/browser";
 import type { BrowserLike, ContextOptions } from "./driver.ts";
 import type { Engine } from "@omniqa/core";
-import { expectLogin, fillCode, fillWho, SIGNED_UP, type LoginOptions } from "./crawl.ts";
+import { expectLogin, fillCode, fillWho, layerOver, SIGNED_UP, type LoginOptions } from "./crawl.ts";
 import { createWebEngine } from "./engine.ts";
 import { pageApi } from "./page-api.ts";
 import { contextOptionsFor, seedContext, type ContextSeed } from "./seed.ts";
@@ -36,6 +36,8 @@ export interface SessionPage {
   url(): string;
   /** Log in as a product.yaml account, or with the fields of an account the session signed up, through the crawl's login heuristic; with `expect: "failure"` (a wrong password, an account the product refuses) the error the page shows is returned. */
   logIn(account: string | Record<string, string>, o?: LoginOptions): Promise<string>;
+  /** What lies over the whole of the open page, as a visitor sees it (`div "We use cookies…"`): a notice to answer before anything else; "" where nothing does. */
+  cover(): Promise<string>;
   /** Reads the page again: what changed outside it (an admin's action) shows. */
   reload(): Promise<void>;
   /** Types an address into the page's email field: a mail step. */
@@ -84,6 +86,7 @@ export function createBrowserSession(browser: BrowserLike, o: SessionOptions): B
           if (fields === undefined) throw new Error(`account ${JSON.stringify(account)} is not in product.yaml`);
           return expectLogin(page, baseUrl, o.loginPath, fields, typeof account === "string" ? account : SIGNED_UP, { ...options, ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }) });
         },
+        cover: () => page.evaluate(layerOver),
         async reload() {
           await page.reload();
         },

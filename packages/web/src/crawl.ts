@@ -286,6 +286,30 @@ async function coverOver(field: LocatorLike): Promise<string> {
 }
 
 /**
+ * What lies over the whole of the open page, as a visitor sees it (`div "We use cookies…"`): one layer fixed in place that
+ * takes a click in the middle of the screen and near each of its corners, with words of the page's own under it; "" where
+ * there is none. A page that fills the screen itself (an app in one fixed box) shows no words but that box's: it is no layer.
+ * Runs in the page.
+ * ponytail: a layer that is fixed in place; one laid over a page by absolute position is not seen, and neither is one over a page without words.
+ */
+export function layerOver(): string {
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- the function is sent to the page as it is written: it carries what it calls
+  const fixed = (el: Element | null): Element | null => {
+    let top: Element | null = null;
+    for (let n = el; n !== null && n !== document.body && n !== document.documentElement; n = n.parentElement) if (getComputedStyle(n).position === "fixed") top = n;
+    return top;
+  };
+  const layers = [[0.5, 0.5], [0.05, 0.05], [0.95, 0.05], [0.05, 0.95], [0.95, 0.95]].map(([x, y]) => fixed(document.elementFromPoint(innerWidth * (x as number), innerHeight * (y as number))));
+  const layer = layers[0] ?? null;
+  if (layer === null || layers.some((l) => l !== layer)) return "";
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- the function is sent to the page as it is written: it carries what it calls
+  const words = (el: Element): string => ((el as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim();
+  const text = words(layer);
+  if (words(document.body).length <= text.length) return "";
+  return `${layer.tagName.toLowerCase()}${text === "" ? "" : ` ${JSON.stringify(text.length > 60 ? `${text.slice(0, 60)}…` : text)}`}`;
+}
+
+/**
  * A sign-in without a password: who signs in is typed into its field, then the one-time code into the field (or the boxes)
  * that asks for it, on the same page or on the one the first leads to. It held when the page no longer asks for it and,
  * where the product names one, the sign of a signed-in visitor is there.

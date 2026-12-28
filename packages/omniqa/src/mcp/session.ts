@@ -46,6 +46,14 @@ export interface Session {
   mail(step: { kind: string; subject?: string; value: string }): Promise<string>;
   /** An admin step, as write_test writes it: an action of `.omniqa/admin.ts` on the account the session signed up; what the admin API answered, and the page read again. */
   admin(action: string, args?: Record<string, unknown>): Promise<string>;
+  /**
+   * Signs in as a product.yaml account through the login page, as a login step does that stands after other steps: where a visitor
+   * answers something before signing in (a notice over the page), the session opens without the account and signs in here. With
+   * `wrongPassword`, as a wrongPassword step does: the answer carries the error the page showed.
+   */
+  logIn(account: string, wrongPassword?: string): Promise<string>;
+  /** Signs a throwaway account up, as a signUp step does that stands after other steps, and reads the page again. */
+  signUp(): Promise<string>;
   /** Signs the account the session signed up in again, as a loginAgain step does; `refused`: expecting the product to refuse it, as a loginRefused step does, and the answer carries the error the page showed. */
   logInAgain(refused?: boolean): Promise<string>;
   /** The recording entries of the successful do and assert calls so far, renumbered from 0 as a test would key them. */
@@ -73,6 +81,8 @@ interface Target {
   page?: SessionPage;
   /** The account the session signed up, where it did. */
   member?: { id?: string; email: string; password: string; username: string };
+  /** A browser's page: signs a throwaway account up through the sign-up spec and keeps it as `member`; resolves to the request it made (`POST /api/signup`). */
+  signUp?(): Promise<string>;
 }
 
 /** `address`: the session's address of the mailbox, which its sign-up signs up at. */
@@ -92,23 +102,21 @@ async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Pro
       await page.logIn(o.account);
       where = `on ${project} as ${o.account}`;
     }
-    let member: Target["member"];
-    if (o.signUp === true) {
+    const signUp = async (): Promise<string> => {
       const helpers = authFile(join(o.cwd, config.testDir), environment.tier);
       const spec = parseSignUp(await readFile(helpers, "utf8").catch(() => ""));
       if (spec === undefined) throw new Error(`no sign-up spec in ${relative(o.cwd, helpers)}: call write_signup first`);
       const { response, ...signedUp } = await signUpWith(page.api, spec, {}, { name: envName, environment }, address);
       if (!response.ok()) throw new Error(`the sign-up ${spec.method} ${spec.path} answered HTTP ${response.status()}`);
-      member = signedUp;
-      await page.goto(o.path ?? "/");
-      where = `on ${project} as a throwaway account signed up through ${spec.method} ${spec.path}`;
-    }
-    return {
+      target.member = signedUp;
+      return `${spec.method} ${spec.path}`;
+    };
+    const target: Target = {
       engine: page.engine,
       opened: android === undefined ? baseUrl : `${baseUrl}, chrome on android`,
       where,
       page,
-      ...(member === undefined ? {} : { member }),
+      signUp,
       async close() {
         // The throwaway account the session signed up goes before the browser does.
         const teardowns = (await tearDown(page.api)).map((t) => t.message);
@@ -121,6 +129,16 @@ async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Pro
         return teardowns;
       },
     };
+    if (o.signUp === true) {
+      // A sign-up goes through the product's API, with no form a notice could lie over, and a product shows a member no notice:
+      // one that covers the page now would never be answered, by the session or by the test it walks.
+      const cover = await page.cover();
+      if (cover !== "") throw new Error(`the page is covered by ${cover}: a visitor answers that before signing up, so it is a step of the test before the sign-up (open the session without signUp, answer it with a do step, then sign up in the session)`);
+      const by = await signUp();
+      await page.goto(o.path ?? "/");
+      target.where = `on ${project} as a throwaway account signed up through ${by}`;
+    }
+    return target;
   } catch (err) {
     await browser.close();
     throw err;
@@ -162,8 +180,14 @@ export async function openSession(o: SessionOptions): Promise<Session> {
   const productText = readProduct(o.cwd);
   const product = parseProduct(productText, env);
   const { name, environment } = selectEnvironment(product, o.env);
-  if (o.account !== undefined && product.accounts[o.account] === undefined) throw new Error(`account ${JSON.stringify(o.account)} is not in product.yaml`);
-  if (o.account !== undefined && !accountOn(product, o.account, name)) throw new Error(`account ${JSON.stringify(o.account)} is ${onlyOn(product, o.account)}, not on ${name}`);
+  /** The fields of a product.yaml account that signs in on this environment. */
+  const accountFields = (account: string): Record<string, string> => {
+    const fields = product.accounts[account];
+    if (fields === undefined) throw new Error(`account ${JSON.stringify(account)} is not in product.yaml`);
+    if (!accountOn(product, account, name)) throw new Error(`account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${name}`);
+    return fields;
+  };
+  if (o.account !== undefined) accountFields(o.account);
   if (o.path !== undefined && !sitePath(o.path)) throw new Error(`path must be a path on the environment starting with /, not ${JSON.stringify(o.path)}`);
   if (o.allowExplore !== undefined) o.log(`exploration enabled on ${JSON.stringify(o.allowExplore)} for this session (allowExplore)`);
   const explore = environment.explore || o.allowExplore === name;
@@ -235,12 +259,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
     const admin = page === undefined ? undefined : createAdmin({
       cwd: o.cwd,
       environment: { name, url: baseUrl, mutations: environment.mutations, ...(environment.httpAuth === undefined ? {} : { httpAuth: environment.httpAuth }) },
-      account: (account) => {
-        const fields = product.accounts[account];
-        if (fields === undefined) throw new Error(`account ${JSON.stringify(account)} is not in product.yaml`);
-        if (!accountOn(product, account, name)) throw new Error(`account ${JSON.stringify(account)} is ${onlyOn(product, account)}, not on ${name}`);
-        return fields;
-      },
+      account: accountFields,
       member: () => target.member,
       url: async () => (await target.engine.snapshot()).url,
       reload: () => page.reload(),
@@ -305,6 +324,23 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         if (admin === undefined) throw new Error(`admin is not available on device project ${JSON.stringify(project)}: the page is read again after an action`);
         agent.elsewhere();
         return `${await admin.run(action, args)}\n${await where()}`;
+      },
+      async logIn(account, wrongPassword) {
+        if (page === undefined) throw new Error(`logIn is not available on device project ${JSON.stringify(project)}: native apps have no login form`);
+        accountFields(account);
+        // As the test's logIn fixture does, here and in signUp: what came on the page since the step before is not that step's doing alone.
+        agent.elsewhere();
+        if (wrongPassword !== undefined) return `the login as ${account} failed as expected: ${(await page.logIn(account, { password: wrongPassword, expect: "failure" })) || "no error text found"}\n${await where()}`;
+        await page.logIn(account);
+        steps.push({ kind: "login", value: account });
+        return `signed in as ${account}\n${await where()}`;
+      },
+      async signUp() {
+        if (page === undefined || target.signUp === undefined) throw new Error(`signUp is not available on device project ${JSON.stringify(project)}: an account signs up through a page's requests`);
+        agent.elsewhere();
+        const by = await target.signUp();
+        await page.reload();
+        return `signed a throwaway account up through ${by}\n${await where()}`;
       },
       async logInAgain(refused = false) {
         const member = target.member;

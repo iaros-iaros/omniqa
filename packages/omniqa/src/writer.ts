@@ -1476,7 +1476,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     {
       name: "open_session",
       description: `Open a browser on the ${o.envName} environment (the ${o.environment.tier} tier, exploration on) to walk the case's flow through the same executor the test will use; the steps are recorded for the test. One session at a time.`,
-      schema: object({ path: str("The starting page the test's goto will open, e.g. /categories/widgets (default /)"), account: str("A product.yaml account to log in as first, when the preconditions name one (default: a guest)"), wrongPassword: str("With account: log in with this wrong password instead and expect the failure; the banner carries the error the page showed (a case about a wrong password)"), signUp: { type: "boolean", description: "Sign a throwaway account up first through the sign-up spec of tests/api/_auth.ts (write_signup) and continue as it: a case that needs a new account; not where mutations are off" } }),
+      schema: object({ path: str("The starting page the test's goto will open, e.g. /categories/widgets (default /)"), account: str("A product.yaml account to log in as first, when the preconditions name one (default: a guest); refused where something covers the login form that a visitor answers first: open without it, answer that with a do step, then login"), wrongPassword: str("With account: log in with this wrong password instead and expect the failure; the banner carries the error the page showed (a case about a wrong password)"), signUp: { type: "boolean", description: "Sign a throwaway account up first through the sign-up spec of tests/api/_auth.ts (write_signup) and continue as it: a case that needs a new account; not where mutations are off; refused where something covers the page that a visitor answers first: open without it, answer that with a do step, then sign_up" } }),
       run: async (a) => {
         if (session !== undefined) throw new Error("a session is already open; call close first");
         session = await walked(openSession({ cwd, env: o.envName, project, ...(a.path === undefined ? {} : { path: String(a.path) }), account: a.account === undefined ? undefined : String(a.account), wrongPassword: a.wrongPassword === undefined ? undefined : String(a.wrongPassword), signUp: a.signUp === true, title: testTitle(current.case), allowExplore: o.envName, models: sessionModels, stepBudget: SESSION_STEP_BUDGET, log: sessionLog }));
@@ -1506,6 +1506,18 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
             run: (a: Record<string, unknown>) => walked(openOrFail().admin(String(a.action), argsOf(a.args, "admin"))),
           },
         ]),
+    {
+      name: "login",
+      description: "Sign the open session in as a product.yaml account through the login page, as a login step will that stands after other steps: for a product that shows a visitor something to answer before signing in (a cookie or an age notice over the page), where open_session's account is refused. With wrongPassword: sign in with it instead and expect the failure, as a wrongPassword step will; the answer carries the error the page showed, for a loginError step.",
+      schema: object({ account: str("A product.yaml account"), wrongPassword: str("Log in with this wrong password instead and expect the failure; leave it out otherwise") }, ["account"]),
+      run: (a) => walked(openOrFail().logIn(String(a.account), typeof a.wrongPassword === "string" && a.wrongPassword !== "" ? a.wrongPassword : undefined)),
+    },
+    {
+      name: "sign_up",
+      description: "Sign a throwaway account up on the open session through the sign-up spec of tests/api/_auth.ts (write_signup) and read the page again, as a signUp step will that stands after other steps: for a product that shows a visitor something to answer first, where open_session's signUp is refused. Not where mutations are off.",
+      schema: object({}),
+      run: () => walked(openOrFail().signUp()),
+    },
     {
       name: "login_again",
       description: "Sign the account the session signed up (open_session with signUp) in again through the login page, as a loginAgain step will. With refused: expecting the product to refuse it (an account its admin deleted or blocked), as a loginRefused step will; the answer carries the error the page showed, for a loginError step.",

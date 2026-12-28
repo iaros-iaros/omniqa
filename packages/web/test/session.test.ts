@@ -57,6 +57,7 @@ before(async () => {
     if (path === "/login") res.end(LOGIN);
     else if (path === "/members/login") res.end(`${LOGIN}${NOTICE}`);
     else if (path === "/captioned/login") res.end(LOGIN.replace('<label>User <input name="u"></label>', '<div style="position:relative;width:300px"><input name="u" style="width:100%"><div style="position:absolute;left:0;top:0;width:100%;height:100%" onclick="this.previousElementSibling.focus()">User</div></div>'));
+    else if (path === "/app") res.end(`<!doctype html><title>App</title><div style="position:fixed;left:0;top:0;width:100%;height:100%"><p>Inbox</p><button>New message</button></div>`);
     else if (path === "/width") res.end(`<!doctype html><title>W</title><meta name="viewport" content="width=device-width"><p id="w"></p><script>document.getElementById("w").textContent = "width " + innerWidth + (navigator.maxTouchPoints > 0 ? " touch" : "")</script>`);
     else if (path === "/seeded") res.end(`<!doctype html><title>Seeded</title><p>cookie: ${req.headers.cookie ?? "none"}</p><p id="ls"></p><script>document.getElementById("ls").textContent = "storage: " + (localStorage.getItem("news") ?? "none")</script>`);
     else if (path === "/") res.end(HOME(/s=([^;]+)/.exec(req.headers.cookie ?? "")?.[1], deadUrl));
@@ -142,6 +143,18 @@ test("what a form shows within a field's own box (a caption that hands its click
   const page = await sessions.open({ baseUrl });
   assert.equal(await page.logIn("free"), "");
   assert.match((await page.engine.snapshot()).text, /Logged in as a@b/);
+  await page.close();
+});
+
+test("a session page says what lies over the whole of the page it has open: a layer fixed over the screen with the page's own words under it, never a page that fills the screen itself", async () => {
+  const sessions = createBrowserSession(browser, { testIdAttribute: "data-testid", rootDir: dir, accounts: {}, loginPath: "/login" });
+  const page = await sessions.open({ baseUrl });
+  await page.goto("/");
+  assert.equal(await page.cover(), "");
+  await page.goto("/members/login");
+  assert.equal(await page.cover(), 'div "We use cookies. Are you 18 or older? Accept"');
+  await page.goto("/app");
+  assert.equal(await page.cover(), "");
   await page.close();
 });
 
