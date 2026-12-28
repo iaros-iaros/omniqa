@@ -2087,6 +2087,23 @@ answers still ends the test: one call stops the time for as long as the test's o
 and the error says that a model had not answered ([what a run prints](#what-a-run-prints)). A `deadline` on the model
 ([model roles](#model-roles)) ends such a call sooner.
 
+**A page that has just opened.** A replay does a recorded action the moment its element is there, and a page shows its
+first button before it is done opening. A hint that comes with the page's data and goes at any click was closed by the
+first click of the person, or of the walk, that recorded the test; on a replay that had clicked before the hint came, it
+lay over the next step's button until that click ran out of time (`… intercepts pointer events`). So before an action on a
+page at another address than the one its last action began on (the page a test opened with `page.goto`, the page a click
+led to), a replay gives the page the time to come up: until the page's first requests are answered and nothing new has
+come on its screen for half a second since (its element table and its text, digits aside), `missTimeout` at most. That is
+half a second on a page that stands still and longer on one that is still loading, with no model call, and it is part of
+the test's time.
+
+No action after it on the same address waits, and no step the executor plans, which has had a model's time. A scroll and a
+key pressed on the page wait as a click does; a recorded navigation and a recorded `wait` do not. A step that an assert
+with a `timeout` counts from has waited for its page already (below), and a native app's screen is not waited for. Its
+limits: a page that is loaded again at its own address is not waited for; a layer that comes later than half a second
+after the page's last change is met as it was before; and a page that keeps a request open from the start (a long poll)
+is acted on after `missTimeout`.
+
 **An assert that waits.** A result the product is still making when the step runs (a generated image, an export, a
 payment being confirmed) is no failure of the test that asks about it a moment early. Such an assert says how long its
 claim may take to come true:
