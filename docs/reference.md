@@ -2127,6 +2127,23 @@ recorded anew.
   emptied) is waited for as long as `missTimeout`; then the step goes on, and the count starts from what is there.
   Where a fixture does something to the product in between (`admin`, a mail step, `logIn`, `signUp`), there is nothing to
   count from: what came is no longer that step's doing alone, and the evidence is a quote.
+- A page that waits can have as many blocks as the one with the result: a card for each picture to come, a line in the
+  reply's place that says it is being written. No count tells the two apart then, and what the page says of its work does.
+  The verifier names those words at each look that finds the claim still pending, and the recording keeps them as gone,
+  without their numbers (`Generating image` of `Generating image... 14%`):
+
+  ```
+  appeared: 1 × img picture, 2 before; gone: "Generating image"
+  ```
+
+  A replay waits for the block and for the words to go: it passes neither while the page says that it is working nor on a
+  page in between that says nothing and has no result yet (`"Generating image" did not go within 300 s`). The words are the
+  product's own, the same on every run, and never the result's: only what the page with the result no longer says is kept,
+  three phrases at most, none of fewer than four letters and none that holds a secret. Where the page shows its work with
+  no words (a spinner that a script moves), there is nothing to keep. Like the count, the words are held against the pages
+  the walk saw: a moment with neither the words nor the result, which only a later run meets, passes for the result. A run
+  that verifies the assert again (a heal, a test's first run on a device) looks when the page says nothing of its work any
+  more, so the words the recording has are held against that run's pages like those its own verifier names.
 - It says that a result came and is finished, not that it is the right one: an error that a chat shows as a reply passes for
   a reply. What holds on every run (the reply's Copy button) is another assert after it, without a `timeout`.
 - A walk is slower than a replay: a model answers at every step of it, and a replay may see a page the walk never saw (a row
@@ -2146,6 +2163,19 @@ recorded anew.
   which the result already is), a result inside an iframe, a native app. A replay then waits for those words, so claim what the page says the
   same way each time (`the page says the picture is ready`). Where it says no such thing, `omniqa write` leaves the case to a
   human, who can put its group into the environment's `noReplay`: the model then judges the result on every run.
+- A quote that the page showed while the result was still awaited is not recorded: a replay passes on a quote the moment the
+  page says it, so a heading that comes with the click would pass before anything is made. That is a quote which a page said
+  at a look that found the claim not to hold, or which a page said that stood still between the step and the result. The
+  run says so under the test, and the assert has no recording, so every run asks the model (and fails where none may be
+  asked) until the claim names what the page shows only once the result is there:
+
+  ```
+  note  nothing recorded for step 4 ("two new pictures are shown"): the page showed "Today" while the result was still awaited, …
+  ```
+
+  A recording an earlier version made of such a quote is replayed as it is: delete the step's entry in the recording file
+  to have it proven again. So is a proof that came before the result on a test's first run where nothing else proves the
+  result: it stays, a later run passes on it, and the line says that in place of `every run asks the model`.
 - Words that were on the page before the step, and are there still when the assert begins, prove no result: a chat that
   keeps the reply of the run before shows them at once, whether it answers or not. On such a run the verifier looks where a
   model may (`explore`, `--heal`), and where none may the test fails as stale (`evidence "…" was on the page before the step,

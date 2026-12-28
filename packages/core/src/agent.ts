@@ -105,6 +105,7 @@ const POINTED_SCHEMA: JsonSchema = {
   ...VERIFICATION_SCHEMA,
   properties: {
     ...VERIFICATION_SCHEMA.properties,
+    evidence: { type: "string", description: "An exact quote of visible page text that proves the claim; while pending, the page's own words for still working on it; empty when it has neither" },
     x: { type: "integer", description: "The centre of the result in the screenshot: pixels from its left edge; -1 when it is in no one place" },
     y: { type: "integer", description: "The centre of the result in the screenshot: pixels from its top edge; -1 when it is in no one place" },
   },
@@ -395,6 +396,12 @@ A claim about something being absent cannot be proven from text alone: answer ho
 /** Added to the verifier's text for an assert that counts what came: the point leads to the block, whose kind is recorded in place of its words. */
 const VERIFIER_POINT = "Answer x and y too: the centre of the result itself as you see it in the screenshot (the reply, not the message it answers; the picture, not its heading), in the screenshot's pixels from its top-left corner. Answer x = -1 and y = -1 when the claim does not hold or the result is in no one place.";
 
+/**
+ * Added with it: what a page says of its work is gone once the result is there, and the same on every run. Where no count of blocks
+ * tells the page with the result from the one that waited (it showed a card for each picture to come), those words do (`proofOf`).
+ */
+const VERIFIER_WORKING = 'While the claim does not hold and pending is true, evidence is instead what the page says of still working on it, where it says so in words: those words exactly as the page shows them, without the numbers beside them ("Rendering video" of "Rendering video... 14%"). Leave it empty where only a spinner, dots or a bar show it.';
+
 export const ASK_SYSTEM = `You answer a question about a product for a QA engineer, from the knowledge hits provided (repository maps, crawled page inventories, memories of earlier test runs) and the product description.
 Answer concretely: name routes, pages, elements, files and accounts the hits mention. Say plainly what the hits do not cover instead of guessing.
 Answer as JSON: answer (a short paragraph or numbered steps) and sources (the file › heading labels of the hits you used).`;
@@ -633,7 +640,34 @@ const cameOf = (kind: string, now: Kinds, base: Kinds): number => Math.max(0, no
 /** Whether a proof was made by an earlier version, whose kinds are a block's markup (`div.left.message`): no kind of now that proves anything reads as one. */
 const madeEarlier = ({ kind }: Appeared): boolean => showsOf(kind) === undefined;
 
-/** What a page lacks of what appeared when the assert was recorded, in words; undefined where the blocks have come and what came with them is gone. */
+/** All a page says, in one line: its address and title, its rows and its visible text. A quote of the page is looked for in it. */
+const saidOn = (page: Snapshot): string => normalizeText(pageSection(page).join("\n"));
+
+/**
+ * Whether a page says what an assert's evidence quotes of one. The page is taken as the verifier saw it, so whatever line it quoted
+ * (url — title, a table row, visible text) is found. A quoted table row is matched by its role and name only: refs drift when
+ * elements are added before them (seen on the mobile dogfood, e13 became e15) and hrefs carry per-visit ids (seen in the dogfood: a
+ * userId query on a header link); the verifier joins several rows with "; ", so every part must be there. A redacted account value
+ * or secret is a gap: the text around it must be there, and an evidence that is nothing but redaction is on no page.
+ */
+function quoted(evidence: string): (said: string) => boolean {
+  const needles = evidence.split(/\n|; |\[redacted\]/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
+  return (said) => needles.length > 0 && needles.every((needle) => said.includes(needle));
+}
+
+/**
+ * The words in what a verifier quoted of a page that is still working: its lines without their numbers (a percentage, the seconds
+ * left: another at every look) and without the dots around them, and none of fewer than four letters, which any page says somewhere.
+ */
+const workingWords = (quote: string): string[] => quote.split(/\n|\d+/).map((part) => normalizeText(part).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "")).filter((part) => (part.match(/\p{L}/gu) ?? []).length >= 4);
+
+/** The first of a proof's words that a page says still, as what the page lacks of the proof; undefined where they are gone. */
+function stillSays({ words = [] }: Appeared, said: string): string | undefined {
+  const left = words.find((one) => said.includes(one));
+  return left === undefined ? undefined : `${JSON.stringify(left)} did not go`;
+}
+
+/** What a page lacks of what appeared when the assert was recorded, in words; undefined where the blocks have come and what came with them is gone. What the page says is another question (`stillSays`). */
 function lacking(proof: Appeared, now: Kinds, base: Kinds): string | undefined {
   const { count, kind, gone } = proof;
   // A proof an earlier version made is counted as that version counted: as many came as there are more of its kind.
@@ -1045,9 +1079,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * count from: what comes until then (a page that is still filling) is none of the step's doing. It may be the doing of the step
    * before, whose tally is `older` until then: a step that ends without having acted (it only waited) hands that one back, with
    * what came and went meanwhile. `page` is what the page showed at that count, where it could be read then: words that stood
-   * there prove no result that is waited for.
+   * there prove no result that is waited for. A look knows since when the page is what it found (`from`), and what a page said
+   * that had been so for `stillTime` (`said`): a run would pass on such a page, so no proof may hold on one that waited.
    */
-  let tally: { base: Kinds; looks: { at: number; still: string; seen: Kinds }[]; moved: boolean; page: Snapshot | undefined } | undefined;
+  let tally: { base: Kinds; looks: { at: number; still: string; seen: Kinds; from: number; said?: string }[]; moved: boolean; page: Snapshot | undefined } | undefined;
   let older: typeof tally;
   let starting = false;
 
@@ -1075,7 +1110,12 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     if (seen === undefined) return undefined;
     if (starting) tally = { base: seen, looks: [], moved: false, page: await engine.snapshot().catch(() => undefined) };
     if (since !== undefined) {
-      since.looks.push({ at: Date.now(), still: `${seen.size} ${JSON.stringify(Object.entries(seen.counts).toSorted())}`, seen });
+      const still = `${seen.size} ${JSON.stringify(Object.entries(seen.counts).toSorted())}`;
+      const last = since.looks.at(-1);
+      const [from, known] = last?.still === still ? [last.from, last.said] : [Date.now(), undefined];
+      // Read once for a page that stands: one that is being written (a reply, word by word) is another at every look, and is not read.
+      const said = known ?? (Date.now() - from >= stillTime ? await engine.snapshot().then(saidOn, () => undefined) : undefined);
+      since.looks.push({ at: Date.now(), still, seen, from, ...(said === undefined ? {} : { said }) });
       since.moved ||= cameOf(MOVING, seen, since.base) > 0;
     }
     return seen;
@@ -1095,11 +1135,14 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   /**
    * Looks at the page, with no model call, until `there` has held of it for `stillTime` on end with nothing changed: the page as it
    * then stands, or undefined where `until` came first. A page that was so before `until` may stand still for the rest of it after.
+   * `there` reads the page (`page`) only where its count is not enough to say.
    */
-  async function rest(until: number, there: (now: Kinds) => boolean | Promise<boolean>): Promise<Look | undefined> {
+  async function rest(until: number, there: (now: Kinds, page: () => Promise<Snapshot>) => boolean | Promise<boolean>): Promise<Look | undefined> {
     for (let first: (Look & { at: number }) | undefined; ; ) {
       const seen = await count();
-      const look = seen !== undefined && (await there(seen)) ? { seen, snapshot: await engine.snapshot(), at: Date.now() } : undefined;
+      let read: Promise<Snapshot> | undefined;
+      const page = () => (read ??= engine.snapshot());
+      const look = seen !== undefined && (await there(seen, page)) ? { seen, snapshot: await page(), at: Date.now() } : undefined;
       if (look === undefined || first === undefined || !samePage(first, look)) first = look;
       else if (look.at - first.at >= stillTime) return look;
       if (Date.now() >= until && (first === undefined || first.at >= until)) return undefined;
@@ -1125,6 +1168,25 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   }
 
   /**
+   * The pages that stood still between the step and the last of the result's words, each as its last look found it, for how long,
+   * and what it said where it stood for `stillTime`.
+   */
+  function waitsOf(here: Kinds, { base, looks }: NonNullable<typeof tally>): { ms: number; seen: Kinds; said?: string }[] {
+    const waits: { ms: number; seen: Kinds; said?: string }[] = [];
+    let from: (typeof looks)[number] | undefined;
+    for (const one of looks) {
+      const look = one.seen.look ?? 0;
+      if (look <= (base.look ?? 0) || look >= (here.changed ?? 0)) continue;
+      if (from?.still !== one.still) {
+        from = one;
+        waits.push({ ms: 0, seen: one.seen });
+      }
+      waits[waits.length - 1] = { ms: one.at - from.at, seen: one.seen, ...(one.said === undefined ? {} : { said: one.said }) };
+    }
+    return waits;
+  }
+
+  /**
    * What proves a result in place of its words, from what is `here` where the verifier sees it: a block there that came since the
    * step and shows something, the outermost such, and the innermost where the result is a picture (a reply of three paragraphs is
    * one block, and a picture is the result whatever stands around it); one more of its kind than any page had that stood still
@@ -1133,6 +1195,12 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * so a proof is held against the pages that did: a block that showed all it shows on the one that waited longest is none (a
    * turn that came with the sent message), and there is no proof where no page waited (a result that was there at once). Nor is
    * one a proof that had held at a look which found the claim `unproven`.
+   * Where a page that waited has as many blocks as the one with the result (a card for each picture to come, a line in the reply's
+   * place that says it is being written) and nothing that moved is gone, what that page said of its work tells the two apart: the
+   * words the verifier `named` while it waited, which the result's page says no more. The proof then says that they are gone, and
+   * is one more block than any page had that stood still and did not say them: a moment with neither the words nor the result.
+   * ponytail: the verifier's word for it; a page that says of its work what no look of the verifier's saw keeps the count against
+   * it, and there is no proof. Reading the words off the pages that waited, if a model leaves them out.
    * ponytail: it says that a block came and not what it holds, so an error shown in a reply's own block passes for the reply, and
    * a list that drops an old block for each new one never has one more. An assert on the words that stay the same covers the first.
    * ponytail: how many there were `before` counts every block of the kind, a list among them that holds nothing but such blocks:
@@ -1141,31 +1209,25 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * answers, before the result. A test's first run looks at the proof once (`AgentOptions.firstRun`); one a heal makes on a later
    * run is not looked at again. The pages a step saw on its way, held against the words the verifier quotes, if a product has such a row.
    */
-  function proofOf(here: Kinds, { base, looks, moved }: NonNullable<typeof tally>, unproven: Look[]): Appeared | undefined {
+  function proofOf(here: Kinds, counted: NonNullable<typeof tally>, unproven: Look[], named: string[]): Appeared | undefined {
+    const { base, moved } = counted;
     const gone = moved && cameOf(MOVING, here, base) === 0 ? [MOVING] : [];
-    // The pages that stood still between the step and the last of the result's words, each as its last look found it.
-    const waits: { ms: number; seen: Kinds }[] = [];
-    let from: (typeof looks)[number] | undefined;
-    for (const one of looks) {
-      const look = one.seen.look ?? 0;
-      if (look <= (base.look ?? 0) || look >= (here.changed ?? 0)) continue;
-      if (from?.still === one.still) waits[waits.length - 1] = { ms: one.at - from.at, seen: one.seen };
-      else {
-        from = one;
-        waits.push({ ms: 0, seen: one.seen });
-      }
-    }
+    const waits = waitsOf(here, counted);
     const longest = waits.reduce<(typeof waits)[number] | undefined>((a, b) => (a === undefined || b.ms >= a.ms ? b : a), undefined);
     if (longest === undefined && unproven.length === 0) return undefined;
     const held = waits.filter((wait) => wait === longest || wait.ms >= stillTime);
     const blocks = (here.at ?? []).filter(({ kind }) => showsOf(kind) !== undefined && cameOf(kind, here, base) > 0 && redact(kind) === kind);
     const picture = showsOf(blocks[0]?.kind ?? "") === "picture";
-    for (const against of [held, held.filter((wait) => gone.every((one) => cameOf(one, wait.seen, base) === 0))]) {
+    const unmoved = held.filter((wait) => gone.every((one) => cameOf(one, wait.seen, base) === 0));
+    // Only the words that a page said which nothing else tells from the result: each word more is one more thing a later run waits for.
+    const words = named.filter((one) => unmoved.some((wait) => wait.said?.includes(one)));
+    const silent = unmoved.filter((wait) => !words.some((one) => wait.said?.includes(one)));
+    for (const [against, said] of [[held, []], [unmoved, []], ...(words.length === 0 ? [] : [[silent, words]])] as [typeof held, string[]][]) {
       for (const { kind, from: since } of picture ? blocks : blocks.toReversed()) {
         if (longest !== undefined && since <= (longest.seen.look ?? 0)) continue;
         const now = cameOf(kind, here, base);
-        const proof: Appeared = { count: longest === undefined ? now : Math.max(0, ...against.map((wait) => cameOf(kind, wait.seen, base))) + 1, kind, before: base.counts[kind], gone };
-        if (now >= proof.count && unproven.every((then) => lacking(proof, then.seen, base) !== undefined)) return proof;
+        const proof: Appeared = { count: longest === undefined ? now : Math.max(0, ...against.map((wait) => cameOf(kind, wait.seen, base))) + 1, kind, before: base.counts[kind], gone, ...(said.length === 0 ? {} : { words: said }) };
+        if (now >= proof.count && unproven.every((then) => (lacking(proof, then.seen, base) ?? stillSays(proof, saidOn(then.snapshot))) !== undefined)) return proof;
       }
     }
     return undefined;
@@ -1578,16 +1640,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // on every run. So it has on a device's first run, for an assert with a time of its own: the verifier's looks have that time.
         const working = replayOn && patient;
         const deadline = replayOn && !(wait > 0 && borrows(key)) ? Math.max(Date.now() + (working ? workTimeout : missTimeout), until) : Date.now() + missTimeout;
-        // The haystack is the page as the verifier saw it, so whatever line it quoted (url — title, a table row, visible text) is found.
-        // A quoted table row is matched by its role and name only: refs drift when elements are added before them (seen on the mobile
-        // dogfood, e13 became e15) and hrefs carry per-visit ids (seen in the dogfood: a userId query on a header link); the
-        // verifier joins several rows with "; ", so every part must be visible. A redacted account value or secret is a gap: the text
-        // around it must be visible, and an evidence that is nothing but redaction proves nothing, so the verifier looks again.
-        const needles = recorded.evidence.split(/\n|; |\[redacted\]/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
-        const shows = (page: Snapshot): boolean => {
-          const haystack = normalizeText(pageSection(page).join("\n"));
-          return needles.length > 0 && needles.every((needle) => haystack.includes(needle));
-        };
+        // An evidence that is nothing but redaction proves nothing, so the verifier looks again.
+        const says = quoted(recorded.evidence);
+        const shows = (page: Snapshot): boolean => says(saidOn(page));
         const visible = () => shows(snapshot);
         // A result that is waited for comes with its step. Words the page showed before the step acted, and shows still, came with
         // nothing: a chat that keeps what it said passed at once on the reply of the run before, and so did one that never answered.
@@ -1600,7 +1655,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         wasThere = appeared === undefined && counted?.page !== undefined && shows(counted.page) && visible();
         const come = async (): Promise<boolean> => {
           // One that cannot be counted here (a native app on the browser's recording, a timeout taken out) is not waited for.
-          if (appeared !== undefined) return counted !== undefined && (arrived = await rest(deadline, (now) => lacking(appeared, now, counted.base) === undefined)) !== undefined;
+          if (appeared !== undefined) return counted !== undefined && (arrived = await rest(deadline, async (now, page) => lacking(appeared, now, counted.base) === undefined && (appeared.words === undefined || stillSays(appeared, saidOn(await page())) === undefined))) !== undefined;
           if (wasThere) return false;
           while (!visible() && Date.now() < deadline) {
             await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1618,7 +1673,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         if (shown && replayOn && !(arrived !== undefined && o.firstRun === true && healOnMiss)) return;
         if (!shown && appeared !== undefined && counted !== undefined) {
           snapshot = await engine.snapshot();
-          late = `${lacking(appeared, (await count()) ?? { counts: {} }, counted.base) ?? "the page did not come to rest"} within ${Math.round((deadline - until + wait) / 1000)} s`;
+          late = `${lacking(appeared, (await count()) ?? { counts: {} }, counted.base) ?? stillSays(appeared, saidOn(snapshot)) ?? "the page did not come to rest"} within ${Math.round((deadline - until + wait) / 1000)} s`;
         }
         if (wasThere) late = `evidence ${JSON.stringify(recorded.evidence)} was on the page before the step, which proves no result`;
         if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is no longer visible`}; ${howToExplore}`));
@@ -1633,7 +1688,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         const page: Look = { seen: (counted === undefined ? undefined : await count()) ?? { counts: {} }, snapshot };
         const at = Date.now();
         const said = await models.complete<Verification>("executor", {
-          system: withProduct(`${VERIFIER_SYSTEM}${counted === undefined ? "" : `\n${VERIFIER_POINT}`}${platformLine}`),
+          system: withProduct(`${VERIFIER_SYSTEM}${counted === undefined ? "" : `\n${VERIFIER_POINT}\n${VERIFIER_WORKING}`}${platformLine}`),
           // Words that stood there before the step are named to the verifier, which sees the page as it is and nothing of what it was:
           // asked whether "the assistant answered the question", a model took the reply of the run before for the answer (in 12 looks
           // of 13 on a made-up chat, and in none of 33 once it was told).
@@ -1659,6 +1714,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       let early = "";
       /** The pages that did not prove the claim and then stood as they were until the next look. */
       const unproven: Look[] = [];
+      /** The looks that found the claim not to hold: what the verifier said of the page each was of. */
+      const denied: Awaited<ReturnType<typeof look>>[] = [];
       // A replay is faster than the walk that recorded its proof, and sees a page that walk never saw: a row that says who answers,
       // of the reply's kind, before the reply. So on a test's first run the verifier is asked once whether the page on which the
       // recorded proof came proves the claim. It does: the proof stands, for one model call. It does not: the proof is none, and
@@ -1678,6 +1735,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         seen = first ?? (await look());
         first = undefined;
         v = seen.said;
+        if (!v.holds) denied.push(seen);
         const left = until - Date.now();
         if (v.holds || left <= 0) break;
         if (v.pending) restSince = undefined;
@@ -1690,9 +1748,11 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         snapshot = await engine.snapshot();
         if (counted !== undefined && samePage(seen.page, { seen: (await count()) ?? { counts: {} }, snapshot })) unproven.push(seen.page);
       }
+      let proof: Appeared | undefined;
+      /** What the pages said that stood still between the step and the result, where the verifier showed where the result is. */
+      let meanwhile: string[] = [];
       if (v.holds && counted !== undefined) {
         // With replay off a recorded proof stays what it is: the verifier judges every run.
-        let proof: Appeared | undefined;
         if (replayOn || recorded === undefined) {
           const finished = async (): Promise<Look | undefined> => (seen.point === undefined ? undefined : rest(Math.max(until, Date.now() + missTimeout), () => true));
           let now = await finished();
@@ -1706,9 +1766,18 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
           }
           const last = now;
           // As many of every kind is enough by then: a page with a carousel is never the same at two looks.
-          if (last !== undefined && sameKinds(last.seen, seen.page.seen)) {
-            const here = await engine.kinds?.(seen.point, { since: counted.base.look }).catch(() => undefined);
-            proof = here === undefined ? undefined : proofOf(here, counted, unproven.filter((then) => !samePage(then, last)));
+          const here = last !== undefined && sameKinds(last.seen, seen.page.seen) ? await engine.kinds?.(seen.point, { since: counted.base.look }).catch(() => undefined) : undefined;
+          if (last !== undefined && here !== undefined) {
+            // What the verifier named of the page's work at a look that found the claim pending: words that page said, that the page
+            // with the result says no more, and that hold no secret (redacted, they would be on no page again).
+            // The words of the proof that is recorded are held against this run's pages like them: a run that verifies again looks
+            // when the recorded proof has come or its time is up, and no look of it sees the page at work. Without them a test's
+            // first run that saw the claim denied and then proven on one page made no proof, and nothing healed a proof by words.
+            // ponytail: three at most, as they were named; a page that says more of its work than that is waited for by the first three.
+            const end = [last, seen.page].map(({ snapshot: page }) => saidOn(page));
+            const named = [...(appeared?.words ?? []), ...denied.flatMap(({ said, page }) => (said.pending ? workingWords(said.evidence) : []).filter((one) => saidOn(page.snapshot).includes(one)))];
+            proof = proofOf(here, counted, unproven.filter((then) => !samePage(then, last)), [...new Set(named)].filter((one) => redact(one) === one && !end.some((said) => said.includes(one))).slice(0, 3));
+            meanwhile = waitsOf(here, counted).flatMap((one) => one.said ?? []);
           }
         }
         if (proof !== undefined) v = { ...v, evidence: appearedText(proof) };
@@ -1735,8 +1804,18 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const evidence = redact(v.evidence);
       // Replay off: the recording keeps what its first walk quoted. A result that is another one on every run was written back on every run, and omniqa test --persist committed it or opened a pull request each time.
       // A proof that stands (`shown`) is not written again either, with replay on or off.
-      if (recorded === undefined || (replayOn && !shown)) await store.set(title, key, { claim, evidence });
-      if (recorded !== undefined && replayOn && !shown) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
+      const writes = recorded === undefined || (replayOn && !shown);
+      // A replay passes on a quote the moment the page says it. One that a page said while the result was awaited (a page the
+      // verifier found not to prove the claim, or one that stood still before the result came) would pass there, without the
+      // result: a heading that came with the click passed 50 ms after it on every later run. It is not recorded, and what is
+      // recorded stays: the run says so, and every run asks the verifier until the claim is worded for what the result alone shows.
+      // ponytail: a recorded quote that is gone is then waited for on every run before the verifier looks, and a proof that came
+      // before the result on a test's first run (`arrived`) stays, for a later run to pass on: the line says which. An entry that
+      // says "no proof" and is not waited for, if such an assert is kept as it is.
+      const waited = writes && proof === undefined && [...denied.map(({ page }) => saidOn(page.snapshot)), ...meanwhile].some(quoted(evidence));
+      if (writes && !waited) await store.set(title, key, { claim, evidence });
+      if (waited) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page showed ${JSON.stringify(evidence)} while the result was still awaited, and a replay would pass on those words without it; ${arrived === undefined ? "every run asks the model, until the claim names" : "what is recorded came before the result on this run and stays, so a later run passes on it: word the claim for"} what the page shows only once the result is there`));
+      if (recorded !== undefined && replayOn && !shown && !waited) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
       else report(`omniqa: verified ${where(n, claim)}: ${describeEvidence(evidence)} (${cost()})`);
       onProduction(n, claim);
     },

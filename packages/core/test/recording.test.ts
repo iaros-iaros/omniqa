@@ -109,6 +109,21 @@ test("what appeared says how many blocks of its kind the page had before, where 
   assert.equal(describeEvidence('appeared: 2 × img, 40 before'), "appeared: 2 × img, 40 before");
 });
 
+test("what appeared may say which words are gone, after what moved: the words a page showed while the result was made, each in quotes, whatever stands in them", () => {
+  const made = { count: 1, kind: "img picture", before: 2, gone: [], words: ["Making your picture..."] };
+  assert.equal(appearedText(made), 'appeared: 1 × img picture, 2 before; gone: "Making your picture..."');
+  assert.deepEqual(readAppeared('appeared: 1 × img picture, 2 before; gone: "Making your picture..."'), made);
+  assert.equal(appearedText({ count: 1, kind: "div words left", gone: ["moving"], words: ["Writing a reply", "Stop"] }), 'appeared: 1 × div words left; gone: moving, "Writing a reply", "Stop"');
+  // Words are quoted as JSON quotes a string: none ends its evidence early, and none is read as a kind.
+  const odd = ['say "hi", [now]', "a; gone: b, c", "back\\slash\\", "2 × div, 1 before", "moving", "div words left", "tab\there"];
+  for (const words of [[odd[0]!], odd, odd.toReversed()]) for (const gone of [[], ["moving"], ["div.typing", 'i[data-testid="a, b"]']]) assert.deepEqual(readAppeared(appearedText({ count: 2, kind: "li words", gone, words })), { count: 2, kind: "li words", gone, words });
+  // None: nothing is said of them, and what is read back has none.
+  assert.equal(appearedText({ count: 1, kind: "p words", gone: ["moving"], words: [] }), "appeared: 1 × p words; gone: moving");
+  assert.deepEqual(readAppeared("appeared: 1 × p words; gone: moving"), { count: 1, kind: "p words", gone: ["moving"] });
+  assert.equal(describeEvidence('appeared: 1 × p words; gone: "Loading"'), 'appeared: 1 × p words; gone: "Loading"');
+  for (const broken of ['appeared: 1 × p words; gone: "Loading', 'appeared: 1 × p words; gone: "Loa\\qding"']) assert.equal(readAppeared(broken), undefined, `a quote that does not end, or that JSON does not read, is no evidence of this kind: ${broken}`);
+});
+
 test("an assert's evidence is printed as a person reads it: the page's words in quotes, what appeared as it is", () => {
   assert.equal(describeEvidence('Total: "80"'), '"Total: \\"80\\""');
   assert.equal(describeEvidence("appeared: 1 × div words left; gone: moving"), "appeared: 1 × div words left; gone: moving");
