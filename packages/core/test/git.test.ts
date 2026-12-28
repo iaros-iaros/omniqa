@@ -605,9 +605,11 @@ test("a git command that runs out of its time is ended with what it started: its
   await writeFile(join(bin, "git"), `#!/bin/sh\nsleep 30 &\necho $! > "${join(dir, "helper.pid")}"\nwait\n`);
   await chmod(join(bin, "git"), 0o755);
   const started = Date.now();
-  const r = await gitExit(dir, ["ls-remote", "origin"], { ...process.env, PATH: `${bin}:${process.env.PATH}` }, 400);
-  assert.deepEqual([r.code, r.reason], [undefined, "git ls-remote gave no answer in 0.4 s"]);
-  assert.ok(Date.now() - started < 5_000, "at its deadline, not when the helper ends");
+  // Two seconds: by its deadline the stand-in must have started its helper and written the helper's id, also on a machine that
+  // runs the whole suite beside it. In 0.4 s it had not, and the test failed on a file that was not there yet.
+  const r = await gitExit(dir, ["ls-remote", "origin"], { ...process.env, PATH: `${bin}:${process.env.PATH}` }, 2_000);
+  assert.deepEqual([r.code, r.reason], [undefined, "git ls-remote gave no answer in 2 s"]);
+  assert.ok(Date.now() - started < 10_000, "at its deadline, not when the helper ends");
   const helper = Number(await readFile(join(dir, "helper.pid"), "utf8"));
   const alive = (): boolean => {
     try {
