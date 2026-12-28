@@ -108,7 +108,7 @@ test("the server speaks MCP 2025-11-25 over stdio: initialize, ping, tools/list,
   assert.equal((await c.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } })).result?.protocolVersion, "2025-06-18");
   const list = await c.request("tools/list");
   const tools = list.result?.tools as { name: string; description: string; inputSchema: { type: string } }[];
-  assert.deepEqual(tools.map((t) => t.name), ["omniqa_product", "omniqa_search", "omniqa_status", "omniqa_plan", "omniqa_plan_review", "omniqa_coverage", "omniqa_scheme", "omniqa_sync", "omniqa_ask", "omniqa_write", "omniqa_test", "omniqa_generate", "omniqa_crawl", "omniqa_open", "omniqa_do", "omniqa_assert", "omniqa_snapshot", "omniqa_close"]);
+  assert.deepEqual(tools.map((t) => t.name), ["omniqa_product", "omniqa_search", "omniqa_status", "omniqa_plan", "omniqa_plan_review", "omniqa_coverage", "omniqa_scheme", "omniqa_sync", "omniqa_ask", "omniqa_write", "omniqa_test", "omniqa_generate", "omniqa_crawl", "omniqa_open", "omniqa_login", "omniqa_do", "omniqa_assert", "omniqa_snapshot", "omniqa_close"]);
   assert.ok(tools.every((t) => t.description.length > 20 && t.inputSchema.type === "object"));
   // What a client's model reads says what the tools do: no argument a tool does not have, no rule that is not the agent's.
   const said = (name: string) => tools.find((t) => t.name === name)?.description ?? "";
@@ -129,7 +129,7 @@ test("the server speaks MCP 2025-11-25 over stdio: initialize, ping, tools/list,
   assert.equal((await c.request("tools/call", { name: "omniqa_search", arguments: { query: "x", extra: 1 } })).error?.code, -32602);
   assert.equal(await c.close(), 0);
   for (const line of c.lines) JSON.parse(line);
-  assert.match(c.stderr, /omniqa mcp: serving 18 tools for .* \(MCP 2025-11-25\)/);
+  assert.match(c.stderr, /omniqa mcp: serving 19 tools for .* \(MCP 2025-11-25\)/);
 });
 
 test("omniqa_product names environments, projects and accounts without values; omniqa_search needs knowledge, then finds it", async () => {
@@ -337,6 +337,14 @@ test("the session honours explore, allowExplore, deny and accounts like a test r
   assert.match(await c.text("omniqa_open", { account: "free" }), /on desktop as free; /);
   assert.match(await c.text("omniqa_snapshot"), /Logged in as a@b\.test/);
   assert.match(await c.text("omniqa_close"), /async \(\{ page, logIn \}\) => \{\n  await page\.goto\("\/"\);\n  await logIn\("free"\);\n\}\);/);
+  // A sign-in after a step, where a visitor answers something first: the spec keeps the login where it stood.
+  assert.equal(await c.fails("omniqa_login", { account: "free" }), "no browser session is open; call omniqa_open first");
+  await c.text("omniqa_open");
+  assert.equal(await c.fails("omniqa_login", { account: "nope" }), 'account "nope" is not in product.yaml');
+  await c.text("omniqa_do", { intent: 'click "Add to cart"' });
+  assert.match(await c.text("omniqa_login", { account: "free" }), /^signed in as free\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  assert.match(await c.text("omniqa_snapshot"), /Logged in as a@b\.test/);
+  assert.match(await c.text("omniqa_close"), /async \(\{ page, agent, logIn \}\) => \{\n  await page\.goto\("\/"\);\n  await agent\.do\("click \\"Add to cart\\""\);\n  await logIn\("free"\);\n\}\);/);
   assert.equal(await c.fails("omniqa_open", { account: "nope" }), 'account "nope" is not in product.yaml');
   assert.equal(await c.fails("omniqa_open", { account: "pro" }), 'account "pro" is on prod only, not on staging');
   assert.equal(await c.fails("omniqa_open", { project: "tablet" }), 'project "tablet" is not configured (desktop)');

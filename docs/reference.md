@@ -521,7 +521,7 @@ prod ones, then plan order; a skipped case only when `--case` names it; `--suite
 it and `--dry-run` lists it. For each case the `writer` role runs on the agent kernel with `skills/write-tests.md` and the
 tools `read_case`, `read_scheme`, `read_endpoints(prefix?)`, `read_knowledge(path)` (the crawl page of each route the case
 names, `api/auth.md`, `crawl/forms.md`, `xref.md`), `search_knowledge`, `list_tests` and `read_test` (reuse helpers, never a
-duplicate), `open_session(path?, account?)`, `do`, `assert(claim, timeout?)`, `snapshot`, `close`, with `admin(action, args?)` and `login_again(refused?)` where the project has [admin actions](#admin-actions) (the MCP authoring session with exploration
+duplicate), `open_session(path?, account?)`, `login(account, wrongPassword?)` and `sign_up` (a sign-in and a sign-up after a step: [a visitor's sign-in](#a-visitors-sign-in)), `do`, `assert(claim, timeout?)`, `snapshot`, `close`, with `admin(action, args?)` and `login_again(refused?)` where the project has [admin actions](#admin-actions) (the MCP authoring session with exploration
 on, opened at the test's starting page, so the writer walks the flow once through the same executor the test will use: on
 its own tier: a dev case on the dev tier, a prod case on a production-tier environment whose `explore` is on, `--env` naming either;
 where production says `explore: false` a prod case is not written, and the command names the line to take out) and `write_test(steps)`. Every agentic test reads as a user flow: one `goto` opens the starting
@@ -909,8 +909,8 @@ environments:
     replay: { desktop: true, mobile: true }     # each device's own (a project of omniqa.config.ts by its name): true: replay the recordings, model calls only for a step without one or one that misses; false: every run plans each step and verifies each assert through the models
     noReplay: ["@paywall"]                      # the groups of tests (by their first tag) the models walk on every run, on every device, whatever replay says
     deny: [/billing]      # url and text patterns the agent must never act on
-    cookies: [{ name: cookiesAccepted, value: "1" }]     # seeded on every browser context before its first page
-    localStorage: [{ key: hideNewsModal, value: "1" }]  # likewise; values may be $VAR references
+    cookies: [{ name: hideNewsModal, value: "1" }]       # set on every browser context before its first page
+    localStorage: [{ key: hidePromo, value: "1" }]      # likewise; values may be $VAR references
   production:
     url: https://example.com
     tier: prod            # same powers as dev behind its deny list; persistence through pull requests only
@@ -935,8 +935,8 @@ earlier value cannot mislead them.
 | `mutations` | `true` | `false` makes the environment read-only: the agent may `navigate`, `scroll`, `wait`, `search` and click links; `fill`, `select`, `check`, `press`, `upload` and clicks on anything but a link are refused before they are performed, recorded or not, and the executor prompt says so. The `api` fixture sends there what reads (`GET`, `HEAD`, `OPTIONS`) and the sign-in of the project's own `tests/<tier>/api/_auth.ts`, and refuses any other request before it leaves |
 | `httpAuth` | none | `{ username, password }`: the environment sits behind HTTP authentication (the sign-in prompt of a staging server). The password is a `$VAR` reference, never the value: `product.yaml` is tracked and the models read it. Every browser context opened for the environment (the tests, the authoring session, the crawl, a sync) answers the site's challenge with it, on the environment's own origin alone: another host's challenge is cancelled, and a password the site does not take leaves the 401 itself. The `api` fixture's own client sends it with every request to that origin that names no `Authorization` of its own. Without the setting no challenge is answered: Chrome fails the page's navigation (`net::ERR_INVALID_AUTH_CREDENTIALS`) and Firefox shows the 401. On Chrome a context that answers pauses every request and lets it go, one round trip a request, so only such an environment pays for it |
 | `ownCertificate` | `false` | `true`: the site's certificate is its own (self-signed, or of an authority this machine does not know) and is taken, by the browser contexts of this environment alone. Everywhere else a certificate nobody vouches for is refused, on production too. Such an environment's `api.mode` is `page` (the fixture's own client has no word for such a certificate; `request` there is refused when the file is read) |
-| `cookies` | `[]` | `{ name, value, domain?, path? }` cookies set on every browser context before its first navigation (the test fixtures, the authoring session, the crawler): what the product stores when a cookie banner is answered, so no step meets the banner. `domain` defaults to the url's host, `path` to `/`; a value may be a `$VAR` reference |
-| `localStorage` | `[]` | `{ key, value }` items set on every page of the environment's origin before it loads, the same way: a dismissed news or promo modal. A click an overlay covers is refused and planned again; a step that runs out of its budget fails with a hint naming both knobs ([what the executor sees](#what-the-executor-sees)) |
+| `cookies` | `[]` | `{ name, value, domain?, path? }` cookies set on every browser context before its first navigation (the test fixtures, the authoring session, the crawler): a switch of the product, or what turns off a modal that only shows now and then (news, a promo), so no step meets it. A notice every visitor answers (cookies, an age to confirm) is not set here: it is a step of the test ([a visitor's sign-in](#a-visitors-sign-in)). `domain` defaults to the url's host, `path` to `/`; a value may be a `$VAR` reference |
+| `localStorage` | `[]` | `{ key, value }` items set on every page of the environment's origin before it loads, the same way: a dismissed news or promo modal. A click an overlay covers is refused and planned again; a step that runs out of its budget fails with a hint that says what a step answers and what these two turn off ([what the executor sees](#what-the-executor-sees)) |
 | `api.mode` | `page` on the production tier, else `request` | how the `api` fixture and the writer's own requests reach the environment: `request` is OmniQA's request client (Bun's `fetch` with a cookie jar, no browser); `page` opens the url in the test's page once and issues the requests through that page's context, sharing its cookies and user agent, so a host behind bot management (one that stalls plain clients) answers; a page's fetch follows every redirect, so a test that asserts one (`maxRedirects: 0`) needs `request` |
 
 The `crawl:` block of `product.yaml` is for the walks: `omniqa crawl` and the knowledge build (a sync's re-crawl of the
@@ -1216,6 +1216,33 @@ keys step, which runs it) names what a workflow still lacks, with the line to ad
 `--  .github/workflows/omniqa-dev.yml does not pass OMNIQA_DEMO_EMAIL, OMNIQA_DEMO_PASSWORD to its jobs, …` (a tier's
 workflow, where the jobs are; the workflow that starts the tiers hands its secrets over whole). A GitLab job gets every
 variable of its project.
+
+#### A visitor's sign-in
+
+A test's `logIn` and a session's sign-in are a visitor's: where something lies over the login form, nobody could type into
+it, and the sign-in stops before it types anything:
+
+```
+could not log in as free: the login form is covered by div "We use cookies…": a visitor answers that before signing in, so it is a step of the test before the login
+```
+
+What lies over the form is given three seconds to leave by itself (a page's loader). A notice that waits for an answer
+(cookies, an age to confirm) is the test's own step, before its `logIn`, as a visitor answers it:
+
+```ts
+await page.goto("/");
+await agent.do("accept the cookie notice");
+await logIn("free");
+```
+
+`omniqa write` writes it so. Its session opens as a guest, answers the notice in a `do` step and signs in or signs up after
+it (`login`, `sign_up`; `omniqa_login` in an MCP session), and it is refused a sign-in at open while a notice covers the
+login form. A sign-up goes through the product's API, where there is no form to look at: at open it is refused while one
+layer, fixed in place, lies over the whole page, since a product shows a member no notice and one that covers the page then
+would never be answered. A test's own `signUp()` looks at nothing: the step before it is the writer's to write. The same
+holds for what lies over a page on a first visit (a tour): a step where it shows. What only stands beside the flow and
+blocks nothing (a bar at the foot of the page, a tip) is left alone. A crawl's sign-in is no visitor's flow and types as
+it did.
 
 ### The team's tests read whole
 
@@ -1978,10 +2005,10 @@ point (567, 557) is not on e23 "button": it is on e24 "button"
 
 An executor that names one of several rows that read the same and points at another of them answers the row its point
 is on next. A point on the element under something else says what covers it, and on the
-web adds how to keep a cookie banner or a modal away:
+web adds whose it is to answer:
 
 ```
-point (812, 440) is not on e3 "Add to cart": it is covered by div "We use cookies…" (an overlay is in the way: a cookie banner or a modal the product hides behind a cookie or a localStorage item is seeded through cookies: or localStorage: of the environment in product.yaml)
+point (812, 440) is not on e3 "Add to cart": it is covered by div "We use cookies…" (an overlay is in the way: a notice a visitor answers first is a step of its own before this one, and a modal that only shows now and then is turned off through cookies: or localStorage: of the environment in product.yaml)
 ```
 
 The step budget (25 decisions by default) bounds the retries; a step that runs out fails with the last refusal as its reason:
@@ -2663,7 +2690,7 @@ of the same name run from the project directory (`omniqa.config.ts`, `.omniqa/pr
 | `omniqa_test` | `omniqa test` with the JSON reporter: passed / failed / skipped, each failure's first error line, the heal lines (`project`, `env`, `files`, `heal`, `allowExplore`; `files` takes test files and directories under the test directory, never a flag) |
 | `omniqa_generate` | `omniqa generate` from the crawl, a markdown spec file or a scenario (`fromCrawl`, `ticket`, `scenario`, `project`, `env`, `maxTests`, `force`, `allowExplore`): the written files and the dropped titles |
 | `omniqa_crawl` | `omniqa crawl` (`env`, `maxPages`): page counts and the changed-pages summary |
-| `omniqa_open`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence (`assert` with a `timeout` in milliseconds waits that long at most, while the page shows that the result is still being made, returns what appeared in place of a quote, and the spec's line keeps the `timeout`), `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
+| `omniqa_open`, `omniqa_login`, `omniqa_do`, `omniqa_assert`, `omniqa_snapshot`, `omniqa_close` | author a test through OmniQA's own executor: `open` (env, project, account, title) starts one browser context on the environment, `login` (account) signs it in after a step, where a visitor answers a notice before signing in ([a visitor's sign-in](#a-visitors-sign-in)), `do` and `assert` run `agent.do` / `agent.assert` and return the recorded actions or the evidence (`assert` with a `timeout` in milliseconds waits that long at most, while the page shows that the result is still being made, returns what appeared in place of a quote, and the spec's line keeps the `timeout`), `snapshot` shows the element table and the text, `close` returns the spec and its recording entries; saved under `tests/` and `tests/__recordings__/`, the first `omniqa test` run replays them with zero model calls |
 
 The browser tools honour the environment's `explore` flag, `deny` list and `mutations` switch exactly as tests do: on an explore-off
 environment a step without a recording is refused, not planned; on a read-only one a mutating step is refused before it is performed.

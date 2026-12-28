@@ -1215,7 +1215,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     if (navigated !== undefined) throw new Error(`refused: ${navigated}`);
     if (c.tiers.includes("prod") && !productionWritable) {
       const why = readOnlyViolation(steps, recorded);
-      if (why !== undefined) throw new Error(`refused: ${why}. Phrase the step so the executor touches no button; a cookie banner or a modal in the way is seeded away through cookies: or localStorage: of the environment in product.yaml`);
+      if (why !== undefined) throw new Error(`refused: ${why}. Phrase the step so the executor touches no button; on a read-only production no step answers a notice or a modal in the way: what turns it off is set under cookies: or localStorage: of the environment in product.yaml`);
     }
     const signUpAt = steps.findIndex((s) => s.kind === "signUp");
     if (signUpAt >= 0) {
@@ -1476,7 +1476,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     {
       name: "open_session",
       description: `Open a browser on the ${o.envName} environment (the ${o.environment.tier} tier, exploration on) to walk the case's flow through the same executor the test will use; the steps are recorded for the test. One session at a time.`,
-      schema: object({ path: str("The starting page the test's goto will open, e.g. /categories/widgets (default /)"), account: str("A product.yaml account to log in as first, when the preconditions name one (default: a guest)"), wrongPassword: str("With account: log in with this wrong password instead and expect the failure; the banner carries the error the page showed (a case about a wrong password)"), signUp: { type: "boolean", description: "Sign a throwaway account up first through the sign-up spec of tests/api/_auth.ts (write_signup) and continue as it: a case that needs a new account; not where mutations are off" } }),
+      schema: object({ path: str("The starting page the test's goto will open, e.g. /categories/widgets (default /)"), account: str("A product.yaml account to log in as first, when the preconditions name one (default: a guest); refused where something covers the login form that a visitor answers first: open without it, answer that with a do step, then login"), wrongPassword: str("With account: log in with this wrong password instead and expect the failure; the banner carries the error the page showed (a case about a wrong password)"), signUp: { type: "boolean", description: "Sign a throwaway account up first through the sign-up spec of tests/api/_auth.ts (write_signup) and continue as it: a case that needs a new account; not where mutations are off; refused where something covers the page that a visitor answers first: open without it, answer that with a do step, then sign_up" } }),
       run: async (a) => {
         if (session !== undefined) throw new Error("a session is already open; call close first");
         session = await walked(openSession({ cwd, env: o.envName, project, ...(a.path === undefined ? {} : { path: String(a.path) }), account: a.account === undefined ? undefined : String(a.account), wrongPassword: a.wrongPassword === undefined ? undefined : String(a.wrongPassword), signUp: a.signUp === true, title: testTitle(current.case), allowExplore: o.envName, models: sessionModels, stepBudget: SESSION_STEP_BUDGET, log: sessionLog }));
@@ -1506,6 +1506,18 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
             run: (a: Record<string, unknown>) => walked(openOrFail().admin(String(a.action), argsOf(a.args, "admin"))),
           },
         ]),
+    {
+      name: "login",
+      description: "Sign the open session in as a product.yaml account through the login page, as a login step will that stands after other steps: for a product that shows a visitor something to answer before signing in (a cookie or an age notice over the page), where open_session's account is refused. With wrongPassword: sign in with it instead and expect the failure, as a wrongPassword step will; the answer carries the error the page showed, for a loginError step.",
+      schema: object({ account: str("A product.yaml account"), wrongPassword: str("Log in with this wrong password instead and expect the failure; leave it out otherwise") }, ["account"]),
+      run: (a) => walked(openOrFail().logIn(String(a.account), typeof a.wrongPassword === "string" && a.wrongPassword !== "" ? a.wrongPassword : undefined)),
+    },
+    {
+      name: "sign_up",
+      description: "Sign a throwaway account up on the open session through the sign-up spec of tests/api/_auth.ts (write_signup) and read the page again, as a signUp step will that stands after other steps: for a product that shows a visitor something to answer first, where open_session's signUp is refused. Not where mutations are off.",
+      schema: object({}),
+      run: () => walked(openOrFail().signUp()),
+    },
     {
       name: "login_again",
       description: "Sign the account the session signed up (open_session with signUp) in again through the login page, as a loginAgain step will. With refused: expecting the product to refuse it (an account its admin deleted or blocked), as a loginRefused step will; the answer carries the error the page showed, for a loginError step.",
@@ -1571,7 +1583,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       ...neverReplayed(c, o),
       c.type === "api"
         ? `Work: list_tests to reuse what exists; read_endpoints for the endpoint's row (method, path, statuses per actor) and read_knowledge on what the case cites; when the case needs an account and ${authRel} does not exist yet (list_tests shows it), read api/auth.md and crawl/forms.md and call write_auth; then write_api_test once with the method, a concrete path, the actor and, for a mutating request, the body; finish with one line.`
-        : `Work: list_tests to reuse what exists; read the knowledge above; open_session (with the path the test's one goto opens and the account the preconditions name), then do and assert step by step exactly as the test will run them, reaching every other page by clicking its link or button the way a user does; close; write_test once with the steps; finish with one line. A wrong-password case: open_session with the account and wrongPassword, then a wrongPassword step and a loginError step with a substring of the error the banner reported; a new-account case: write_signup once (list_tests shows ${authRel} when it exists), open_session with signUp, then a signUp step; where that account signs in again: login_again (with refused where the product must turn it away), then a loginAgain step, or a loginRefused step and a loginError step with a substring of the error it answered.${adminFile === undefined ? "" : " A case that needs what the product's admin does: open_session with signUp, the admin tool with the action, then an admin step where the session ran it."}`,
+        : `Work: list_tests to reuse what exists; read the knowledge above; open_session (with the path the test's one goto opens and the account the preconditions name), then do and assert step by step exactly as the test will run them, reaching every other page by clicking its link or button the way a user does; close; write_test once with the steps; finish with one line. Where the product shows every new visitor a notice to answer first: open_session with the path alone, a do that answers it, then login or sign_up, and the login or signUp step after that do. A wrong-password case: open_session with the account and wrongPassword, then a wrongPassword step and a loginError step with a substring of the error the banner reported; a new-account case: write_signup once (list_tests shows ${authRel} when it exists), open_session with signUp, then a signUp step; where that account signs in again: login_again (with refused where the product must turn it away), then a loginAgain step, or a loginRefused step and a loginError step with a substring of the error it answered.${adminFile === undefined ? "" : " A case that needs what the product's admin does: open_session with signUp, the admin tool with the action, then an admin step where the session ran it."}`,
     ];
     if (existing !== undefined && previous === undefined) lines.push("", `${existing} already holds a block titled ${JSON.stringify(testTitle(c))} from an earlier run: it is yours to replace with write_test, not a reason to stop.`);
     if (feedback !== undefined) lines.push("", `Reviewer feedback on your previous test: ${feedback}`);

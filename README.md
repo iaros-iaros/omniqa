@@ -154,7 +154,7 @@ omniqa chat                                 # ask the QA agent anything about it
   | `noReplay` | `[]` | Groups of tests, by tag (`["@paywall"]`), that the model walks on every run while the others replay: for results that are new each time, such as a chat's reply. |
   | `mutations` | `true` | `false` makes the environment read-only. |
   | `deny` | `[]` | URL and text patterns the agent refuses before acting. |
-  | `cookies`, `localStorage` | `[]` | Set before every page, e.g. to dismiss a cookie banner. |
+  | `cookies`, `localStorage` | `[]` | Set before every page: what turns off a modal that only shows now and then. A notice every visitor answers (cookies, an age to confirm) is a step of the test instead. |
 
   Fixes from a production run always arrive as a merge request, never as a direct commit.
 - **CI**: `omniqa init` writes GitHub Actions workflows or GitLab jobs that run the tests when a push (on GitLab, a merge

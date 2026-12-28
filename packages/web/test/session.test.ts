@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { devices } from "@omniqa/browser";
 import { isFirefox, launchBrowser } from "./helpers.ts";
 import type { BrowserLike } from "../src/driver.ts";
+import { logIn } from "../src/crawl.ts";
 import { contextOptionsFor } from "../src/seed.ts";
 import { createBrowserSession } from "../src/session.ts";
 
@@ -17,7 +18,13 @@ const HOME = (user: string | undefined, deadUrl: string) => `<!doctype html><tit
 const LOGIN = `<!doctype html><title>Login</title>
 <form method="post" action="/login"><label>User <input name="u"></label><label>Password <input type="password" name="p"></label><button>Log in</button></form>`;
 
+/** A notice a visitor answers before anything else: it lies over the whole page until its button is pressed, and stays away for the tab. */
+const NOTICE = `<div id="notice" style="position:fixed;left:0;top:0;width:100%;height:100%;background:rgba(0,0,0,.8);color:#fff"><p>We use cookies. Are you 18 or older?</p><button id="agree">Accept</button></div>
+<script>if (sessionStorage.getItem("agreed")) document.getElementById("notice").remove(); else document.getElementById("agree").onclick = () => { sessionStorage.setItem("agreed", "1"); document.getElementById("notice").remove(); };</script>`;
+
 let site: Server;
+/** How many sign-ins the site was sent. */
+let posts = 0;
 let baseUrl: string;
 /** An origin nothing listens on (a port that was open and closed): refused on both browsers, where port 1 reaches no network event on Firefox. */
 let deadUrl: string;
@@ -32,6 +39,7 @@ before(async () => {
   site = createServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     if (req.method === "POST" && path === "/login") {
+      posts++;
       let body = "";
       req.on("data", (c: Buffer) => (body += c.toString()));
       req.on("end", () => {
@@ -47,6 +55,9 @@ before(async () => {
     }
     res.setHeader("content-type", "text/html");
     if (path === "/login") res.end(LOGIN);
+    else if (path === "/members/login") res.end(`${LOGIN}${NOTICE}`);
+    else if (path === "/captioned/login") res.end(LOGIN.replace('<label>User <input name="u"></label>', '<div style="position:relative;width:300px"><input name="u" style="width:100%"><div style="position:absolute;left:0;top:0;width:100%;height:100%" onclick="this.previousElementSibling.focus()">User</div></div>'));
+    else if (path === "/app") res.end(`<!doctype html><title>App</title><div style="position:fixed;left:0;top:0;width:100%;height:100%"><p>Inbox</p><button>New message</button></div>`);
     else if (path === "/width") res.end(`<!doctype html><title>W</title><meta name="viewport" content="width=device-width"><p id="w"></p><script>document.getElementById("w").textContent = "width " + innerWidth + (navigator.maxTouchPoints > 0 ? " touch" : "")</script>`);
     else if (path === "/seeded") res.end(`<!doctype html><title>Seeded</title><p>cookie: ${req.headers.cookie ?? "none"}</p><p id="ls"></p><script>document.getElementById("ls").textContent = "storage: " + (localStorage.getItem("news") ?? "none")</script>`);
     else if (path === "/") res.end(HOME(/s=([^;]+)/.exec(req.headers.cookie ?? "")?.[1], deadUrl));
@@ -103,6 +114,47 @@ test("a session's logIn takes a wrong password and returns the error the page sh
   await assert.rejects(page.logIn("free", { expect: "failure" }), /the login as free succeeded, but a failure was expected/);
   assert.equal(await page.logIn("free"), "");
   assert.match((await page.engine.snapshot()).text, /Logged in as a@b/);
+  await page.close();
+});
+
+test("a sign-in stops at a login form something lies over: it says what a visitor answers first and sends nothing, whatever outcome is expected, and signs in once that is answered; a crawl's sign-in is no visitor's and goes on as it did", async () => {
+  const sessions = createBrowserSession(browser, { testIdAttribute: "data-testid", rootDir: dir, accounts: { free: { email: "a@b", password: "pw" } }, loginPath: "/members/login" });
+  const page = await sessions.open({ baseUrl });
+  const sent = posts;
+  const covered = /^Error: could not log in as free: the login form is covered by div "We use cookies\. Are you 18 or older\? Accept": a visitor answers that before signing in, so it is a step of the test before the login$/;
+  await assert.rejects(page.logIn("free"), covered);
+  await assert.rejects(page.logIn("free", { password: "nope", expect: "failure" }), covered, "a form nobody could type into is no refused sign-in");
+  const snap = await page.engine.snapshot();
+  assert.equal(posts, sent, "nothing was sent");
+  assert.equal(snap.elements.find((e) => e.name === "User")?.value ?? "", "", "and nothing typed");
+  const accept = snap.elements.find((e) => e.name === "Accept");
+  assert.ok(accept?.at);
+  await page.engine.perform({ verb: "click", ref: accept.ref, value: "", x: accept.at.x, y: accept.at.y, by: "name", reason: "" }, snap);
+  assert.equal(await page.logIn("free"), "");
+  assert.match((await page.engine.snapshot()).text, /Logged in as a@b/);
+  await page.close();
+  const context = await browser.newContext({ baseURL: baseUrl });
+  assert.deepEqual(await logIn(await context.newPage(), baseUrl, "/members/login", { email: "a@b", password: "pw" }), { ok: true, error: "" });
+  await context.close();
+});
+
+test("what a form shows within a field's own box (a caption that hands its click on) is part of the form: the sign-in types into the field", async () => {
+  const sessions = createBrowserSession(browser, { testIdAttribute: "data-testid", rootDir: dir, accounts: { free: { email: "a@b", password: "pw" } }, loginPath: "/captioned/login" });
+  const page = await sessions.open({ baseUrl });
+  assert.equal(await page.logIn("free"), "");
+  assert.match((await page.engine.snapshot()).text, /Logged in as a@b/);
+  await page.close();
+});
+
+test("a session page says what lies over the whole of the page it has open: a layer fixed over the screen with the page's own words under it, never a page that fills the screen itself", async () => {
+  const sessions = createBrowserSession(browser, { testIdAttribute: "data-testid", rootDir: dir, accounts: {}, loginPath: "/login" });
+  const page = await sessions.open({ baseUrl });
+  await page.goto("/");
+  assert.equal(await page.cover(), "");
+  await page.goto("/members/login");
+  assert.equal(await page.cover(), 'div "We use cookies. Are you 18 or older? Accept"');
+  await page.goto("/app");
+  assert.equal(await page.cover(), "");
   await page.close();
 });
 

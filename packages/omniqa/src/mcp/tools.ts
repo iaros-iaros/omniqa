@@ -221,12 +221,18 @@ export function createTools(cwd: string, log: (line: string) => void): { tools: 
     {
       name: "omniqa_open",
       description: "Open one browser session on an environment to author a test through OmniQA's own executor: a context with the project's device at the environment url, logged in as a product.yaml account when given. One session at a time; omniqa_close ends it. The environment's explore flag and deny list apply exactly as in omniqa test, so on an explore-off environment a step is refused instead of planned.",
-      inputSchema: object({ env: ENV, project: PROJECT, account: str("A product.yaml account to log in as, through the login form at crawl.login_path (default /login)"), title: str(`The test title, which keys the recording (default: ${DEFAULT_TITLE})`), allowExplore: ALLOW }),
+      inputSchema: object({ env: ENV, project: PROJECT, account: str("A product.yaml account to log in as, through the login form at crawl.login_path (default /login); refused where something covers the form that a visitor answers first: omniqa_login after the step that answers it"), title: str(`The test title, which keys the recording (default: ${DEFAULT_TITLE})`), allowExplore: ALLOW }),
       async run(a) {
         if (session !== undefined) throw new Error("a browser session is already open; call omniqa_close first");
         session = await openSession({ cwd, env: opt(a.env), project: opt(a.project), account: opt(a.account), title: opt(a.title), allowExplore: opt(a.allowExplore), log });
         return session.banner;
       },
+    },
+    {
+      name: "omniqa_login",
+      description: "Log the open session in as a product.yaml account through the login form at crawl.login_path, as a test's logIn does: for a product whose login form something covers until a visitor answers it (a cookie or an age notice), where omniqa_open's account is refused. Open without an account, answer the notice with omniqa_do, then log in here; the spec keeps the login where it stood.",
+      inputSchema: object({ account: str("A product.yaml account") }, ["account"]),
+      run: (a) => open().logIn(String(a.account)),
     },
     {
       name: "omniqa_do",
