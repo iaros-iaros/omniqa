@@ -105,6 +105,8 @@ export interface LoginResult {
   ok: boolean;
   /** The error the page shows when the login did not hold; empty otherwise. */
   error: string;
+  /** A visitor's sign-in that found its form under something: what lies over it (`div "We use cookies…"`). Nothing was typed. */
+  covered?: string;
 }
 
 export interface LoginOptions {
@@ -146,7 +148,9 @@ export const SIGNED_UP = "the account the test signed up";
 
 /** The login a test or a session expects: throws when the outcome differs; resolves to the error text of an expected failure, "" on success. */
 export async function expectLogin(page: PageLike, baseUrl: string, loginPath: string, fields: Record<string, string>, account: string, o: LoginOptions = {}): Promise<string> {
-  const r = await logIn(page, baseUrl, loginPath, fields, { ...(o.password === undefined ? {} : { password: o.password }), ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }) });
+  const r = await logIn(page, baseUrl, loginPath, fields, { visitor: true, ...(o.password === undefined ? {} : { password: o.password }), ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }) });
+  // A form nobody could type into is no sign-in the product refused: whatever was expected, the notice over it comes first.
+  if (r.covered !== undefined) throw new Error(`could not log in as ${account}: the login form is covered by ${r.covered}: a visitor answers that before signing in, so it is a step of the test before the login`);
   if (o.expect === "failure") {
     if (r.ok) throw new Error(`the login as ${account} succeeded, but a failure was expected`);
     return r.error;
@@ -244,19 +248,58 @@ function asksToSignIn(signature: string): boolean {
   return [...document.querySelectorAll("input")].some((input) => input.getClientRects().length > 0 && getComputedStyle(input).visibility !== "hidden" && (input.hasAttribute("data-omniqa-login") || (signature !== "" && called(input) === signature)));
 }
 
+/** How long what lies over a login form may take to leave (a page's loader, a layer that fades out) before the form is called covered, in ms. */
+const COVER_WAIT = 3_000;
+
+/**
+ * What lies over the middle of a field, as a visitor sees it: the whole of that layer by its tag and its first words
+ * (`div "We use cookies…"`), or "" where a click there reaches the field, what holds it or its label. A layer is larger than
+ * the field: what a form shows within the field's own box (a caption that hands its click on) is part of the form. Runs in the page.
+ */
+function coverOf(field: Element): string {
+  field.scrollIntoView({ block: "center", inline: "center" });
+  const box = field.getBoundingClientRect();
+  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  if (hit === null) return "";
+  // What the field is in, through shadow hosts: a click on it is a click on the form.
+  const holds = (el: Element): boolean => {
+    for (let n: Node | null = field; n !== null; n = n.parentNode ?? (n as ShadowRoot).host ?? null) if (n === el) return true;
+    return false;
+  };
+  if (holds(hit) || (hit.closest("label") as HTMLLabelElement | null)?.control === field) return "";
+  // The layer is named whole: from what the click would land on, up to the last element the field is not in.
+  let layer = hit;
+  while (layer.parentElement !== null && !holds(layer.parentElement)) layer = layer.parentElement;
+  const over = layer.getBoundingClientRect();
+  if (over.width < box.width * 2 && over.height < box.height * 2) return "";
+  const text = ((layer as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim();
+  return `${layer.tagName.toLowerCase()}${text === "" ? "" : ` ${JSON.stringify(text.length > 60 ? `${text.slice(0, 60)}…` : text)}`}`;
+}
+
+/** What still lies over a login form's field once it had COVER_WAIT to leave; "" where a visitor can type into the field. */
+async function coverOver(field: LocatorLike): Promise<string> {
+  for (const until = Date.now() + COVER_WAIT; ; ) {
+    const cover = await field.evaluate(coverOf);
+    if (cover === "" || Date.now() >= until) return cover;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 /**
  * A sign-in without a password: who signs in is typed into its field, then the one-time code into the field (or the boxes)
  * that asks for it, on the same page or on the one the first leads to. It held when the page no longer asks for it and,
  * where the product names one, the sign of a signed-in visitor is there.
  */
 // ponytail: a phone or an email, then a code, in fields of the page itself; a sign-in in a frame, one that reuses the first field for the code, and a code sent to a mailbox are not made. A mask is met halfway: where the page starts the phone field with the country's code and typing the whole number doubles it, the rest of the number is typed.
-async function logInByCode(page: PageLike, baseUrl: string, loginPath: string, who: { kind: "email" | "phone" | "user"; value: string }, code: string, o: { signedIn?: string }): Promise<LoginResult> {
+async function logInByCode(page: PageLike, baseUrl: string, loginPath: string, who: { kind: "email" | "phone" | "user"; value: string }, code: string, o: { signedIn?: string; visitor?: boolean }): Promise<LoginResult> {
   const failed = async (otherwise: string): Promise<LoginResult> => ({ ok: false, error: (await loginError(page)) || otherwise });
   await page.goto(new URL(loginPath, baseUrl).href, { waitUntil: "load" });
   await page.locator("input:visible").first().waitFor({ timeout: 10_000 });
   let found = await page.evaluate(markLoginFields, { kind: who.kind, marked: false });
   if (!found.who) return failed("no field to type who signs in into");
   const whoField = page.locator('[data-omniqa-login="who"]');
+  const covered = o.visitor === true ? await coverOver(whoField) : "";
+  if (covered !== "") return { ok: false, error: "", covered };
   const valueOf = (): Promise<string> => whoField.evaluate((input: HTMLInputElement) => input.value);
   const started = digits(await valueOf());
   await whoField.fill(who.value);
@@ -293,13 +336,17 @@ async function logInByCode(page: PageLike, baseUrl: string, loginPath: string, w
   return { ok: false, error: `${NO_SIGN}: ${JSON.stringify(o.signedIn)} is not there (crawl.signed_in in product.yaml names it)${said === "" ? "" : `; the page says: ${said}`}` };
 }
 
-export async function logIn(page: PageLike, baseUrl: string, loginPath: string, fields: Record<string, string>, o: { password?: string; signedIn?: string } = {}): Promise<LoginResult> {
+/**
+ * `visitor`: the sign-in of a test or of a session, which a visitor could make: a form something lies over (a notice to answer
+ * first) is not typed into, and the result says what covers it. A crawl's sign-in is no visitor's flow and types as it did.
+ */
+export async function logIn(page: PageLike, baseUrl: string, loginPath: string, fields: Record<string, string>, o: { password?: string; signedIn?: string; visitor?: boolean } = {}): Promise<LoginResult> {
   const who = identity(fields);
   if (who === undefined) throw new Error("the account has no email, username, login, user or phone to sign in as");
   // No password: the one-time code proves who signs in, and the password a caller hands in to be wrong is a wrong code.
   if (fields.password === undefined) {
     if (fields.code === undefined) throw new Error("the account has no password and no one-time code (code) to sign in with");
-    return logInByCode(page, baseUrl, loginPath, who, o.password === undefined ? fields.code : wrongCode(fields.code), o.signedIn === undefined ? {} : { signedIn: o.signedIn });
+    return logInByCode(page, baseUrl, loginPath, who, o.password === undefined ? fields.code : wrongCode(fields.code), { ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }), ...(o.visitor === undefined ? {} : { visitor: o.visitor }) });
   }
   const user = who.value;
   const password = o.password ?? fields.password;
@@ -316,6 +363,8 @@ export async function logIn(page: PageLike, baseUrl: string, loginPath: string, 
     if (["text", "email", "tel"].includes(type)) userField = input;
   }
   if (userField === undefined) throw new Error("no username or email field before the password field");
+  const covered = o.visitor === true ? await coverOver(userField) : "";
+  if (covered !== "") return { ok: false, error: "", covered };
   await userField.fill(user);
   await passwordField.fill(password);
   await passwordField.press("Enter");
