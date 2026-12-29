@@ -79,8 +79,9 @@ test("one of several that read the same is kept with the words beside it, and re
 });
 
 test("resolveSeen waits for an element that renders late, and misses in the lookup's own words once the time is up", async () => {
-  await page.setContent(`<main><button data-is="go">Loading</button><script>setTimeout(() => { document.querySelector("button").textContent = "Ready"; }, 400);</script></main>`);
+  // Timed from before the page is set: its 400 ms run from then, and a slow machine's way back from setContent took a part of them.
   const started = Date.now();
+  await page.setContent(`<main><button data-is="go">Loading</button><script>setTimeout(() => { document.querySelector("button").textContent = "Ready"; }, 400);</script></main>`);
   const locator = await resolveSeen(page, { role: "button", name: "Ready" });
   assert.equal(await locator.getAttribute("data-is"), "go");
   assert.ok(Date.now() - started >= 300, "resolved before the text changed");
@@ -144,8 +145,8 @@ test("frameRoot leads through the iframes a recording names, by what each is cal
 });
 
 test("resolveTarget waits for an element that renders late instead of missing at once", async () => {
-  await page.setContent(`<main><button>Loading</button><script>setTimeout(() => { document.querySelector("button").textContent = "Ready"; }, 400);</script></main>`);
   const started = Date.now();
+  await page.setContent(`<main><button>Loading</button><script>setTimeout(() => { document.querySelector("button").textContent = "Ready"; }, 400);</script></main>`);
   const targets: Target[] = [{ kind: "text", value: "Ready" }, { kind: "css", value: "body > main:nth-child(1) > button:nth-child(1)" }];
   const locator = await resolveTarget(page, targets, { tag: "button", text: "Ready" }, "data-testid");
   assert.equal(await locator.textContent(), "Ready");
