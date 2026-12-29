@@ -2336,6 +2336,26 @@ test("a case is walked and first-run on the first of its devices: one that runs 
   assert.match(desktop.stdout + desktop.stderr, /no test ran/);
 });
 
+test("a first run stays within the run's budget: it is given the calls that are left, the run stops at the budget and not past it, and the stopped case's calls are said by who asked", async () => {
+  const own = await fakeProject(site.url, models);
+  const config = join(own, "omniqa.config.ts");
+  await writeFile(config, (await readFile(config, "utf8")).replace('// { name: "mobile", device: "iPhone 17" }', '{ name: "mobile", device: "iPhone 17" }'));
+  await writePlan(join(own, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [drafted(pc("A guest reaches the about page", "P1", ["dev"]))] }] }, { product: "Shop", date: "2026-12-23" }, ["desktop", "mobile"]));
+  // As in the test below: the walk is the desktop's, and the phone's first run asks the verifier once and the executor three times.
+  const walk = [{ kind: "assert", value: "the cart shows 0 items" }, { kind: "assert", value: "the page offers About or a menu" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "the page says About us" }];
+  models.script("write-tests", [decide("list_tests", {}), decide("open_session", {}), ...walk.map(({ kind, value }) => decide(kind, kind === "do" ? { intent: value } : { claim: value })), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, ...walk] }), done("written")]);
+  const [first, second, finished] = [["click", "e1"], ["click", "e2"], ["done", ""]].map(([verb, ref]) => ({ verb, ref, value: "", reason: "the way there" }));
+  models.script("executor", [first, finished, first, second, finished]);
+  const made = models.calls.length;
+  // The writer's nine decisions and its session's five calls are 14; the phone's first run would make four more.
+  const r = await runCli(["write", "--case", "shop-1", "--budget", "16"], own);
+  for (const role of ["write-tests", "executor"]) models.script(role, []);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.equal(models.calls.length - made, 16, "no call past the budget");
+  assert.match(r.stdout, /\nshop-1: stopped\nwritten 0, needs a human 0, failed 0, stopped at shop-1; 16 model calls \(writer 9, sessions 5, first runs 2, reviewer 0\)/);
+  assert.match(r.stdout, /\nomniqa write: stopped: model call budget of 16 reached \(used 16\); raise it with --budget\n/);
+});
+
 test("a step the phone does another way is recorded there by the case's first run on it, as the phone's own actions, and nobody is asked whether the product changed: the test's reviewer is shown the phone's own steps beside the walked ones, the case is written, and each device replays its own from then on", async () => {
   const own = await fakeProject(site.url, models);
   const config = join(own, "omniqa.config.ts");

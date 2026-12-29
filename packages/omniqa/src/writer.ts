@@ -8,7 +8,7 @@ import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, curr
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
-import { summarizeRun, type JsonReport } from "./commands/test.ts";
+import { CALLS_FILE, summarizeRun, type JsonReport } from "./commands/test.ts";
 import { runSuite } from "./runner.ts";
 import { endpointGroups } from "./knowledge.ts";
 import { openSession, type Session } from "./mcp/session.ts";
@@ -1615,7 +1615,11 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   async function runOn(device: string, c: PlanCase, d: Draft): Promise<{ error?: string; calls: number }> {
     const report = join(cwd, "test-results", `omniqa-write-${c.id}${device === project ? "" : `-${device}`}.json`);
     await rm(report, { force: true });
-    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, OMNIQA_FIRST_RUN: "1" }, (line) => progress(`first run: ${line}`));
+    // The run's budget covers its first runs: each may make the calls that are left (as omniqa test --max-calls counts them), where it
+    // made as many as it liked and was counted after.
+    const counted = join(cwd, CALLS_FILE);
+    await rm(counted, { force: true });
+    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, OMNIQA_FIRST_RUN: "1", OMNIQA_MAX_CALLS: String(Math.max(budget.limit - budget.used, 0)), OMNIQA_CALLS_FILE: counted }, (line) => progress(`first run: ${line}`));
     let json: JsonReport;
     try {
       json = JSON.parse(await readFile(report, "utf8")) as JsonReport;
@@ -1632,6 +1636,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     const calls = summary.modelCalls ?? 0;
     budget.charge(calls);
     by.run += calls;
+    // The run was given what the budget had left and met it: the budget ends the case here, as it does in a round.
+    if (summary.callLimit !== undefined) throw new BudgetExceeded(`model call budget of ${budget.limit} reached (used ${budget.used}); raise it with --budget`);
     const ran = json.stats.expected + json.stats.unexpected + json.stats.flaky;
     const error = failedSpecs(json).get(`${relative(testDir, d.file)}\n${testTitle(c)}`) ?? (ran === 0 ? `no test ran (omniqa test exited ${code}): the title ${JSON.stringify(testTitle(c))} was not found in ${d.rel}` : undefined);
     const stop = error === undefined ? undefined : firstRunStop(error);
