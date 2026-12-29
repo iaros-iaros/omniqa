@@ -113,13 +113,13 @@ export interface HandleLike {
 export interface ElementLike extends HandleLike {
   evaluateInjected(declaration: string, args: unknown[]): Promise<unknown>;
   callInjected(declaration: string, args: unknown[]): Promise<HandleLike>;
-  /** The border box in CSS pixels of the main frame's viewport; null when the element has no box. */
+  /** The border box in CSS pixels on the screen: the main frame's viewport, or the part of it a phone shows of a page wider than its screen. Null when the element has no box. */
   boundingBox(): Promise<Rect | null>;
   /** The frame an iframe element hosts; null for other elements and for a frame the driver cannot reach. */
   contentFrame(): Promise<FrameBase | null>;
   /** "done", or the call-log line when the element is gone or has no box; `options` undefined means "if needed", else the alignment given. */
   scrollIntoViewIfNeeded(options?: ScrollIntoViewOptions): Promise<"done" | string>;
-  /** The element's content quads in the main frame's viewport, CSS pixels; null when it has none or is gone. */
+  /** The element's content quads on the screen (as `boundingBox`), CSS pixels; null when it has none or is gone. */
   contentQuads(): Promise<Point[][] | null>;
   setInputFiles(files: string[]): Promise<void>;
 }

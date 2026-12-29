@@ -7,6 +7,7 @@ import type { Browser } from "../src/context.ts";
 import type { Browser as FirefoxBrowser } from "../src/bidi/page.ts";
 import { TimeoutError } from "../src/errors.ts";
 import type { PageBase } from "../src/model.ts";
+import { devices } from "../src/descriptors.ts";
 import { isFirefox, launchBrowser } from "./helpers.ts";
 import { startSite, type Site } from "./site.ts";
 
@@ -622,4 +623,34 @@ test("an overlay in the page over a frame of another site is named when clicking
   await page.setContent(`<iframe id="f" src="http://localhost:${new URL(site.url).port}/form"></iframe><div id="o" style="position:fixed;inset:0"></div>`);
   await assert.rejects(page.frameLocator("#f").locator("#q").click({ timeout: 500 }), (e: Error) => e instanceof TimeoutError && e.message.includes('- <div id="o"></div> intercepts pointer events'));
   assert.equal(await page.frameLocator("#f").locator("body").evaluate(() => document.activeElement?.id ?? ""), "", "the field in the frame was not clicked");
+});
+
+// A phone's page with one row wider than the screen. Chrome lays such a page out in a viewport as large as the screen shows of it once
+// zoomed out all the way (461 pixels wide here, and the bar at the bottom of that), and shows the screen's part of it: 402 × 681.
+const WIDER = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<style>body{margin:0} header{display:flex;width:461px;height:56px} main{height:2000px} nav{position:fixed;left:0;right:0;bottom:0;height:56px;display:flex} nav a{flex:1}</style></head>
+<body><header><a href="#home">Home</a><button id="balance" style="margin-left:auto;width:50px;padding:0;overflow:hidden" onclick="document.title += ' balance'">12,500 points</button></header>
+<main><button id="mid" onclick="document.title += ' mid'">Middle</button></main>
+<nav><a id="orders" href="#orders" onclick="document.title += ' orders'" onmouseenter="document.title += ' over'">Orders</a><a href="#account">Account</a></nav></body></html>`;
+
+test("on a phone whose page is wider than its screen, a click and a hover land on what the screen had to be moved to: the browser takes a pointer's place on the screen, which is not the page's viewport there", { skip: isFirefox && "mobile emulation is Chrome's" }, async () => {
+  const phone = await browser.newPage({ ...devices["iPhone 16 Pro"] });
+  try {
+    await phone.setContent(WIDER);
+    const screen = () => phone.evaluate(() => ({ wider: window.innerWidth > window.visualViewport!.width, taller: window.innerHeight > window.visualViewport!.height, at: [window.visualViewport!.offsetLeft, window.visualViewport!.offsetTop] }));
+    assert.deepEqual(await screen(), { wider: true, taller: true, at: [0, 0] }, "the page's viewport is larger than the screen");
+    await phone.locator("#mid").click({ timeout: 3000 });
+    // The bar is below the screen and the balance right of it: the browser moves the screen there, and the pointer goes where the element is on the screen.
+    await phone.locator("#orders").click({ timeout: 3000 });
+    assert.equal((await screen()).at[1]! > 0, true, "the screen moved down to the bar");
+    await phone.locator("#balance").click({ timeout: 3000 });
+    assert.equal((await screen()).at[0]! > 0, true, "the screen moved right to the balance");
+    assert.equal(await phone.title(), "mid over orders balance");
+    await phone.evaluate(() => (document.title = ""));
+    await phone.locator("#mid").hover({ timeout: 3000 });
+    await phone.locator("#orders").hover({ timeout: 3000 });
+    assert.equal(await phone.title(), "over");
+  } finally {
+    await phone.close();
+  }
 });

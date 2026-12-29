@@ -116,7 +116,8 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
    * which the capture shows. And Firefox has no capture at one image pixel per CSS pixel: on a viewport of two device pixels per CSS pixel its image is
    * twice as wide, and a point read off it would land at twice its coordinates. The image's own width says which it is, against the window's (a
    * classic scrollbar is in both).
-   * ponytail: a page zoomed in and panned (a visual viewport offset) would shift every point; add visualViewport.offsetLeft and offsetTop if one ever is.
+   * A screen that has moved over a page wider than itself (a visual viewport offset) shifts no point: the driver tells a box on the screen, the
+   * snapshot script a row's place on it, and the hit test adds where the screen starts (`hitTest`).
    */
   async function pixelsOf(width: number): Promise<number> {
     const { zoom, device, inner } = await page.evaluate(() => ({ zoom: window.visualViewport?.scale ?? 1, device: window.devicePixelRatio, inner: window.innerWidth }));

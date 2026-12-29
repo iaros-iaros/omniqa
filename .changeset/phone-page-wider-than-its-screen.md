@@ -1,0 +1,5 @@
+---
+"omniqa": patch
+---
+
+On a phone, a page with one row wider than the screen no longer breaks its test. Chrome lays such a page out in a viewport larger than the screen (as large as the screen shows of the page zoomed out all the way) and shows the screen's part of it, so a bar at the bottom of that viewport is below the screen until the screen moves there. A click on it was never made: the driver asked the page what is at the element's point on the screen, the page answered for its own viewport, a hundred pixels higher, and the click ended as `intercepts pointer events`. A step the model planned fared no better, since the table listed the controls the screenshot did not show and every point it read off the screenshot was looked up in the wrong place. The hit test now asks the page in its own viewport, the table holds what the screen shows with each row's place on it, a point read off the screenshot is looked up where the screen is, and a scroll or a replayed action moves the screen as a user's does.

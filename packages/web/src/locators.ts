@@ -79,8 +79,10 @@ export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: nu
     target = null; // the frame went cross-origin since the snapshot
   }
   let doc: Document = document;
-  let px = x;
-  let py = y;
+  // The point is one of the screen, and a document is asked in its viewport: that starts elsewhere once a phone's screen has moved
+  // over a page wider than itself (the snapshot script's `onScreen`). A frame's viewport is all the frame shows.
+  let px = x + (window.visualViewport?.offsetLeft ?? 0);
+  let py = y + (window.visualViewport?.offsetTop ?? 0);
   let hit: Element | null = null;
   for (;;) {
     let el: Element | null = doc.elementFromPoint(px, py);
@@ -364,10 +366,12 @@ export function kindsOf({ at, look, since, earlier }: { at?: { x: number; y: num
     kinds.earlier = { counts: then };
   }
   if (at === undefined) return kinds;
-  let hit = document.elementFromPoint(at.x, at.y);
+  // A point of the screen, asked in the document's viewport (as `hitTest` asks).
+  const [px, py] = [at.x + (window.visualViewport?.offsetLeft ?? 0), at.y + (window.visualViewport?.offsetTop ?? 0)];
+  let hit = document.elementFromPoint(px, py);
   for (let root = hit?.shadowRoot ?? null; root !== null; root = hit?.shadowRoot ?? null) {
     // Text slotted into a shadow tree hit-tests as a host outside of it: only an element of the root goes deeper.
-    const inner = root.elementFromPoint(at.x, at.y);
+    const inner = root.elementFromPoint(px, py);
     if (inner === null || inner.getRootNode() !== root) break;
     hit = inner;
   }
