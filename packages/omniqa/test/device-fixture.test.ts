@@ -88,6 +88,23 @@ test("gives itself a second", async ({ agent }) => {
   await new Promise((resolve) => setTimeout(resolve, 3000));
 });
 `;
+// The session never closes. An error nobody awaits ends the teardown's wait at once, where a teardown that hangs has a minute.
+const STUCK_SPEC = `import { test } from "omniqa/test";
+import { fakeContacts } from ${JSON.stringify(FAKE)};
+
+const client = fakeContacts();
+const close = (): Promise<never> => {
+  setTimeout(() => {
+    throw new Error("the device did not let go");
+  }, 100);
+  return new Promise<never>(() => undefined);
+};
+test.use({ deviceClient: { ...client, sessions: { close } } });
+
+test("sees no such contact", async ({ agent }) => {
+  await agent.assert("a contact named Zebulon is shown");
+});
+`;
 
 /** One file of the project, run alone and taken away again with what it recorded. */
 async function alone(name: string, spec: string): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -105,4 +122,12 @@ test("the time a test gave itself is its time after a wait that is not: an asser
   assert.equal(r.code, 1, r.stdout + r.stderr);
   // Outside a step, so the message names none: the assert had passed.
   assert.match(r.stdout, /\n {4}✘ {2}gives itself a second +[\d.]+s +1 call\n {9}Error: Test timeout of 1000ms exceeded\.\n/);
+});
+
+test("a test's model calls are counted where its teardown did not end: the line of the test and the summary say the call its failed assert made", async () => {
+  const r = await alone("stuck", STUCK_SPEC);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /\n {4}✘ {2}sees no such contact +[\d.]+s +1 call\n/);
+  assert.match(r.stdout, /teardown failed: Error: the device did not let go/);
+  assert.match(r.stdout, /\n {2}Model calls +1\n/);
 });

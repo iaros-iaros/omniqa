@@ -178,6 +178,9 @@ const members = new WeakMap<TestInfo, { id?: string; email: string; username: st
 /** The test's agent, by the test's info: a timeout's message goes on with the step it runs, and a fixture that acts on the product, or waits while the product does, says so to it (`elsewhere`). */
 const agents = new WeakMap<TestInfo, ReturnType<typeof createAgent>>();
 
+/** How many model calls the test's agent made, by the test's info: the attempt says so itself, whatever became of its teardown. */
+const counts = new WeakMap<TestInfo, () => number>();
+
 /** The throwaway accounts' teardowns in the report: a note each, never a failure. */
 function reportTeardowns(info: TestInfo, done: Teardown[]): void {
   for (const t of done) note(info, `omniqa: ${t.message}`);
@@ -517,6 +520,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     }
     const capabilities = device?.capabilities();
     const counted = countedModels(models ?? createModels(omniqa.models), info);
+    counts.set(info, counted.calls);
     // The page is built here, only for a web project: a device test launches no browser.
     const engine = device ?? createWebEngine(await s.get<PageLike>("page"), { testIdAttribute: omniqa.testIdAttribute, rootDir: info.config.rootDir, baseURL: environment.url, ...(environment.linkedTests === undefined ? {} : { linkedHosts: environment.linkedTests }), ...film });
     if (made !== undefined) {
@@ -570,8 +574,6 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
         await device.close().catch((err: Error) => note(info, `omniqa: could not close the device session: ${err.message}`));
       }
       index?.close();
-      // The test's model calls in one annotation per attempt: the run summary counts them, whatever the steps reported.
-      if (counted.calls() > 0) info.annotations.push({ type: "omniqa-calls", description: String(counted.calls()) });
       if (memory !== undefined && info.retry > 0 && info.status === "passed") await memory.remember("flaky", `${title} passed on retry ${info.retry}`, `${info.file}\n${fullTitle}`);
     });
     // An assert's own wait for a slow result is not the test's time, as the wait for a letter is not.
@@ -815,6 +817,11 @@ async function attempts(id: number, title: string, titlePath: string[], tags: st
         note(info, `omniqa: teardown failed: ${errorText(err).split("\n")[0]}`);
       }
     }
+    // The test's model calls in one annotation per attempt: the run summary counts them, whatever the steps reported. Read here, not in
+    // the agent's own cleanup: a cleanup before it that did not end (an account's deletion the product never answered) left a failed
+    // test, whose verifier had been asked, at "Model calls 0".
+    const calls = counts.get(info)?.() ?? 0;
+    if (calls > 0) info.annotations.push({ type: "omniqa-calls", description: String(calls) });
     // A passed test leaves no empty directory behind.
     try {
       if (readdirSync(info.outputDir).length === 0) rmdirSync(info.outputDir);
