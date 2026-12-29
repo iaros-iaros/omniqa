@@ -920,14 +920,14 @@ function failed(outcome: Outcome, at: string, redact: (text: string) => string, 
 /** A recorded action that no longer gets its reaction: thrown inside a step, and `do` makes it the step's failure. */
 class NoReaction extends Error {}
 
-/** `running()` is what a test whose time is up says of the step it was in: which, on which device, its model calls so far, and what its own failure would name as the cause. Undefined between steps. `elsewhere()` is how a fixture that acts on the product says so. */
-export function createAgent(o: AgentOptions): Agent & { running(): string | undefined; elsewhere(): void } {
+/** `running()` is what a test whose time is up says of the step it was in: which, on which device, its model calls so far, and what its own failure would name as the cause. Undefined between steps. `elsewhere()` is how a fixture that acts on the product says so. `asking()` is what a run that may ask no model says of the step that asked one (the call limit of `omniqa test --max-calls`): which, on which device, and what its replay had missed; it counts no calls, the refused one was never made. */
+export function createAgent(o: AgentOptions): Agent & { running(): string | undefined; asking(): string | undefined; elsewhere(): void } {
   const { engine, store, title } = o;
   const where = (n: number, english: string) => `step ${n} (${JSON.stringify(english)})${o.project === undefined ? "" : ` on ${o.project}`}`;
   // Model calls are counted per step for the report lines, so a run log shows what each step cost and on which project.
   let calls = 0;
   /** The step that runs; its plan says what failed last. */
-  let running: { at: string; lastError?: () => string | undefined; misfit?: string } | undefined;
+  let running: { at: string; lastError?: () => string | undefined; misfit?: string; missed?: string } | undefined;
   const models: Models = {
     /**
      * A model call of a step. An answer that cannot be used (cut off at twice its room too, not JSON, not what the schema asks for)
@@ -1687,6 +1687,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         throw new Error(redact(`recording stale at ${where(n, intent)}: action ${miss.missAt + 1} ${describeAction(recorded[miss.missAt] as Action)} did not match (${miss.message}); ${howToExplore}`));
       }
       const missed = `replay missed action ${miss.missAt + 1}: ${miss.message}`;
+      if (running !== undefined) running.missed = missed;
       if (borrowed && running !== undefined) running.misfit = missed;
       const outcome = await plan(intent, seen, current, borrowed, miss.before);
       return review(n, intent, key, outcome.recorded ?? current, outcome, missed);
@@ -1987,6 +1988,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       }
     },
     running: () => (running === undefined ? undefined : redact(`${running.at}, ${cost()} into it${causes(running.lastError?.(), running.misfit)}`)),
+    asking: () => (running === undefined ? undefined : redact(`${running.at}${running.missed === undefined ? "" : `: ${running.missed}`}`)),
     /**
      * Something beside the agent acted on the product or its page (an admin's action, a letter's link, a sign-in). What has come since the
      * last step is then not that step's doing alone, so the next assert with a timeout has nothing to count from and quotes the page:

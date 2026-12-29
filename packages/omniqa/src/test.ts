@@ -221,7 +221,11 @@ function countedModels(models: Models, info: TestInfo): Models & { calls(): numb
         // ponytail: one appended byte per call is the cross-process counter (an append is atomic); a lock file if a filesystem ever disagrees.
         mkdirSync(dirname(file), { recursive: true });
         appendFileSync(file, ".");
-        if (statSync(file).size > max) info.skip(true, `omniqa: the model call limit of ${max} was reached (--max-calls)`);
+        if (statSync(file).size > max) {
+          // Which step asked: a replay that is to run without a model (--max-calls 0) says where its recording no longer fits.
+          const at = agents.get(info)?.asking();
+          info.skip(true, `omniqa: the model call limit of ${max} was reached (--max-calls)${at === undefined ? "" : ` at ${at}`}`);
+        }
       }
       calls++;
       // ponytail: one call stops the clock for as long as the test's own timeout at the most, so that a model that never answers still ends the test; a limit of a call's own, which a model has where the config gives it a `deadline`, if that is too long to wait.

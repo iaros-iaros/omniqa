@@ -682,6 +682,7 @@ test("omniqa test prints a test's model calls on its line and the run's in the s
   const cut = await run("--env", "staging", "--no-replay", "--project", "desktop", "--max-calls", "2", "tests/shop.e2e.ts");
   assert.equal(cut.code, 1, cut.stdout + cut.stderr);
   assert.equal((await calls()).length - n, 2, "no call past the limit");
+  assert.match(cut.stdout, /\n {4}- {2}buyer can check out\n {9}the model call limit of 2 was reached \(--max-calls\) at step 3 \("click \\"Checkout\\""\) on\n {9}desktop\n/, "the test's own line says which step asked for the call that was not made");
   assert.match(cut.stdout, /\n  Call limit {3}the model call limit of 2 was reached \(--max-calls\); not run to the end:\n {15}shop\.e2e\.ts › buyer can check out\n\n  Tests {8}0 passed · 1 skipped\n  Time {9}[\d.]+ s\n  Model calls {2}2\n/);
   const last = (await readState(dir)).lastRuns?.at(-1);
   assert.deepEqual([last?.callLimit, last?.exitCode], [{ max: 2, notRun: ["shop.e2e.ts › buyer can check out"] }, 1]);

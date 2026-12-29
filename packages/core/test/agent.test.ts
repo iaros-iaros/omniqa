@@ -3076,6 +3076,26 @@ test("of a step that runs the agent says its own calls and errors alone, from it
   assert.equal(failing.agent.running(), undefined);
 });
 
+test("a run that may ask no model can say of which step the question was and what its replay had missed: the step and its device, and no count of its calls, since the one that is refused was never made", async () => {
+  const planned = agentWith({ pages: [cartPage], script: { executor: [NEVER] } });
+  assert.equal(planned.agent.asking(), undefined, "no step runs yet");
+  void planned.agent.do(INTENT);
+  while (planned.calls.length < 1) await sleep(1);
+  assert.equal(planned.agent.asking(), 'step 1 ("add the product to the cart")', "a step that is planned missed nothing");
+  // A recording whose button the page no longer has: that is why a model is asked.
+  const live = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [d("click", "e1"), d("done")] } });
+  await live.agent.do(INTENT);
+  const renamed = agentWith({ pages: [page([el("e1", "button", "Add to basket")])], data: structuredClone(live.data), script: { executor: [NEVER] } });
+  void renamed.agent.do(INTENT);
+  while (renamed.calls.length < 1) await sleep(1);
+  assert.match(renamed.agent.asking() ?? "", /^step 1 \("add the product to the cart"\): replay missed action 1: \S/);
+  // The same of a device that was given the default project's actions.
+  const phone = await onPhone(desktopAbout, { pages: behindMenu(), script: { executor: [NEVER] } });
+  void phone.agent.do(ABOUT);
+  while (phone.roles().length < 1) await sleep(1);
+  assert.equal(phone.agent.asking(), 'step 1 ("open the About page") on mobile: replay missed action 1: no element named About');
+});
+
 test("with replay off a device's first run plans the step as ever: a plan that repeats the default project's actions, each answered, writes nothing; one that differs, or whose action the page does not answer, is the device's own recording", async () => {
   const same = await onPhone(desktopAbout, { pages: [page([el("e1", "link", "About")], "Shop"), page([], "About us")], replay: false, script: { executor: [d("click", "e1")] } });
   await same.agent.do(ABOUT);
