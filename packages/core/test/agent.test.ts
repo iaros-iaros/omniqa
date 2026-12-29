@@ -578,6 +578,25 @@ test("redact hides an account value or a secret in the evidence an assert record
   assert.equal(bare.calls.length, 1, "nothing but a redaction proves nothing on a replay: the verifier looks again");
 });
 
+test("a quote the verifier left words out of is read as the page's words around the gap: its ellipsis is on no page, and what stands before and after it has to be", async () => {
+  const ORDERS = "Your orders\nOrder 1042, placed on Monday, is on its way\nHelp";
+  const kept = (evidence: string) => ({ t: { [CKEY]: { claim: CLAIM, evidence } } });
+  for (const evidence of ["Order 1042 … is on its way", "Order 1042 ... is on its way", "Order 1042 [...] is on its way", "Order 1042 […] is on its way", "… is on its way"]) {
+    const replay = agentWith({ pages: [page([], ORDERS)], data: kept(evidence), explore: false });
+    await replay.agent.assert(CLAIM);
+    assert.equal(replay.calls.length, 0, evidence);
+  }
+  const gone = agentWith({ pages: [page([], "Your orders\nOrder 1042, placed on Monday, was cancelled")], data: kept("Order 1042 … is on its way"), explore: false });
+  await assert.rejects(gone.agent.assert(CLAIM), /recording stale at step 1/);
+  // Dots the page writes itself are quoted with it, and found as before.
+  const own = agentWith({ pages: [page([], "Making your picture... done")], data: kept("Making your picture... done"), explore: false });
+  await own.agent.assert(CLAIM);
+  assert.equal(own.calls.length, 0);
+  const bare = agentWith({ pages: [page([], ORDERS)], data: kept("…"), script: { executor: [{ holds: true, evidence: "is on its way", reasoning: "shown" }] } });
+  await bare.agent.assert(CLAIM);
+  assert.equal(bare.calls.length, 1, "nothing but a gap proves nothing on a replay: the verifier looks again");
+});
+
 test("assert replay waits for late evidence before judging it stale", async () => {
   let snapshots = 0;
   const late: Engine = { async snapshot() { return page([], ++snapshots < 3 ? "Loading" : "Cart: 1 item"); }, screenshot: async () => ({ png: SHOT, scale: 1 }), perform: () => Promise.reject(new Error("unused")), replay: () => Promise.reject(new Error("unused")) };

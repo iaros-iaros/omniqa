@@ -650,10 +650,12 @@ const saidOn = (page: Snapshot): string => normalizeText(pageSection(page).join(
  * (url — title, a table row, visible text) is found. A quoted table row is matched by its role and name only: refs drift when
  * elements are added before them (seen on the mobile dogfood, e13 became e15) and hrefs carry per-visit ids (seen in the dogfood: a
  * userId query on a header link); the verifier joins several rows with "; ", so every part must be there. A redacted account value
- * or secret is a gap: the text around it must be there, and an evidence that is nothing but redaction is on no page.
+ * or secret is a gap: the text around it must be there, and an evidence that is nothing but redaction is on no page. So is an
+ * ellipsis, by which a verifier marks words it left out (`a … b`, `a [...] b`): such a quote was on no page, a replay found its
+ * recording stale and a first run asked the verifier again. Dots a page writes itself are a gap too, with its words on both sides.
  */
 function quoted(evidence: string): (said: string) => boolean {
-  const needles = evidence.split(/\n|; |\[redacted\]/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
+  const needles = evidence.split(/\n|; |\[redacted\]|\[?(?:…|\.{3,})\]?/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
   return (said) => needles.length > 0 && needles.every((needle) => said.includes(needle));
 }
 
