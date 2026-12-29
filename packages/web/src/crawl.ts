@@ -146,11 +146,14 @@ export async function loginError(page: PageLike): Promise<string> {
 /** How a line names the account a test signed up, which has no name in product.yaml: what `expectLogin` is given as its `account`. */
 export const SIGNED_UP = "the account the test signed up";
 
-/** The login a test or a session expects: throws when the outcome differs; resolves to the error text of an expected failure, "" on success. */
+/** A visitor's sign-in that found its form under something a visitor answers first: nothing was typed, and the page is the login page it opened. */
+export class LoginCovered extends Error {}
+
+/** The login a test or a session expects: throws when the outcome differs (`LoginCovered` for a form something lies over); resolves to the error text of an expected failure, "" on success. */
 export async function expectLogin(page: PageLike, baseUrl: string, loginPath: string, fields: Record<string, string>, account: string, o: LoginOptions = {}): Promise<string> {
   const r = await logIn(page, baseUrl, loginPath, fields, { visitor: true, ...(o.password === undefined ? {} : { password: o.password }), ...(o.signedIn === undefined ? {} : { signedIn: o.signedIn }) });
   // A form nobody could type into is no sign-in the product refused: whatever was expected, the notice over it comes first.
-  if (r.covered !== undefined) throw new Error(`could not log in as ${account}: the login form is covered by ${r.covered}: a visitor answers that before signing in, so it is a step of the test before the login`);
+  if (r.covered !== undefined) throw new LoginCovered(`could not log in as ${account}: the login form is covered by ${r.covered}: a visitor answers that before signing in, so it is a step of the test before the login`);
   if (o.expect === "failure") {
     if (r.ok) throw new Error(`the login as ${account} succeeded, but a failure was expected`);
     return r.error;

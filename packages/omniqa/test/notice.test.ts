@@ -13,10 +13,13 @@ import { fakeModelServer, fakeProject, runCli, withMarkers, type FakeModelServer
 const NOTICE = `<div id="notice" style="position:fixed;left:0;top:0;width:100%;height:100%;background:rgba(0,0,0,.8);color:#fff"><p>We use cookies. Are you 18 or older?</p><button onclick="document.cookie='agreed=1; path=/';document.getElementById('notice').remove()">Accept</button></div>`;
 const COVERED = 'div "We use cookies\\. Are you 18 or older\\? Accept"';
 
+/** The one page the notice lies over, where a product shows it there alone (its login page: a guest's other pages show none); none: over every page. */
+let only: string | undefined;
+
 function noticed(handle: (req: IncomingMessage, res: ServerResponse) => void): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     const cookie = req.headers.cookie ?? "";
-    if (!/\bagreed=1/.test(cookie) && !/\buser=/.test(cookie)) {
+    if (!/\bagreed=1/.test(cookie) && !/\buser=/.test(cookie) && (only === undefined || req.url === only)) {
       const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse;
       res.end = ((chunk?: unknown, ...rest: unknown[]) => end(typeof chunk === "string" && /^<!doctype html/i.test(chunk) ? `${chunk}${NOTICE}` : chunk, ...rest)) as ServerResponse["end"];
     }
@@ -52,7 +55,7 @@ before(async () => {
   await writeFile(join(project, ".env"), "OPENAI_API_KEY=fake\nOMNIQA_FREE_EMAIL=a@b.test\nOMNIQA_FREE_PASSWORD=pw\n");
   await mkdir(join(project, ".omniqa", "knowledge", "crawl"), { recursive: true });
   await writeFile(join(project, ".omniqa", "knowledge", "crawl", "home.md"), `# / — Shop\n<!-- knowledge: no-repo 2026-10-22T00:00:00.000Z -->\n\n### Page\n\n- route: /\n- url: ${url}/\n- title: Shop\n\n### Elements\n\ne1 | button | Accept\ne2 | link | About\n`);
-  await writePlan(join(project, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [planned("A member is told that they are signed in", false, "account free (member)"), planned("A new member is signed in after signing up", true, "a new account")] }] }, { product: "Shop", date: "2026-10-22" }));
+  await writePlan(join(project, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [planned("A member is told that they are signed in", false, "account free (member)"), planned("A new member is signed in after signing up", true, "a new account"), planned("A member signs in where the notice lies over the login page alone", false, "account free (member)")] }] }, { product: "Shop", date: "2026-10-22" }));
 });
 after(async () => {
   await models.close();
@@ -84,7 +87,7 @@ test("the writer's session is refused a sign-in under the notice and signs in af
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /\n  shop-1 round 1: writer 9 calls, session 3 calls → tests\/dev\/e2e\/shop\.e2e\.ts \(4 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve — fine\n/);
   const walked = (await steps()).filter((l) => l.kind === "step");
-  assert.match(String(walked.find((l) => l.tool === "open_session")!.error), new RegExp(`^open_session failed: could not log in as free: the login form is covered by ${COVERED}: a visitor answers that before signing in, so it is a step of the test before the login$`));
+  assert.match(String(walked.find((l) => l.tool === "open_session")!.error), new RegExp(`^open_session failed: could not log in as free: the login form is covered by ${COVERED}: a visitor answers that before signing in, so it is a step of the test before the login \\(open the session without the account, answer it with a do step, then login in the session; where the page the session opens on shows none, it lies over the login page alone: open the session with path /login\\)$`));
   const logins = walked.filter((l) => l.tool === "login");
   assert.equal(logins[0]!.error, 'login failed: account "nope" is not in product.yaml');
   assert.match(String(logins[1]!.result), /^signed in as free\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
@@ -111,4 +114,33 @@ test("the writer's session is refused a sign-up under the notice, which a member
   assert.match(String(walked.find((l) => l.tool === "open_session")!.error), new RegExp(`^open_session failed: the page is covered by ${COVERED}: a visitor answers that before signing up, so it is a step of the test before the sign-up \\(open the session without signUp, answer it with a do step, then sign up in the session\\)$`));
   assert.match(String(walked.find((l) => l.tool === "sign_up")!.result), /^signed a throwaway account up through POST \/api\/signup\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
   assert.match(await source(), /test\("shop-2: A new member is signed in after signing up", async \(\{ page, agent, signUp \}\) => \{\n  await page\.goto\("\/"\);\n  await agent\.do\("click \\"Accept\\""\);\n  await signUp\(\);\n  await agent\.assert\("the page says Signed in"\);\n\}\);\n/);
+});
+
+test("a notice that lies over the login page alone: a sign-in the writer's session is refused leaves the session on the page it was on and says where the notice is answered, and the test opens the login page, answers it there and logs in", async (t) => {
+  only = "/login";
+  t.after(() => (only = undefined));
+  models.script("write-tests", [
+    decide("open_session", {}),
+    decide("login", { account: "free" }),
+    decide("snapshot", {}),
+    decide("close", {}),
+    decide("open_session", { path: "/login" }),
+    decide("do", { intent: 'click "Accept"' }),
+    decide("login", { account: "free" }),
+    decide("assert", { claim: "the page says Signed in" }),
+    decide("close", {}),
+    decide("write_test", { steps: [{ kind: "goto", value: "/login" }, { kind: "do", value: 'click "Accept"' }, { kind: "login", value: "free" }, { kind: "assert", value: "the page says Signed in" }] }),
+    done("written"),
+  ]);
+  models.script("review-tests", [approve]);
+  const r = await runCli(["write", "--case", "shop-3"], project);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /\n  shop-3 round 1: writer 11 calls, session 3 calls → tests\/dev\/e2e\/shop\.e2e\.ts \(4 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve — fine\n/);
+  const walked = (await steps()).filter((l) => l.kind === "step");
+  const logins = walked.filter((l) => l.tool === "login");
+  // The refused sign-in had opened the login page, which no step of the test leads to: a step recorded there would be one the test never reaches.
+  assert.match(String(walked.find((l) => l.tool === "snapshot")!.result), /^Page: http:\/\/127\.0\.0\.1:\d+\/ — Shop\n/);
+  assert.match(String(logins[0]!.error), new RegExp(`^login failed: could not log in as free: the login form is covered by ${COVERED}: a visitor answers that before signing in, so it is a step of the test before the login \\(the session is back on http://127\\.0\\.0\\.1:\\d+/: answer it there with a do step, then sign in; where that page shows none, it lies over the login page alone: close the session and open one with path /login\\)$`));
+  assert.match(String(logins[1]!.result), /^signed in as free\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  assert.match(await source(), /test\("shop-3: A member signs in where the notice lies over the login page alone", async \(\{ page, agent, logIn \}\) => \{\n  await page\.goto\("\/login"\);\n  await agent\.do\("click \\"Accept\\""\);\n  await logIn\("free"\);\n  await agent\.assert\("the page says Signed in"\);\n\}\);\n/);
 });
