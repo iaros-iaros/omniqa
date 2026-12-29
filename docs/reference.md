@@ -1627,7 +1627,7 @@ Summary
   recording), `recorded  the reactions of step 1`, `converted  steps 1 to 4: …` (an earlier version's recording, kept by
   [what a user sees](#how-a-recording-names-an-element)), `healed  step 1 …` with the missed action and the difference,
   `re-verified  step 5: …` with the verifier's reason, `note  …` for a throwaway
-  account's teardown. A step planned or verified again is every agentic run's routine and is no line: at a terminal one
+  account's teardown and for a page that had not finished its work when a replay acted on it. A step planned or verified again is every agentic run's routine and is no line: at a terminal one
   line under the output says how many files are running and the step a test just finished, and the JSON report
   (`test-results/omniqa-run.json`) keeps every step's line.
 - **Under a failed test**: its error, the lines of its stack that are in the project's own files (the report keeps the
@@ -2097,12 +2097,45 @@ come on its screen for half a second since (its element table and its text, digi
 half a second on a page that stands still and longer on one that is still loading, with no model call, and it is part of
 the test's time.
 
-No action after it on the same address waits, and no step the executor plans, which has had a model's time. A scroll and a
-key pressed on the page wait as a click does; a recorded navigation and a recorded `wait` do not. A step that an assert
-with a `timeout` counts from has waited for its page already (below), and a native app's screen is not waited for. Its
-limits: a page that is loaded again at its own address is not waited for; a layer that comes later than half a second
-after the page's last change is met as it was before; and a page that keeps a request open from the start (a long poll)
-is acted on after `missTimeout`.
+No action after it on the same address waits for that, and no step the executor plans, which has had a model's time. A
+scroll and a key pressed on the page wait as a click does; a recorded navigation and a recorded `wait` do not. A step that
+an assert with a `timeout` counts from has waited for its page already (below), and a native app's screen is not waited
+for. Its limits: a page that is loaded again at its own address is not waited for; a layer that comes later than half a
+second after the page's last change is met as it was before; and a page that keeps a request open from the start (a long
+poll) is acted on after `missTimeout`.
+
+**A page that has not finished.** A step the executor plans has a model's seconds between two actions, and a replay has
+none: it writes the next message of a chat a second after the last one, while the reply to that one is still being
+written. A product that takes no Enter meanwhile keeps the message in its box, and the step passes all the same, on what
+the reply changes on the page. So a step that is planned notes of an action that the page had finished first: more moved
+on the page after an earlier action on the same address than before that action (typing dots, a loader, the cursor of a
+reply that is being written: what keeps moving, as [an assert that waits](#what-the-executor-sees) counts it), and no more
+did when this action was done. The recording keeps that with the action:
+
+```json
+{ "verb": "fill", "value": "Are you there?", "reaction": "screen", "gone": ["moving"],
+  "seen": { "role": "textbox", "name": "Message" } }
+```
+
+Before such an action a replay gives the page the time to finish: until no more moves on it than before the earlier
+action, for half a second on end, since a page may show its work a moment after the action that starts it. That is half a
+second on a page that has finished already, and three minutes at the most, of which `missTimeout` is part of the test's
+time and the rest is not. A page that has not finished by then is acted on all the same, and the test says so under its
+line ([what a run prints](#what-a-run-prints)):
+
+```
+note  step 3 ("write the next message and press Enter") on desktop waited 180 s for the page to
+      finish what it was doing, and more moves on it still than before: going on
+```
+
+From there on the page is taken as it is, so a later action of the test does not wait three minutes again for the same.
+
+An action without the note is done at once, as it was. Only a step that is planned writes the note: a recording made
+before it was kept replays as it did until its test is written again or its step heals. A recorded navigation and a
+recorded `wait` take no note. Its limits: what moves is what the browser animates without end, so a page that works with
+nothing moving (a loader that a script moves, a request in flight) is not seen to work; work that takes the page to
+another address is not waited for; and on a page where more moves for good once its work is over (a reply that brings a
+pulsing button) nothing is seen to finish and nothing is noted. A native app's screen is not counted.
 
 **An assert that waits.** A result the product is still making when the step runs (a generated image, an export, a
 payment being confirmed) is no failure of the test that asks about it a moment early. Such an assert says how long its
