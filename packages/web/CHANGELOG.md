@@ -1,5 +1,12 @@
 # @omniqa/web
 
+## 0.45.3
+
+### Patch Changes
+
+- @omniqa/browser@0.45.3
+  - @omniqa/core@0.45.3
+
 ## 0.45.2
 
 ### Patch Changes
