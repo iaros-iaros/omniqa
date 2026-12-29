@@ -1,5 +1,20 @@
 # omniqa
 
+## 0.45.6
+
+### Patch Changes
+
+- 78ea3fd: The first click into a frame of another site (a payment provider's field, an embedded sign-in) lands every time: one the browser gave to the page around a frame that had only just come is made again, where it ended the step as `its input is held`.
+- 343db77: A test keeps the time it gave itself (`test.setTimeout`) after a wait that is not its time, and its model calls are on its line when its teardown failed; a run at its call limit says which step asked for the call; a first run of `omniqa write` stays within the run's budget, a stopped case's calls are said by who asked, and a first run leaves no heal note in the project's memory.
+- a62281c: On a phone, a page with one row wider than the screen no longer breaks its test. Chrome lays such a page out in a viewport larger than the screen (as large as the screen shows of the page zoomed out all the way) and shows the screen's part of it, so a bar at the bottom of that viewport is below the screen until the screen moves there. A click on it was never made: the driver asked the page what is at the element's point on the screen, the page answered for its own viewport, a hundred pixels higher, and the click ended as `intercepts pointer events`. A step the model planned fared no better, since the table listed the controls the screenshot did not show and every point it read off the screenshot was looked up in the wrong place. The hit test now asks the page in its own viewport, the table holds what the screen shows with each row's place on it, a point read off the screenshot is looked up where the screen is, and a scroll or a replayed action moves the screen as a user's does.
+- abafed7: One bad answer of a model no longer ends a test. An answer that came without content (an HTTP 200 from the provider with nothing in its message) ended the run it came in, and a writer's round with it: three first runs in a week on a real product. A call to an OpenAI-compatible API now asks again as after a 429, 2 s and 4 s apart and three tries in all, and what the empty answers cost is counted with the call. A step of a test whose model answered what it cannot use (cut off at the output limit at twice the room too, not JSON, not what the schema asks for) puts the same request once more; a second such answer fails the step as before. And a quote in which the verifier left words out (`Order 1042 … is on its way`, `[...]`) is matched by the words on both sides of the ellipsis: such a quote was on no page, so a replay found its recording stale and a first run paid the verifier again.
+- @omniqa/browser@0.45.6
+  - @omniqa/core@0.45.6
+  - @omniqa/device@0.45.6
+  - @omniqa/github@0.45.6
+  - @omniqa/gitlab@0.45.6
+  - @omniqa/web@0.45.6
+
 ## 0.45.5
 
 ### Patch Changes
