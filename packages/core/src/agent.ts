@@ -708,14 +708,16 @@ function stood(seen: Seen): string {
 
 /**
  * What the element acted on reads beside the recorded one that stood there. Of two without words, whether they show the same
- * picture, where a digest of each one's is kept (`bare.icon`): under a chat's reply a speaker and a thumbs-up stand in the same
+ * picture, where a digest of each one's is kept (`bare.picture`): under a chat's reply a speaker and a thumbs-up stand in the same
  * place as far as a recording keeps it, and told only that neither reads anything, a reviewer healed a click on the speaker in
- * six tries of fifteen of a step that names the thumbs-up.
+ * six tries of fifteen of a step that names the thumbs-up. An earlier version's digest counts the background (`bare.icon`):
+ * beside this version's the same digest is the same drawing, and another one says nothing, the drawing may stand on a background.
  */
 function reads(recorded: Seen, now: Seen): string {
   if (recorded.name !== "" || now.name !== "") return `it reads ${JSON.stringify(now.name)}, and the recorded one read ${JSON.stringify(recorded.name)}`;
-  const [was, is] = [recorded.bare?.icon, now.bare?.icon];
-  return `neither has words${was === undefined || is === undefined ? "" : was === is ? ", and both show the same picture" : ", and the two show different pictures"}`;
+  const [was, is] = [recorded.bare?.picture ?? recorded.bare?.icon, now.bare?.picture ?? now.bare?.icon];
+  const oneVersion = (recorded.bare?.picture === undefined) === (now.bare?.picture === undefined);
+  return `neither has words${was === undefined || is === undefined || (was !== is && !oneVersion) ? "" : was === is ? ", and both show the same picture" : ", and the two show different pictures"}`;
 }
 
 /**

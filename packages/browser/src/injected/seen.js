@@ -114,7 +114,7 @@ export const seen = (() => {
   function contextOf(all) {
     const index = new Map();
     all.forEach((r, i) => index.set(r.el, i));
-    return { all, index, heads: null, under: new Map(), within: new Map(), icon: new Map(), holds: new Map(), lists: new Map() };
+    return { all, index, heads: null, under: new Map(), within: new Map(), icon: new Map(), iconWas: new Map(), holds: new Map(), lists: new Map() };
   }
   /** How many of the rows come before a node in reading order. */
   function before(ctx, node) {
@@ -399,31 +399,41 @@ export const seen = (() => {
     return [...met.values()];
   }
   const digest = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+  /** A picture's file as a digest keeps it: its name, whatever serves it and whatever number a build asks it by; and all of a picture that is written into the page. */
+  const fileOf = (url) => (url.startsWith('data:') ? url : url.split('/').pop().split('?')[0]);
   /**
-   * What its picture is, for a control without a word: the drawing of an svg, the glyph of an icon font, a picture's file.
+   * What its picture is, for a control without a word: the drawing of an svg, the glyph of an icon font, a picture's file; and of
+   * one that draws nothing itself, the picture files of its background. Never what it is drawn on: a gradient, and any background
+   * behind a drawing, is another one under the pointer, where a replay's last click left it.
+   * `was`: as 0.45.4 and earlier digested it, the whole background counted, for a recording that keeps that digest (`bare.icon`).
    * ponytail: a digest of what draws the picture stands in for a look at its pixels; a file renamed by a build is another picture
-   * to it, and the control is then found by the ones beside it.
+   * to it, and the control is then found by the ones beside it. A picture that the style of a part inside it draws (a span's
+   * background, a mask) is none: the files of those too, if a product draws its icons so.
    */
-  function iconOf(el, ctx) {
-    if (ctx.icon.has(el)) return ctx.icon.get(el);
+  function iconOf(el, ctx, was) {
+    const memo = was ? ctx.iconWas : ctx.icon;
+    if (memo.has(el)) return memo.get(el);
     const parts = [];
     const shapes = (s) => [...s.querySelectorAll('path,circle,rect,line,polyline,polygon,ellipse,use')].map((p) => p.tagName + ':' + (p.getAttribute('d') || p.getAttribute('href') || p.getAttribute('xlink:href') || ['cx', 'cy', 'r', 'x', 'y', 'width', 'height', 'points', 'x1', 'y1', 'x2', 'y2'].map((a) => p.getAttribute(a) || '').join(','))).join('|');
     for (const s of el.matches('svg') ? [el] : el.querySelectorAll('svg')) parts.push(shapes(s));
-    for (const i of el.matches('img') ? [el] : el.querySelectorAll('img')) parts.push('img:' + (i.currentSrc || i.src || '').split('/').pop().split('?')[0]);
+    for (const i of el.matches('img') ? [el] : el.querySelectorAll('img')) { const src = i.currentSrc || i.src || ''; parts.push('img:' + (was ? src.split('/').pop().split('?')[0] : fileOf(src))); }
     for (const c of [el, ...el.querySelectorAll('i,span')]) {
       for (const pseudo of ['::before', '::after']) {
         const g = getComputedStyle(c, pseudo).content;
         if (g && g !== 'none' && g !== 'normal' && g !== '""') parts.push('glyph:' + g);
       }
     }
-    const bg = getComputedStyle(el).backgroundImage;
-    if (bg && bg !== 'none') parts.push('bg:' + bg);
+    const bg = getComputedStyle(el).backgroundImage || '';
+    if (was && bg && bg !== 'none') parts.push('bg:' + bg);
     const text = norm(el.textContent);
     if (text) parts.push('text:' + text);
+    if (!was && parts.length === 0) for (const file of bg.matchAll(/url\("((?:[^"\\]|\\.)*)"\)/g)) parts.push('bg:' + fileOf(file[1]));
     const icon = parts.length ? digest(parts.join('||')) : '';
-    ctx.icon.set(el, icon);
+    memo.set(el, icon);
     return icon;
   }
+  /** The picture a description keeps of a control without words, and whether an earlier version digested it (`icon`, the background counted). */
+  const pictureOf = (bare) => (bare && bare.picture === undefined && bare.icon !== undefined ? { digest: bare.icon, was: true } : { digest: bare && bare.picture, was: false });
   /** A row by its neighbours in reading order: the named row before it, which wordless one of its role after that, the named row after, how many wordless ones of its role in between. */
   function anchorsOf(all, i) {
     const me = all[i];
@@ -473,7 +483,7 @@ export const seen = (() => {
       const wordless = kin.filter((r) => r.name === '');
       d.bare = { gap: near.gap, run: near.run, nth: wordless.indexOf(me) + 1, of: wordless.length };
       const icon = iconOf(el, ctx);
-      if (icon) { d.bare.icon = icon; d.bare.alike = wordless.filter((r) => iconOf(r.el, ctx) === icon).length; }
+      if (icon) { d.bare.picture = icon; d.bare.alike = wordless.filter((r) => iconOf(r.el, ctx) === icon).length; }
       // Others show its picture too, or it shows none. Without a step none of them is looked at: a description then costs what
       // it cost in 0.41.0.
       if (named && d.bare.alike !== 1) around(wordless.filter((r) => iconOf(r.el, ctx) === icon));
@@ -608,8 +618,9 @@ export const seen = (() => {
     const type = d.type === undefined ? USUAL[d.role] : d.type;
     const kin = all.filter((r) => r.role === d.role && typeOf(r.el) === type && document.contains(r.el));
     // Those alike, as they were when the texts were kept: that read the same, or without words that show the same picture.
-    const picture = d.name === '' ? iconOf(found.el, ctx) : '';
-    const els = kin.filter((r) => (d.name === '' ? r.name === '' && iconOf(r.el, ctx) === picture : sameWords(d.name, r.name))).map((r) => r.el);
+    const was = pictureOf(d.bare).was;
+    const picture = d.name === '' ? iconOf(found.el, ctx, was) : '';
+    const els = kin.filter((r) => (d.name === '' ? r.name === '' && iconOf(r.el, ctx, was) === picture : sameWords(d.name, r.name))).map((r) => r.el);
     const stretches = stretchesOf(els), at = els.indexOf(found.el);
     const texts = [...kept.after.map((words) => ({ words, side: 'after', off: 0 })), ...kept.before.map((words) => ({ words, side: 'before', off: 1 }))];
     // The ones of those alike each text stands around, on its side. The last one left has no other to bound its block: the page is around it.
@@ -710,8 +721,9 @@ export const seen = (() => {
     const b = d.bare || { gap: 1, run: 1, nth: 1, of: 1 };
     const N = same.filter((r) => r.name === '');
     if (N.length === 0) return miss('no ' + d.role + ' without words');
-    if (b.icon) {
-      const I = N.filter((r) => iconOf(r.el, ctx) === b.icon);
+    const kept = pictureOf(b);
+    if (kept.digest) {
+      const I = N.filter((r) => iconOf(r.el, ctx, kept.was) === kept.digest);
       if (I.length === 1 && b.alike === 1) return hit(I[0], 'its picture');
       if (I.length > 0 && I.length === b.alike) {
         const A = I.filter((r) => between(r, false));

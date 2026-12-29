@@ -364,7 +364,7 @@ const ICONS = `<main><form><textarea aria-label="Message" data-is="box"></textar
 test("a control without words is kept by its picture and by the named ones beside it", async () => {
   await page.setContent(ICONS);
   const send = await seenOf("[data-is=send]");
-  assert.deepEqual({ ...send, bare: { ...(send.bare as object), icon: "" } }, { role: "button", name: "", in: "form", after: "textbox Message", before: "link Help", bare: { gap: 2, run: 2, nth: 2, of: 2, icon: "", alike: 1 }, item: { nth: 2, of: 2, lists: 1, row: 1, after: "textbox Message", before: "link Help", in: "main" } });
+  assert.deepEqual({ ...send, bare: { ...(send.bare as object), picture: "" } }, { role: "button", name: "", in: "form", after: "textbox Message", before: "link Help", bare: { gap: 2, run: 2, nth: 2, of: 2, picture: "", alike: 1 }, item: { nth: 2, of: 2, lists: 1, row: 1, after: "textbox Message", before: "link Help", in: "main" } });
   // Another icon button before it: its picture is still the only one of its kind.
   await change(() => (document.querySelector("[data-is=attach]") as HTMLElement).insertAdjacentHTML("beforebegin", '<button><svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg></button>'));
   assert.equal(await found(send), "found send");
@@ -380,6 +380,79 @@ test("a control whose picture changed is the one that stands exactly where it st
   assert.equal(await found(send), "found send");
   await change(() => (document.querySelector("[data-is=attach]") as HTMLElement).remove());
   assert.equal(await found(send), "no button without words shows its picture");
+});
+
+/** A chat's message box and the buttons without words beside it: the send button is drawn on a gradient, a lighter one under the pointer. */
+const CHAT = `<style>
+  button { width: 40px; height: 40px; border: 0 }
+  .send { background-image: linear-gradient(rgb(200, 0, 200), rgb(120, 0, 200)) }
+  .send:hover { background-image: linear-gradient(rgb(230, 90, 230), rgb(160, 80, 230)) }
+</style><main><form><textarea aria-label="Message"></textarea>
+  <button data-is="menu"><svg width="16" height="16"><use href="#icons-menu"/></svg></button>
+  <button class="send" data-is="send"><svg width="16" height="16"><use href="#icons-send"/></svg></button>
+  <button data-is="call"><svg width="16" height="16"><use href="#icons-phone"/></svg></button><a href="/terms">Terms</a></form></main>`;
+/** The digest a description keeps of a picture (`digest` in injected/seen.js), for a test that writes what an earlier version kept. */
+const digest = (s: string): string => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+
+test("a control without words is told by what it draws, never by what it is drawn on: under the pointer its background is another, and it is found there among other neighbours", async () => {
+  await page.setContent(CHAT);
+  await page.mouse.move(0, 0);
+  const drawnOn = () => page.evaluate(() => getComputedStyle(document.querySelector("[data-is=send]") as HTMLElement).backgroundImage);
+  const [send, plain] = [await seenOf("[data-is=send]"), await drawnOn()];
+  // The page is a phone's: no menu beside it, an offer before the terms. And the pointer rests on it, as after the click before.
+  await change(() => {
+    (document.querySelector("[data-is=menu]") as HTMLElement).remove();
+    (document.querySelector("a") as HTMLElement).insertAdjacentHTML("beforebegin", "<button>Upgrade</button>");
+  });
+  await page.locator("[data-is=send]").hover();
+  assert.notEqual(await drawnOn(), plain, "the page draws it on another background under the pointer");
+  assert.equal(await found(send), "found send");
+  // Described under the pointer, it is the same picture, and found away from it.
+  const hovered = await seenOf("[data-is=send]");
+  await page.mouse.move(0, 0);
+  assert.equal(await drawnOn(), plain);
+  assert.equal(await found(hovered), "found send");
+  assert.deepEqual(hovered.bare, { ...(send.bare as object), gap: 1, run: 2, nth: 1, of: 2 });
+});
+
+test("a recording says which picture it keeps: an earlier version's counts the background (`icon`) and is found as that version found it, this one's does not (`picture`)", async () => {
+  await page.setContent(CHAT);
+  await page.mouse.move(0, 0);
+  const send = await seenOf("[data-is=send]");
+  const { picture, icon: _, ...rest } = send.bare as { picture?: string; icon?: string };
+  // As 0.45.4 digested it: what it draws, then its background as the browser computes it.
+  const drawnOn = await page.evaluate(() => getComputedStyle(document.querySelector("[data-is=send]") as HTMLElement).backgroundImage);
+  const old: Seen = { ...send, bare: { ...rest, icon: digest(`use:#icons-send||bg:${drawnOn}`) } };
+  await change(() => (document.querySelector("[data-is=menu]") as HTMLElement).remove());
+  assert.equal(await found(old), "found send");
+  assert.deepEqual([typeof picture, rest], ["string", { gap: 2, run: 3, nth: 2, of: 3, alike: 1 }]);
+  assert.equal(await found(send), "found send");
+});
+
+/** A picture written into the page: an svg of one shape as a `data:` address. */
+const svgAs = (shape: string) => `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3C${shape}/%3E%3C/svg%3E`;
+
+test("a control that draws nothing itself shows the picture file of its background, whatever serves it; a gradient is no picture, and a picture written into the page is told by all of it", async () => {
+  await page.setContent(`<style>button { width: 24px; height: 24px; border: 0 }</style><main><h1>Player</h1>
+    <button data-is="play" style="background-image: url('${site.url}/a/play.svg?v=3'), linear-gradient(#eee, #ccc)"></button>
+    <button data-is="stop" style="background-image: url('${site.url}/a/stop.svg?v=3')"></button>
+    <button data-is="plain" style="background-image: linear-gradient(#eee, #ccc)"></button>
+    <button data-is="next" style="background-image: url(&quot;${svgAs("path d='M1 1h9'")}&quot;)"></button>
+    <button data-is="last" style="background-image: url(&quot;${svgAs("path d='M5 5h3'")}&quot;)"></button>
+    <button data-is="up"><img alt="" width="16" height="16" src="${svgAs("circle r='2'")}"></button>
+    <button data-is="down"><img alt="" width="16" height="16" src="${svgAs("circle r='4'")}"></button><a href="/help">Help</a></main>`);
+  const all = ["play", "stop", "plain", "next", "last", "up", "down"];
+  const kept: Seen[] = [];
+  for (const is of all) kept.push(await seenOf(`[data-is=${is}]`));
+  const bare = kept.map((seen) => seen.bare as { picture?: string; alike?: number });
+  assert.deepEqual([bare[2]?.picture, new Set(bare.map((b) => b.picture)).size, bare.map((b) => b.alike)], [undefined, 7, [1, 1, undefined, 1, 1, 1, 1]]);
+  // Another host serves the file, another build asks it under another number, the gradient is gone; and the controls beside each are others.
+  await page.evaluate((host) => {
+    (document.querySelector("[data-is=play]") as HTMLElement).style.backgroundImage = `url("${host}/b/c/play.svg?v=4")`;
+    (document.querySelector("h1") as HTMLElement).insertAdjacentHTML("afterend", "<button></button><a href='/new'>New</a>");
+    for (const is of ["stop", "last", "down"]) (document.querySelector(`[data-is=${is}]`) as HTMLElement).insertAdjacentHTML("afterend", "<a href='/more'>More</a>");
+  }, site.deadUrl);
+  for (const [k, is] of all.entries()) if (is !== "plain") assert.equal(await found(kept[k] as Seen), `found ${is}`);
 });
 
 const GALLERY = `<main><h2>Videos</h2><ul>

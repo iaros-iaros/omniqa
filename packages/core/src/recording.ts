@@ -45,8 +45,13 @@ export type Seen = {
     /** The words beside it that none of the others has, and how many controls stand between each and it: 0 and up where the words come first, -1 and down where it does. */
     beside?: { words: string; apart: number }[];
   };
-  /** A control without words: which of its role after the named one before it and how many stand between the two named ones, which of all without words on the page, and a digest of its picture with how many show the same. */
-  bare?: { gap: number; run: number; nth: number; of: number; icon?: string; alike?: number };
+  /**
+   * A control without words: which of its role after the named one before it and how many stand between the two named ones, which
+   * of all without words on the page, and a digest of its picture with how many show the same. `picture`: of what it draws, never
+   * of the background it is drawn on, which is another one under the pointer. `icon`: an earlier version's digest (0.45.4 and
+   * before), the background counted, which a lookup still finds as that version did.
+   */
+  bare?: { gap: number; run: number; nth: number; of: number; picture?: string; icon?: string; alike?: number };
   /**
    * Of one that reads as others do, or has no words as others have none, and that nothing beside it tells from them: the texts
    * around it that its step's words cover ("Remove the Chair from the cart": "Chair"), those before it (`after`: it stands after
