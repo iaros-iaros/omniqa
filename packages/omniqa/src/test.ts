@@ -271,11 +271,12 @@ async function openContext(s: Scope): Promise<ContextLike> {
  * A wait that is not the test's time (a letter on its way, a result an assert was given time for, a page that is still working):
  * the test's deadline is lifted past the `ms` the wait may take, and the test has its whole time again after. A wait inside another
  * (the agent takes some of its own within an assert's time) never shortens that one: the deadline is the later of the two ends, and
- * the outer one's again once the inner wait is over.
+ * the outer one's again once the inner wait is over. Its whole time is the one the test gave itself (`test.setTimeout` in its body),
+ * where it did: with the run's instead, a test that had asked for ten minutes ended two minutes after its first assert that waits.
  */
 async function offTheClock<T>(ms: number, work: () => Promise<T>): Promise<T> {
   const store = current.getStore();
-  const timeout = uses.timeout ?? options().timeout;
+  const timeout = store?.timeout ?? uses.timeout ?? options().timeout;
   if (store === undefined || timeout === 0) return work();
   const { deadline, lifted = 0 } = store;
   const until = Date.now() + ms;
@@ -692,8 +693,8 @@ function createDeadline(step: () => string | undefined) {
   };
 }
 type Deadline = ReturnType<typeof createDeadline>;
-/** The test that runs; `lifted` is the end of the wait it is in, where that is not its time (`offTheClock`). */
-const current = new AsyncLocalStorage<{ info: TestInfo; deadline: Deadline; lifted?: number }>();
+/** The test that runs; `lifted` is the end of the wait it is in, where that is not its time (`offTheClock`); `timeout` is the time it gave itself in its body. */
+const current = new AsyncLocalStorage<{ info: TestInfo; deadline: Deadline; lifted?: number; timeout?: number }>();
 /** The attempt that runs now (a file's tests run one at a time): what an error nothing awaited is the failure of. */
 let attempting: Deadline | undefined;
 if (run !== undefined) {
@@ -990,7 +991,11 @@ export const test = Object.assign(testFn, {
     if (options().timeout === 0) return;
     const store = current.getStore();
     if (store === undefined) uses.timeout = ms;
-    else store.deadline.arm(ms);
+    else {
+      // Kept for the waits that are not the test's time: each gives the test its whole time again.
+      store.timeout = ms;
+      store.deadline.arm(ms);
+    }
   },
   beforeEach: (fn: Body): void => {
     hooks.beforeEach.push({ path: [...describes], fn });
