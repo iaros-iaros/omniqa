@@ -249,7 +249,7 @@ test("openAiCompatibleClient sends each image as an image_url data url before th
 test("openAiCompatibleClient reports non-2xx responses and malformed bodies", async () => {
   const r: ModelRef = { provider: "openai-compatible", model: "llama", baseUrl: "http://localhost:11434/v1", apiKeyEnv: "OPENAI_API_KEY" };
   await assert.rejects(openAiCompatibleClient(fakeFetch({ error: "nope" }, 500).fetch).complete(r, request, "k"), (e) => e instanceof ModelError && /500/.test(e.message));
-  await assert.rejects(openAiCompatibleClient(fakeFetch({ choices: [] }).fetch).complete(r, request, "k"), (e) => e instanceof ModelError && /no content/.test(e.message));
+  await assert.rejects(openAiCompatibleClient(fakeFetch({ choices: [] }).fetch, { delayMs: 1 }).complete(r, request, "k"), (e) => e instanceof ModelError && /no content/.test(e.message));
 });
 
 test("openAiCompatibleClient retries a 429 or 5xx answer with a short backoff and gives up after the third", async () => {
@@ -319,6 +319,51 @@ test("a connection to the provider that fails is tried again as a 429 is, twice;
   assert.equal(calls, 3);
   // What stops a run: the provider asks for payment, or cannot be reached; nothing else.
   assert.deepEqual([new ModelError("x", 402), new ModelUnreachable("x"), new ModelError("x", 500), new ModelError("x"), unreached("x", "y")].map(providerStops), [true, true, false, false, false]);
+});
+
+/** An HTTP 200 whose message has no content, or the content given: neither declined nor cut off, and seven tokens of input paid for. */
+const contentless = (content?: unknown): Reply => ({ body: { choices: [{ finish_reason: "stop", message: { role: "assistant", ...(content === undefined ? {} : { content }) } }], usage: { prompt_tokens: 7, completion_tokens: 0 } } });
+
+test("an answer without content is the provider's hiccup: it is asked for again as after a 429, within the call's three tries, and its tokens are the call's too; a decline and a cut-off are no such answer", async () => {
+  const r: ModelRef = { provider: "openai-compatible", model: "llama", baseUrl: "http://localhost:11434/v1", apiKeyEnv: "OPENAI_API_KEY" };
+  const url = "http://localhost:11434/v1/chat/completions";
+  const good: Reply = { body: { choices: [{ finish_reason: "stop", message: { content: DONE } }], usage: { prompt_tokens: 7, completion_tokens: 3 } } };
+  const client = (replies: Reply[], delayMs = 1) => {
+    const { fetch, calls } = scripted(replies);
+    return { calls, client: openAiCompatibleClient(fetch, { delayMs }) };
+  };
+  // Seen from OpenRouter on three first runs of a test in a week: an HTTP 200 whose message has no content. Each ended the run it came in.
+  const once = client([contentless(null), good], 10);
+  const heard: number[][] = [];
+  const started = Date.now();
+  const models = createModels({ default: r }, { env: { OPENAI_API_KEY: "k" }, clients: { "openai-compatible": once.client } });
+  assert.deepEqual(await models.complete("executor", { ...request, onUsage: (u) => heard.push([u.input, u.output]) }), { verb: "done" });
+  assert.equal(once.calls.length, 2);
+  assert.ok(Date.now() - started >= 9, "waits before it asks again (10 ms)");
+  assert.deepEqual(heard, [[7, 0], [7, 3]], "the answer that was thrown away was paid for");
+  // No words is no content either, however the provider writes it: nothing a schema asks for is empty.
+  for (const nothing of [contentless(""), contentless(" \n"), contentless(), { body: { choices: [] } }]) {
+    const one = client([nothing, good]);
+    assert.equal((await one.client.complete(r, request, "k")).text, DONE);
+    assert.equal(one.calls.length, 2);
+  }
+  // The three tries are the call's, whatever each met.
+  const mixed = client([{ body: { error: { code: 503 } }, status: 503 }, contentless(null), good]);
+  assert.equal((await mixed.client.complete(r, request, "k")).text, DONE);
+  assert.equal(mixed.calls.length, 3);
+  const never = client([contentless(null)]);
+  await assert.rejects(never.client.complete(r, request, "k"), (e) => e instanceof ModelError && !(e instanceof UnusableAnswer) && !providerStops(e) && e.message === `${url} returned no content in 3 tries`);
+  assert.equal(never.calls.length, 3);
+  // A model that declined or ran out of room has answered: neither is asked again here.
+  for (const [body, kind] of [[declined("llama"), ModelDeclined], [cut("llama"), UnusableAnswer]] as const) {
+    const one = client([{ body }, good]);
+    await assert.rejects(one.client.complete(r, request, "k"), (e) => e instanceof kind);
+    assert.equal(one.calls.length, 1);
+  }
+  // The model's deadline ends the wait as it ends any other.
+  const slow = client([contentless(null), good], 80);
+  await assert.rejects(slow.client.complete({ ...r, deadline: 0.05 }, request, "k"), late("llama"));
+  assert.equal(slow.calls.length, 1);
 });
 
 test("anthropicClient: a connection that fails through the SDK's own two retries is a ModelUnreachable with the reason", async () => {
