@@ -1768,7 +1768,7 @@ test("a budget stop after write_test removes the unapproved draft block and its 
   models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("never reached")]);
   const r = await runCli(["write", "--case", id, "--budget", "8"], project);
   assert.equal(r.code, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, new RegExp(`\\n${id}: stopped\\nwritten 0, needs a human 0, failed 0, stopped at ${id}; 8 model calls`));
+  assert.match(r.stdout, new RegExp(`\\n${id}: stopped\\nwritten 0, needs a human 0, failed 0, stopped at ${id}; 8 model calls \\(writer 5, sessions 3, first runs 0, reviewer 0\\)`), "the stopped case's calls are said by who asked, as a finished case's are");
   assert.match(r.stderr, new RegExp(`omniqa write: ${id}: the draft of tests/dev/e2e/shop\\.e2e\\.ts and its recording were restored \\(the budget stopped the case before its review\\)`));
   assert.equal(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), sourceBefore, "the draft block is gone, the other blocks untouched");
   assert.equal(await readFile(join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), "utf8"), recordingBefore, "the draft's recording entries are gone");
