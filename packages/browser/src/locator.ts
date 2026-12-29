@@ -149,6 +149,9 @@ const WAITS = [0, 20, 100, 100, 500];
 const SCROLLS: (ScrollIntoViewOptions | undefined)[] = [undefined, { block: "end", inline: "end" }, { block: "center", inline: "center" }, { block: "start", inline: "start" }];
 /** Playwright's words for the states an action waits for: "visible, enabled and stable". */
 const describeStates = (states: string[]): string => (states.length === 1 ? (states[0] as string) : `${states.slice(0, -1).join(", ")} and ${states.at(-1)}`);
+/** The events of a click a document was given so far, by its own count (the interceptor's `stop` counts the same in the element's document). */
+const CLICK_EVENTS_COUNTED = "['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].reduce((n, type) => n + (performance.eventCounts?.get(type) ?? 0), 0)";
+
 /** What an action does once its element is there and in its states: "done", the call-log line of why it retries, or undefined to retry with nothing to log (the deadline passed under it). */
 type Act = (handle: ElementLike, attempt: number, note: (line: string) => void, deadline: Deadline) => Promise<"done" | string | undefined>;
 /**
@@ -568,13 +571,19 @@ export class Locator extends QueryRoot {
       try {
         // Nothing is dispatched once the caller was told the time ran out: the scroll, the point and the hit test took theirs.
         if (deadline.passed) return undefined;
+        // ponytail: a hover is not told apart this way, its interceptor answers done where no event came; the same count if a hover into a new frame is ever seen to miss.
+        const around = o.events === "mouse" ? await this.#countedAround(handle.frame) : undefined;
         note(`performing ${name} action`);
         await perform(point, handle);
         stopped = true;
         const hit = await this.#stopInterceptor(interceptor);
-        // Reported done, such a click let an agent click until its budget ended and a replay fail at a later assert. It is not made
-        // again: the tab's input stays held, and where the verdict were ever wrong a second click would be a second order.
-        if (hit === "error:noevents") throw new Error(`${api}: the ${name}'s events did not reach the page: ${INPUT_HELD}`);
+        if (hit === "error:noevents") {
+          // The page around the frame was given the events: the frame had only just come, and nothing in it was clicked. Made again.
+          if (around !== undefined && ((await this.#countedAround(handle.frame)) ?? 0) > around) return `the frame had not taken the pointer yet: the page around it was given the ${name}`;
+          // Reported done, such a click let an agent click until its budget ended and a replay fail at a later assert. It is not made
+          // again: the tab's input stays held, and where the verdict were ever wrong a second click would be a second order.
+          throw new Error(`${api}: the ${name}'s events did not reach the page: ${INPUT_HELD}`);
+        }
         if (hit !== "done") return `${hit} intercepts pointer events`;
         note(`${name} action done`);
         if (barrier !== undefined && !(await this.#settleNavigations(page, barrier, note, deadline))) return undefined;
@@ -585,6 +594,23 @@ export class Locator extends QueryRoot {
         barrier?.dispose();
       }
     };
+  }
+
+  /**
+   * How many of a click's events the documents around a frame were given so far, by their own count; undefined for an element of
+   * the page's own document, or where one of them cannot say. A frame of another site is another process, and the browser sends a
+   * pointer there once that process has said where the frame is: until then a click at the frame's place goes to the frame's
+   * element in the page around it. Seen on about one first click in thirteen into such a frame in a tab that had just opened, on
+   * an idle machine, and reported as an input that is held.
+   */
+  async #countedAround(frame: FrameBase): Promise<number | undefined> {
+    let counted: number | undefined;
+    try {
+      for (let around = frame.parentFrame(); around !== null; around = around.parentFrame()) counted = (counted ?? 0) + (await around.evaluate<number>(CLICK_EVENTS_COUNTED));
+    } catch {
+      return undefined;
+    }
+    return counted;
   }
 
   /**
