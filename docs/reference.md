@@ -2097,12 +2097,19 @@ come on its screen for half a second since (its element table and its text, digi
 half a second on a page that stands still and longer on one that is still loading, with no model call, and it is part of
 the test's time.
 
+The first action after `signUp()`, `logIn()`, `admin()` or a step of `mail` waits likewise, whatever the page's address:
+what these do between two steps leaves another page than the last action began on. A sign-up loads the page again where it
+is, and a chat put another message box in the place of its first a tenth of a second later, at about the moment a replay
+typed the next message: one that went into the first box was gone, and its step was planned by a model. How much moved on
+the page before says nothing of this one either ([a page that has not finished](#what-the-executor-sees)): nothing is
+waited for by it, and a step that is planned notes nothing of it.
+
 No action after it on the same address waits for that, and no step the executor plans, which has had a model's time. A
 scroll and a key pressed on the page wait as a click does; a recorded navigation and a recorded `wait` do not. A step that
 an assert with a `timeout` counts from has waited for its page already (below), and a native app's screen is not waited
-for. Its limits: a page that is loaded again at its own address is not waited for; a layer that comes later than half a
-second after the page's last change is met as it was before; and a page that keeps a request open from the start (a long
-poll) is acted on after `missTimeout`.
+for. Its limits: a page that the product or the test's own code loads again at its own address is not waited for; a layer
+that comes later than half a second after the page's last change is met as it was before; and a page that keeps a request
+open from the start (a long poll) is acted on after `missTimeout`.
 
 **A page that has not finished.** A step the executor plans has a model's seconds between two actions, and a replay has
 none: it writes the next message of a chat a second after the last one, while the reply to that one is still being
