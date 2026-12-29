@@ -1206,9 +1206,11 @@ test("a replay counts from a page at rest: what the page before the message stil
  * A page that has just opened when the test's first step is done, on the test's own clock: it asks its server until `asks` ms after
  * it opened and shows `shows(ms)`. Each step is a click on the button it names, which the page answers on its screen; a click on Next
  * opens another address, which asks and shows as the first did. The steps at `planned` have no recording: the executor does each
- * without a thought. `blind` is an engine that does not see a page's requests. Answers when each click landed, in ms.
+ * without a thought. `blind` is an engine that does not see a page's requests. `fixture`: before the steps at these places a
+ * fixture loads the page again at its own address, having said so to the agent: the page asks and shows as it did when it
+ * opened. Answers when each click landed, in ms.
  */
-function justOpened(steps: ("Accept" | "Next")[], o: { asks?: number; shows?: (ms: number) => string; planned?: number[]; blind?: boolean } = {}): Promise<number[]> {
+function justOpened(steps: ("Accept" | "Next")[], o: { asks?: number; shows?: (ms: number) => string; planned?: number[]; blind?: boolean; fixture?: number[] } = {}): Promise<number[]> {
   return onClock(async () => {
     let [url, from, clicks] = ["http://app/", Date.now(), 0];
     const landed: number[] = [];
@@ -1230,7 +1232,13 @@ function justOpened(steps: ("Accept" | "Next")[], o: { asks?: number; shows?: (m
     [url, from, clicks, landed.length] = ["http://app/", Date.now(), 0, 0];
     const { models } = fakeModels({ executor: (o.planned ?? []).flatMap((i) => [d("click", steps[i] === "Accept" ? "e1" : "e2"), d("done")]) });
     const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, report: () => undefined });
-    for (const intent of intents) await agent.do(intent);
+    for (const [i, intent] of intents.entries()) {
+      if (o.fixture?.includes(i) === true) {
+        agent.elsewhere();
+        from = Date.now();
+      }
+      await agent.do(intent);
+    }
     return landed;
   });
 }
@@ -1261,10 +1269,11 @@ test("a step the executor plans is not waited for, having had a model's time, an
  * `Infinity`: for good). Next opens another address as well, and Type only types. Each step is the buttons it clicks; one with a
  * `*` was recorded once the page had finished (`Action.gone`). `planned`: nothing is recorded, and the executor does each step, two
  * seconds a thought. `blind` is an engine that counts nothing. `slips`: the last step's click is not done at its first try (a
- * replayed one misses its button, and the step is planned and healed). Answers when each click landed, in ms, what the recording
- * says was gone before each action, what the run reported, and how many waits were taken off the test's clock.
+ * replayed one misses its button, and the step is planned and healed). `fixture`: before the steps at these places a fixture
+ * acted on the page, having said so to the agent. Answers when each click landed, in ms, what the recording says was gone before
+ * each action, what the run reported, and how many waits were taken off the test's clock.
  */
-function atWork(steps: string[][], o: { takes?: number | number[]; after?: number; rest?: number; planned?: boolean; blind?: boolean; slips?: boolean } = {}) {
+function atWork(steps: string[][], o: { takes?: number | number[]; after?: number; rest?: number; planned?: boolean; blind?: boolean; slips?: boolean; fixture?: number[] } = {}) {
   return onClock(async () => {
     let [url, typed, looks] = ["http://app/", 0, 0];
     /** When the page began to work: each click on Send or Next. */
@@ -1316,7 +1325,10 @@ function atWork(steps: string[][], o: { takes?: number | number[]; after?: numbe
     const reports: string[] = [];
     let lifted = 0;
     const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, report: (m) => reports.push(m), waiting: (_ms, work) => (lifted++, work()) });
-    for (const intent of intents) await agent.do(intent);
+    for (const [i, intent] of intents.entries()) {
+      if (o.fixture?.includes(i) === true) agent.elsewhere();
+      await agent.do(intent);
+    }
     return { landed, gone: intents.map((intent, i) => (data.t![stepKey(i, intent)] as DoEntry).actions.map((action) => action.gone)), reports, lifted };
   });
 }
@@ -1361,6 +1373,15 @@ test("a page that has not finished in the work time is acted on all the same, an
   const stuck = await atWork([["Send"], ["Send*"], ["Send*"]], { takes: [Infinity, 3_000] });
   assert.deepEqual(stuck.landed, [0, 180_000, 183_500]);
   assert.deepEqual(stuck.reports, ['omniqa: step 2 ("step 2: press Send") waited 180 s for the page to finish what it was doing, and more moves on it still than before: going on']);
+});
+
+test("a replayed action after a fixture acted on the page (a sign-up that loads it again at its own address) waits for the page to come up as for one that has just opened, and how much moved on the page before says nothing of the one the fixture leaves: nothing is waited for by it and nothing noted", async () => {
+  // The page a fixture loaded again asks its server for 300 ms more: the click lands half a second after the look that finds it answered, and the next one at once.
+  assert.deepEqual(await justOpened(["Accept", "Accept", "Accept"], { asks: 300, fixture: [1] }), [875, 1_750, 1_750]);
+  // More moves for good on the page a sign-up leaves (a badge that pulses): an action that was recorded once the page had finished is not held back by the page before.
+  assert.deepEqual(await atWork([["Send"], ["Send*"]], { takes: Infinity, fixture: [1] }), { landed: [0, 0], gone: [[undefined], [["moving"]]], reports: [], lifted: 0 });
+  // Nor does a step that is planned note of its action that the page before had finished.
+  assert.deepEqual((await atWork([["Send"], ["Send"]], { planned: true, fixture: [1] })).gone, [[undefined], [undefined]]);
 });
 
 test("a replayed step begins once the page has as many blocks of the result's kind as its proof was made beside: a greeting that comes by itself, with no request open, is not taken for the reply", async () => {
