@@ -1249,8 +1249,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   };
 
   /**
-   * The address of the page the last action began on, and whether the step that is running began by waiting for its page to stand
-   * still (`rest`): it has waited for that page already.
+   * The address of the page the last action began on, none once a fixture has acted on the page since (`elsewhere`), and whether
+   * the step that is running began by waiting for its page to stand still (`rest`): it has waited for that page already.
    */
   let address: string | undefined;
   let rested = false;
@@ -1324,16 +1324,19 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
 
   /**
    * Before a replayed action, gives a page that has just opened the time to come up: a page at another address than the last
-   * action began on. A replay acts the moment its element is there, and a page shows that before it is done opening. A chat dimmed
-   * itself under a hint a second after it opened, which any click closes: the walk that recorded the test clicked its first button
-   * with the hint there, as a person does, and a replay had clicked it before, so the hint lay over the next step's button for good.
+   * action began on, or one a fixture has acted on since. A replay acts the moment its element is there, and a page shows that
+   * before it is done opening. A chat dimmed itself under a hint a second after it opened, which any click closes: the walk that
+   * recorded the test clicked its first button with the hint there, as a person does, and a replay had clicked it before, so the
+   * hint lay over the next step's button for good. And a sign-up loads the page again at its own address: a chat put another
+   * message box in the place of its first a tenth of a second later, at about the moment a replay typed, and a message that went
+   * into the first box was gone, its step planned by a model.
    * The page has come up once its first requests are answered and nothing new has come on its screen for half of `stillTime` since,
    * its digits aside, and is waited for the miss timeout at most, as an element is. No element says so in its place: on that chat
    * the next step's button was there a quarter of a second before the hint, and one that only an earlier step brings never comes.
-   * ponytail: a page loaded again at its own address is not waited for, a layer that comes later than that after the page's last
-   * change is met as before, and a page that keeps a request open from the start (a long poll) costs the miss timeout each time
-   * it opens. The engine's count of the documents it loaded if the first bites, a click that a layer blocks planned again if the
-   * second does, and for the third what `pending` of the web engine names.
+   * ponytail: a page that the product or the test's own code loads again at its own address is not waited for, a layer that comes
+   * later than that after the page's last change is met as before, and a page that keeps a request open from the start (a long
+   * poll) costs the miss timeout each time it opens. The engine's count of the documents it loaded if the first bites, a click
+   * that a layer blocks planned again if the second does, and for the third what `pending` of the web engine names.
    */
   async function comeUp(): Promise<void> {
     // An engine that does not see a page's requests (a native app) has no page that opens, and one that counts nothing either has none whose address is asked for.
@@ -1974,9 +1977,13 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
      * ponytail: such an assert has words for its proof also where the result is generated, and those are others on every run; a
      * count taken before the fixture acts is the upgrade. What a test does itself between a step and such an assert, through its
      * `page` or its `api`, is not seen here at all.
+     * The page it leaves is not the one the last action began on either, whatever its address: a sign-up, a sign-in and an admin's
+     * action load it again. So the next action begins as on another page: a replayed one once the page has come up (`comeUp`), and
+     * how much moved on the page before says nothing of this one (`begins`).
      */
     elsewhere: () => {
       tally = undefined;
+      address = undefined;
     },
   };
 }
