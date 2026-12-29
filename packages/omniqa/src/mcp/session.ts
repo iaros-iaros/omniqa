@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { accountOn, createAgent, createMemory, createModels, describeAction, describeEvidence, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PointRefused, PRODUCT_FILE, providerStops, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
-import { createBrowserSession, hostPatterns, linkedPatterns, type SessionPage } from "@omniqa/web";
+import { createBrowserSession, hostPatterns, linkedPatterns, LoginCovered, type SessionPage } from "@omniqa/web";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient } from "@omniqa/device";
 import { createAdmin } from "../admin.ts";
 import { authFile, parseSignUp, signUpWith, sitePath, tearDown } from "../auth.ts";
@@ -85,6 +85,20 @@ interface Target {
   signUp?(): Promise<string>;
 }
 
+/**
+ * A sign-in of a session's, which is refused under a notice a visitor answers first (`LoginCovered`). The refusal says how a test
+ * gets past it, with `way`: the notice is answered by a step where a visitor meets it, and a product may show it on its login page
+ * alone (a guest's other pages show none), where no step before a login can answer it.
+ */
+async function visitorsLogin<T>(signIn: () => Promise<T>, way: () => string | Promise<string>): Promise<T> {
+  try {
+    return await signIn();
+  } catch (err) {
+    if (!(err instanceof LoginCovered)) throw err;
+    throw new Error(`${err.message} (${await way()})`, { cause: err });
+  }
+}
+
 /** `address`: the session's address of the mailbox, which its sign-up signs up at. */
 async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Product, envName: string, environment: Environment, project: string, baseUrl: string, address?: string): Promise<Target> {
   const devices = Object.fromEntries(config.projects.map((p) => [p.name, p.android !== undefined ? webContextOptions({ android: p.android }) : p.platform !== undefined || (p.device === undefined && p.viewport === undefined) ? undefined : webContextOptions({ ...(p.device === undefined ? {} : { descriptor: resolveDevice(p.device, p.name) }), viewport: p.viewport })]));
@@ -95,12 +109,13 @@ async function openBrowser(o: SessionOptions, config: OmniqaConfig, product: Pro
     const page = await createBrowserSession(browser, { testIdAttribute: config.testIdAttribute, rootDir: join(o.cwd, config.testDir), accounts: product.accounts, loginPath: product.crawl.loginPath, ...(product.crawl.signedIn === undefined ? {} : { signedIn: product.crawl.signedIn }), devices, seed: environment, linkedHosts: switchedOn(await readHosts(o.cwd)) }).open({ baseUrl: pageUrl ?? baseUrl, project });
     await page.goto(o.path ?? "/");
     let where = `on ${project} as a guest`;
-    if (o.account !== undefined && o.wrongPassword !== undefined) {
-      const error = await page.logIn(o.account, { password: o.wrongPassword, expect: "failure" });
-      where = `on ${project} as ${o.account} with a wrong password (login failed as expected: ${error || "no error text found"})`;
-    } else if (o.account !== undefined) {
-      await page.logIn(o.account);
-      where = `on ${project} as ${o.account}`;
+    const account = o.account;
+    if (account !== undefined) {
+      const error = await visitorsLogin(
+        () => page.logIn(account, o.wrongPassword === undefined ? {} : { password: o.wrongPassword, expect: "failure" }),
+        () => `open the session without the account, answer it with a do step, then login in the session; where the page the session opens on shows none, it lies over the login page alone: open the session with path ${product.crawl.loginPath}`,
+      );
+      where = o.wrongPassword === undefined ? `on ${project} as ${account}` : `on ${project} as ${account} with a wrong password (login failed as expected: ${error || "no error text found"})`;
     }
     const signUp = async (): Promise<string> => {
       const helpers = authFile(join(o.cwd, config.testDir), environment.tier);
@@ -273,6 +288,21 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       const s = await target.engine.snapshot();
       return `Page: ${s.url} — ${s.title}`;
     };
+    /**
+     * A sign-in after the session opened. One refused under a notice has opened the login page, which no step of the test led to: a
+     * step recorded from there is one the test never reaches. The session goes back to the address it was on, opened again, and
+     * the refusal says where the notice is answered.
+     */
+    const signIn = <T>(page: SessionPage, run: () => Promise<T>): Promise<T> => {
+      const before = page.url();
+      return visitorsLogin(run, async () => {
+        // ponytail: the address opened again, not the page as the steps had left it (a dialog a step opened is closed); the browser's own way back where a walk needs that state.
+        const alone = `it lies over the login page alone: close the session and open one with path ${product.crawl.loginPath}`;
+        // A page that does not open again leaves the session on the login page: the refusal is still what the writer reads.
+        if (!(await page.goto(before).then(() => true, () => false))) return `the session could not go back to ${before}: close it and open a new one, and answer it with a do step before the sign-in; where the page that session opens on shows none, ${alone}`;
+        return `the session is back on ${before}: answer it there with a do step, then sign in; where that page shows none, ${alone}`;
+      });
+    };
 
     return {
       banner: `opened ${name} (${target.opened}) ${target.where}; title ${JSON.stringify(title)}; explore ${explore ? "on" : "off"}${environment.mutations ? "" : "; read-only (mutations: false)"}${environment.deny.length === 0 ? "" : `; deny: ${environment.deny.join(", ")}`}${mail === undefined ? "" : `; mail to ${mail.address()}`}\n${await where()}`,
@@ -330,8 +360,8 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         accountFields(account);
         // As the test's logIn fixture does, here and in signUp: what came on the page since the step before is not that step's doing alone.
         agent.elsewhere();
-        if (wrongPassword !== undefined) return `the login as ${account} failed as expected: ${(await page.logIn(account, { password: wrongPassword, expect: "failure" })) || "no error text found"}\n${await where()}`;
-        await page.logIn(account);
+        if (wrongPassword !== undefined) return `the login as ${account} failed as expected: ${(await signIn(page, () => page.logIn(account, { password: wrongPassword, expect: "failure" }))) || "no error text found"}\n${await where()}`;
+        await signIn(page, () => page.logIn(account));
         steps.push({ kind: "login", value: account });
         return `signed in as ${account}\n${await where()}`;
       },
@@ -346,7 +376,7 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         const member = target.member;
         if (page === undefined || member === undefined) throw new Error("the session signed no account up: open_session with signUp first");
         agent.elsewhere();
-        const error = await page.logIn({ email: member.email, password: member.password }, refused ? { expect: "failure" } : {});
+        const error = await signIn(page, () => page.logIn({ email: member.email, password: member.password }, refused ? { expect: "failure" } : {}));
         return `${refused ? `the sign-in was refused as expected: ${error || "no error text found"}` : "signed in again"}\n${await where()}`;
       },
       async snapshot() {

@@ -1241,6 +1241,18 @@ await agent.do("accept the cookie notice");
 await logIn("free");
 ```
 
+A product may show its notice over the login page alone, and none on a guest's other pages: no step before a `logIn` meets
+it on the page the test opened. Such a test opens the login page, answers the notice there and signs in:
+
+```ts
+await page.goto("/login");
+await agent.do("accept the cookie notice");
+await logIn("free");
+```
+
+A session that is refused a sign-in goes back to the page it was on: the refused sign-in had opened the login page, which no
+step of the test led to, and a step recorded from there would be one the test never reaches. Its refusal names both ways.
+
 `omniqa write` writes it so. Its session opens as a guest, answers the notice in a `do` step and signs in or signs up after
 it (`login`, `sign_up`; `omniqa_login` in an MCP session), and it is refused a sign-in at open while a notice covers the
 login form. A sign-up goes through the product's API, where there is no form to look at: at open it is refused while one
