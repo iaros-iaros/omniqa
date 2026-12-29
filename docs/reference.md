@@ -1998,7 +1998,9 @@ where the model sees the element in the screenshot, and the engine confirms on t
 element before anything runs. A `check` leaves a box that is checked as it is, else clicks it, and reads its state again only
 where the element is still on the page: a form that swaps a chosen option for its summary has taken the radio away. On the web the table and the text hold what the page's iframes show too, those of another site
 among them (a payment provider's card field, an embedded sign-in), to any depth: a step on such an element is recorded with
-the frames that lead to it and replays like any other. A frame of another site that answers nothing within two seconds
+the frames that lead to it and replays like any other. A frame of another site is a process of its own, and the browser sends
+a pointer there once that process has said where the frame is: a click made sooner goes to the page around the frame, which
+counts the events it was given, and is then made again. A frame of another site that answers nothing within two seconds
 (its own script is busy) is left out of the table and the text, and of a crawled page's file. The topmost element at the
 point must be the element, inside it (open shadow roots, slotted content and iframes included) or a label of it; on a native app the point must be inside the node's bounds
 and agent-device must not report the node covered (a `press` names no point: its key goes to the app). The driver's own click
