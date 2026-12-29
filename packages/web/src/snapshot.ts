@@ -1,6 +1,7 @@
 import type { FrameLike, PageLike } from "./driver.ts";
 import type { Snapshot, SnapshotElement } from "@omniqa/core";
 import { snapshot } from "./vendor/snapshot.js";
+import { wheelable } from "./wheel.ts";
 
 export interface WebSnapshotElement extends SnapshotElement {
   /** The middle of the element's box in the top page's viewport, in CSS pixels, through every iframe that leads to it. */
@@ -15,6 +16,9 @@ export interface WebSnapshotElement extends SnapshotElement {
 export interface WebSnapshot extends Snapshot {
   elements: WebSnapshotElement[];
 }
+
+/** A document as the script reads it: what a wheel can move is told of the whole page (`takeSnapshot`). */
+type Read = Omit<WebSnapshot, "canScrollDown" | "canScrollUp">;
 
 /** A visible iframe of another origin, which the page's script cannot read: its host as a row names one, where what the frame shows belongs, and where the frame's own viewport starts in that of the document around it (`at`). */
 interface Hole {
@@ -51,8 +55,8 @@ export function soon<T>(work: Promise<T>, ms = FRAME_WAIT): Promise<T | null> {
  * their places counted from where the iframe puts its viewport, and its words where the iframe is in the text. A frame that is gone, or does not answer in time (`FRAME_WAIT`: each
  * frame its own, the frames in it theirs), is left as the iframe it was.
  */
-async function read(frame: FrameLike, top = true): Promise<WebSnapshot | null> {
-  const asked = frame.evaluate(snapshot) as Promise<(WebSnapshot & { holes?: Hole[] }) | null>;
+async function read(frame: FrameLike, top = true): Promise<Read | null> {
+  const asked = frame.evaluate(snapshot) as Promise<(Read & { holes?: Hole[] }) | null>;
   const raw = top ? await asked : await soon(asked);
   if (raw === null) return null;
   const { holes = [], ...page } = raw;
@@ -109,5 +113,7 @@ export async function takeSnapshot(page: PageLike): Promise<WebSnapshot> {
   let over = result.elements.length - MAX_ELEMENTS;
   result.elements = result.elements.filter((e) => e.enabled !== false || over-- <= 0).slice(0, MAX_ELEMENTS).map((e, i) => ({ ...e, ref: `e${i + 1}` }));
   result.text = result.text.slice(0, MAX_TEXT);
-  return result;
+  // A page that left meanwhile has nothing to scroll: its next read says what the new one has.
+  const wheel = await page.evaluate(wheelable).catch(() => undefined);
+  return { ...result, canScrollDown: wheel !== undefined && (wheel.page.down || wheel.pane.down), canScrollUp: wheel !== undefined && (wheel.page.up || wheel.pane.up) };
 }

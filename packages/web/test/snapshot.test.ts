@@ -202,6 +202,40 @@ test("visible text skips scripts and hidden content and the scroll flags reflect
   assert.ok(scrolled.elements.some((e) => e.name === "Below the fold"));
 });
 
+// An app's shell: the page holds its own scroll still and a pane in the middle of the screen scrolls, as a chat's messages do over its box.
+const SHELL = `<!doctype html><title>Chat</title><style>html,body{height:100%;margin:0;overflow:hidden} header,footer{height:60px} main{height:calc(100% - 120px);overflow-y:auto} p{height:400px;margin:0}</style>
+<header><a href="#home">Home</a></header><main><p>First message</p><p>Second message</p><p>Third message</p></main><footer><button>Send</button></footer>`;
+
+/** A page that holds its own scroll still around one component, whose shadow tree is `shadow` and whose own content is `light`. */
+const component = (shadow: string, light: string): string =>
+  `<!doctype html><style>html,body{height:100%;margin:0;overflow:hidden} x-pane{display:block;height:100%}</style><x-pane>${light}</x-pane><script>document.querySelector('x-pane').attachShadow({mode:'open'}).innerHTML=${JSON.stringify(shadow)}</script>`;
+
+test("the scroll flags say what a wheel can move: the pane in the middle of the screen where the page holds its own scroll still", async () => {
+  await page.setContent(SHELL);
+  const snap = await takeSnapshot(page);
+  assert.deepEqual([snap.canScrollDown, snap.canScrollUp], [true, false], "the pane has more below");
+  await page.evaluate(() => {
+    document.querySelector("main")!.scrollTop = 100_000;
+  });
+  const end = await takeSnapshot(page);
+  assert.deepEqual([end.canScrollDown, end.canScrollUp], [false, true], "the pane is at its end");
+  // A page taller than the screen that holds its scroll still, with no pane: a wheel moves nothing, and the flags say so.
+  await page.setContent(`<!doctype html><style>html{overflow:hidden} body{margin:0}</style><div style="height:5000px">Tall</div>`);
+  const held = await takeSnapshot(page);
+  assert.deepEqual([held.canScrollDown, held.canScrollUp], [false, false], "a held page has nothing to scroll");
+  // A list whose items are laid out from its end (a chat that starts at its last message) counts its place from there.
+  await page.setContent(`<!doctype html><style>html,body{height:100%;margin:0;overflow:hidden} main{height:100%;overflow-y:auto;display:flex;flex-direction:column-reverse} p{height:500px;margin:0;flex:none}</style><main><p>Last</p><p>Middle</p><p>First</p></main>`);
+  const reversed = await takeSnapshot(page);
+  assert.deepEqual([reversed.canScrollDown, reversed.canScrollUp], [false, true], "a list that starts at its end has more above");
+  // A component keeps its pane in a shadow tree: around what the page gives it (a slot), or around its own content.
+  const long = '<p style="height:3000px;margin:0">Long</p>';
+  for (const [name, html] of [["slotted", component('<div style="height:100%;overflow-y:auto"><slot></slot></div>', long)], ["its own", component(`<div style="height:100%;overflow-y:auto">${long}</div>`, "")]] as const) {
+    await page.setContent(html);
+    const inside = await takeSnapshot(page);
+    assert.deepEqual([inside.canScrollDown, inside.canScrollUp], [true, false], `a pane in a shadow tree, its content ${name}`);
+  }
+});
+
 test("node ids are stable across snapshots of an unchanged page", async () => {
   await page.setContent(FIXTURE);
   const first = await takeSnapshot(page);
