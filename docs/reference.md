@@ -540,7 +540,7 @@ error the page shows; for an account that signs in with a one-time code it types
 `write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on; an `admin` step runs an action of `.omniqa/admin.ts` on that account, and a `loginAgain` or `loginRefused` step signs it in again: [admin actions](#admin-actions)), no selectors and no sleeps (an assert on a result the product makes carries the `timeout` the session's assert was given: [an assert that waits](#what-the-executor-sees)); the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
 test repeats verbatim, so the first run replays them for free. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
 a title that already exists in another test file, a second `goto`, a `do` the session walked as a navigation to an address
-and an `expectUrl` that is not a path or a path prefix (`/` renders as `toHaveURL((url) => url.pathname === "/")`), a step
+(the session's `do` says so as soon as it has walked one, before the rest of the flow is walked) and an `expectUrl` that is not a path or a path prefix (`/` renders as `toHaveURL((url) => url.pathname === "/")`), a step
 that quotes an account value or an env value the config names (the evidence the session, the first run and heals record has
 them as `[redacted]`, a gap the replay skips; `write_api_test` refuses them in a path or a body), and refuses a prod case while a step would log
 in, type or click a button (the recorded actions decide; a step without a recording has to be walked in a session first)
