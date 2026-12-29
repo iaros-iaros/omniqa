@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Memory, MemoryKind } from "./memory.ts";
-import type { ModelRequest, Models } from "./model.ts";
+import { UnusableAnswer, type ModelRequest, type Models } from "./model.ts";
 import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config.ts";
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
@@ -650,10 +650,12 @@ const saidOn = (page: Snapshot): string => normalizeText(pageSection(page).join(
  * (url — title, a table row, visible text) is found. A quoted table row is matched by its role and name only: refs drift when
  * elements are added before them (seen on the mobile dogfood, e13 became e15) and hrefs carry per-visit ids (seen in the dogfood: a
  * userId query on a header link); the verifier joins several rows with "; ", so every part must be there. A redacted account value
- * or secret is a gap: the text around it must be there, and an evidence that is nothing but redaction is on no page.
+ * or secret is a gap: the text around it must be there, and an evidence that is nothing but redaction is on no page. So is an
+ * ellipsis, by which a verifier marks words it left out (`a … b`, `a [...] b`): such a quote was on no page, a replay found its
+ * recording stale and a first run asked the verifier again. Dots a page writes itself are a gap too, with its words on both sides.
  */
 function quoted(evidence: string): (said: string) => boolean {
-  const needles = evidence.split(/\n|; |\[redacted\]/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
+  const needles = evidence.split(/\n|; |\[redacted\]|\[?(?:…|\.{3,})\]?/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
   return (said) => needles.length > 0 && needles.every((needle) => said.includes(needle));
 }
 
@@ -927,9 +929,22 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   /** The step that runs; its plan says what failed last. */
   let running: { at: string; lastError?: () => string | undefined; misfit?: string } | undefined;
   const models: Models = {
+    /**
+     * A model call of a step. An answer that cannot be used (cut off at twice its room too, not JSON, not what the schema asks for)
+     * says nothing of the next one, and a test ended on it, a writer's round with the test: seen on a real product, a model that
+     * reasoned past its room on one page of a first run. The same request is put once more, a model call like any other; a second
+     * such answer is the step's failure.
+     * ponytail: the same request, so a model that reasons past its room on this page may do so again; a line in the next prompt (answer with less) if one does.
+     */
     async complete<T>(role: Role, request: ModelRequest): Promise<T> {
-      calls++;
-      return watched(o.models.complete<T>(role, request));
+      const ask = (): Promise<T> => {
+        calls++;
+        return watched(o.models.complete<T>(role, request));
+      };
+      return ask().catch((err: unknown) => {
+        if (!(err instanceof UnusableAnswer)) throw err;
+        return ask();
+      });
     },
   };
   const cost = () => `${calls} model call${calls === 1 ? "" : "s"}`;

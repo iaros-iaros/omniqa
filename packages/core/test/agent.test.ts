@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DevicePlatform, Role } from "../src/config.ts";
-import type { Models, ModelRequest } from "../src/model.ts";
+import { ModelError, UnusableAnswer, type Models, type ModelRequest } from "../src/model.ts";
 import { converted, openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type Seen, type StoredEntry, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
@@ -66,6 +66,8 @@ function fakeModels(script: Partial<Record<Role, unknown[]>>) {
       calls.push({ role, request });
       const next = script[role]?.shift();
       if (next === undefined) throw new Error(`fake ${role} has no answer left`);
+      // An error in the script is a call that failed with it.
+      if (next instanceof Error) throw next;
       return next as T;
     },
   };
@@ -108,6 +110,30 @@ test("a click an overlay intercepts says, in the executor's prompt and in the st
   const ios = agentWith({ pages: [], engine: bannerEngine([cartPage, page([], "Cart: 1 item")], 'it is covered by div "We use cookies…"').engine, platform: "ios", script: script() });
   await ios.agent.do(INTENT);
   assert.match(ios.calls[1]!.request.prompt, /^Last attempt failed: point \(40, 12\) is not on e1 "Add to cart": it is covered by div "We use cookies…"$/m);
+});
+
+/** A model call that ended on an answer cut off at twice its room. */
+const cutOffAnswer = () => new UnusableAnswer("m was cut off at the output limit of 8192 tokens, its reasoning included, before it finished its answer");
+
+test("an answer that cannot be used ends no test: the executor, the verifier and the reviewer are each asked once more, a second one is the step's failure, and a call that failed otherwise is not made again", async () => {
+  // Seen on a real product: a model that reasoned past its room on a first run's page, twice the room included, and the test and its writer's round ended there.
+  const CLAIM = "the cart shows one item";
+  const first = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], script: { executor: [cutOffAnswer(), d("click", "e1"), d("done"), cutOffAnswer(), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await first.agent.do(INTENT);
+  await first.agent.assert(CLAIM);
+  assert.deepEqual(first.performed.map((p) => p.verb), ["click"]);
+  // The call that was asked again is a model call like any other, and the same request.
+  assert.deepEqual(first.reports.map((line) => line.match(/\d+ model calls?/)?.[0]), ["3 model calls", "2 model calls"]);
+  assert.equal(first.calls[0]!.request, first.calls[1]!.request);
+  const healed = agentWith({ pages: [page([el("e1", "button", "Add to basket")]), page([], "Basket: 1 item")], data: recorded("Add to cart"), script: { executor: [d("click", "e1"), d("done")], reviewer: [new UnusableAnswer("model answer is not JSON", "{\"verdict\": test"), { verdict: "test-rot", reasoning: "renamed" }] } });
+  await healed.agent.do(INTENT);
+  assert.match(healed.reports[0]!, /^omniqa: healed step 1 /);
+  const twice = agentWith({ pages: [cartPage], script: { executor: [cutOffAnswer(), cutOffAnswer(), d("done")] } });
+  await assert.rejects(twice.agent.do(INTENT), /m was cut off at the output limit of 8192 tokens/);
+  assert.equal(twice.calls.length, 2);
+  const down = agentWith({ pages: [cartPage], script: { executor: [new ModelError("the provider answered HTTP 500", 500), d("done")] } });
+  await assert.rejects(down.agent.do(INTENT), /HTTP 500/);
+  assert.equal(down.calls.length, 1);
 });
 
 const onProduction = (reports: string[]) => reports.filter((m) => m.startsWith("omniqa: explored on production"));
@@ -550,6 +576,25 @@ test("redact hides an account value or a secret in the evidence an assert record
   const bare = agentWith({ pages: [page([], "demo@shop.test")], data: { t: { [CKEY]: { claim: CLAIM, evidence: "[redacted]" } } }, script: { executor: [{ holds: true, evidence: "demo@shop.test", reasoning: "shown" }] }, redact });
   await bare.agent.assert(CLAIM);
   assert.equal(bare.calls.length, 1, "nothing but a redaction proves nothing on a replay: the verifier looks again");
+});
+
+test("a quote the verifier left words out of is read as the page's words around the gap: its ellipsis is on no page, and what stands before and after it has to be", async () => {
+  const ORDERS = "Your orders\nOrder 1042, placed on Monday, is on its way\nHelp";
+  const kept = (evidence: string) => ({ t: { [CKEY]: { claim: CLAIM, evidence } } });
+  for (const evidence of ["Order 1042 … is on its way", "Order 1042 ... is on its way", "Order 1042 [...] is on its way", "Order 1042 […] is on its way", "… is on its way"]) {
+    const replay = agentWith({ pages: [page([], ORDERS)], data: kept(evidence), explore: false });
+    await replay.agent.assert(CLAIM);
+    assert.equal(replay.calls.length, 0, evidence);
+  }
+  const gone = agentWith({ pages: [page([], "Your orders\nOrder 1042, placed on Monday, was cancelled")], data: kept("Order 1042 … is on its way"), explore: false });
+  await assert.rejects(gone.agent.assert(CLAIM), /recording stale at step 1/);
+  // Dots the page writes itself are quoted with it, and found as before.
+  const own = agentWith({ pages: [page([], "Making your picture... done")], data: kept("Making your picture... done"), explore: false });
+  await own.agent.assert(CLAIM);
+  assert.equal(own.calls.length, 0);
+  const bare = agentWith({ pages: [page([], ORDERS)], data: kept("…"), script: { executor: [{ holds: true, evidence: "is on its way", reasoning: "shown" }] } });
+  await bare.agent.assert(CLAIM);
+  assert.equal(bare.calls.length, 1, "nothing but a gap proves nothing on a replay: the verifier looks again");
 });
 
 test("assert replay waits for late evidence before judging it stale", async () => {

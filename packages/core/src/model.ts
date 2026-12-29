@@ -296,52 +296,54 @@ export function openAiCompatibleClient(fetchImpl: typeof fetch = fetchHttp1, o: 
         ...(signal === undefined ? {} : { signal }),
       });
       // ponytail: two retries with a doubling delay (2 s, 4 s) cover an upstream rate limit of a few seconds, and a connection that fails for as long (fetch rejects: nothing answered); the Retry-After header when a provider's limits last longer.
-      let response: Response | undefined;
       let failure: unknown;
       const over = (): boolean => signal?.aborted === true;
-      for (let attempt = 0; ; attempt++) {
-        response = await send().catch((err: unknown) => void (failure = err));
-        if (over()) throw late();
-        if (attempt === RETRIES || (response !== undefined && !RETRIED.has(response.status))) break;
-        await sleep(delay * 2 ** attempt);
-        if (over()) throw late();
-      }
-      if (response === undefined) throw unreachable(url, RETRIES + 1, failure);
       // The deadline also ends a body still on its way.
       const read = <T>(body: Promise<T>): Promise<T> => body.catch((err: unknown) => {
         throw over() ? late() : err;
       });
       // An error that comes back from a request that named a fallback is the last model's: OpenRouter had sent the request on.
       const last = next ?? ref.model;
-      if (!response.ok) {
-        const said = await read(response.text());
-        throw providerError(last, response.status, `${url} answered HTTP ${response.status}: ${said.slice(0, 500)}`, errorIn(said));
+      for (let attempt = 0; ; attempt++) {
+        const response = await send().catch((err: unknown) => void (failure = err));
+        if (over()) throw late();
+        const more = attempt < RETRIES;
+        if (!more || (response !== undefined && !RETRIED.has(response.status))) {
+          if (response === undefined) throw unreachable(url, RETRIES + 1, failure);
+          if (!response.ok) {
+            const said = await read(response.text());
+            throw providerError(last, response.status, `${url} answered HTTP ${response.status}: ${said.slice(0, 500)}`, errorIn(said));
+          }
+          const body = (await read(response.json())) as { model?: unknown; provider?: unknown; error?: { code?: unknown } | null; choices?: { finish_reason?: unknown; message?: { content?: unknown; refusal?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number }; cost?: number } };
+          // OpenRouter answers 200 once a provider has taken the request: what fails after that is an `error` in the body, with no choices.
+          if (body.choices === undefined && body.error !== undefined && body.error !== null) {
+            const code = typeof body.error.code === "number" ? body.error.code : undefined;
+            throw providerError(last, code, `${url} answered an error${code === undefined ? "" : ` (${code})`}: ${JSON.stringify(body.error).slice(0, 500)}`, body.error);
+          }
+          const answered = typeof body.model === "string" ? body.model : undefined;
+          const choice = body.choices?.[0];
+          // A decline that comes as an answer: a filter ended it (`content_filter`), or the model's words are in `refusal` where its content would be.
+          // The fallback declined when it is the model the answer names: OpenRouter had sent the request on after an error of the first.
+          if (choice?.finish_reason === "content_filter" || (typeof choice?.message?.refusal === "string" && choice.message.refusal !== "")) throw new ModelDeclined(next !== undefined && answered === next ? next : ref.model);
+          // Before the content is looked at: a model whose reasoning took every token has none.
+          if (choice?.finish_reason === "length") throw cutOff(answered ?? ref.model, request);
+          const content = choice?.message?.content;
+          // OpenAI's prompt_tokens counts every input token; cached_tokens is the part read from the cache, cache_write_tokens (OpenRouter) the part stored.
+          // OpenRouter adds what the call cost (its credits are dollars) and names the provider that served it, with nothing asked for.
+          const u = body.usage;
+          const usage = u === undefined ? undefined : { input: u.prompt_tokens ?? 0, output: u.completion_tokens ?? 0, cacheRead: u.prompt_tokens_details?.cached_tokens ?? 0, cacheWrite: u.prompt_tokens_details?.cache_write_tokens ?? 0, ...(typeof u.cost === "number" ? { cost: u.cost } : {}) };
+          const provider = typeof body.provider === "string" ? body.provider : undefined;
+          if (typeof content === "string" && content.trim() !== "") return { text: content, ...(usage === undefined ? {} : { usage }), ...(answered === undefined ? {} : { model: answered }), ...(provider === undefined ? {} : { provider }) };
+          // An answer without content, which neither declined nor ran out of room, is the provider's hiccup, as a 503 is: seen from
+          // OpenRouter on three first runs of a test in a week, an HTTP 200 with a message and nothing in it. Each ended the run
+          // it came in, and a writer's round with it. No words are no content either: nothing a schema asks for is empty. It is
+          // asked for again within the call's tries, and what it cost is the call's: nobody else hears of an answer thrown away.
+          if (usage !== undefined) request.onUsage?.(usage);
+          if (!more) throw new ModelError(`${url} returned no content in ${RETRIES + 1} tries`);
+        }
+        await sleep(delay * 2 ** attempt);
+        if (over()) throw late();
       }
-      const body = (await read(response.json())) as { model?: unknown; provider?: unknown; error?: { code?: unknown } | null; choices?: { finish_reason?: unknown; message?: { content?: unknown; refusal?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number }; cost?: number } };
-      // OpenRouter answers 200 once a provider has taken the request: what fails after that is an `error` in the body, with no choices.
-      if (body.choices === undefined && body.error !== undefined && body.error !== null) {
-        const code = typeof body.error.code === "number" ? body.error.code : undefined;
-        throw providerError(last, code, `${url} answered an error${code === undefined ? "" : ` (${code})`}: ${JSON.stringify(body.error).slice(0, 500)}`, body.error);
-      }
-      const answered = typeof body.model === "string" ? body.model : undefined;
-      const choice = body.choices?.[0];
-      // A decline that comes as an answer: a filter ended it (`content_filter`), or the model's words are in `refusal` where its content would be.
-      // The fallback declined when it is the model the answer names: OpenRouter had sent the request on after an error of the first.
-      if (choice?.finish_reason === "content_filter" || (typeof choice?.message?.refusal === "string" && choice.message.refusal !== "")) throw new ModelDeclined(next !== undefined && answered === next ? next : ref.model);
-      // Before the content is looked at: a model whose reasoning took every token has none.
-      if (choice?.finish_reason === "length") throw cutOff(answered ?? ref.model, request);
-      const content = choice?.message?.content;
-      if (typeof content !== "string") throw new ModelError(`${url} returned no content`);
-      // OpenAI's prompt_tokens counts every input token; cached_tokens is the part read from the cache, cache_write_tokens (OpenRouter) the part stored.
-      // OpenRouter adds what the call cost (its credits are dollars) and names the provider that served it, with nothing asked for.
-      const u = body.usage;
-      const provider = typeof body.provider === "string" ? body.provider : undefined;
-      return {
-        text: content,
-        ...(u === undefined ? {} : { usage: { input: u.prompt_tokens ?? 0, output: u.completion_tokens ?? 0, cacheRead: u.prompt_tokens_details?.cached_tokens ?? 0, cacheWrite: u.prompt_tokens_details?.cache_write_tokens ?? 0, ...(typeof u.cost === "number" ? { cost: u.cost } : {}) } }),
-        ...(answered === undefined ? {} : { model: answered }),
-        ...(provider === undefined ? {} : { provider }),
-      };
     },
   };
 }
