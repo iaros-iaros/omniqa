@@ -1110,6 +1110,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     const since = starting ? older : tally;
     const seen = await engine.kinds?.(undefined, { since: since?.base.look, earlier: old }).catch(() => undefined);
     if (seen === undefined) return undefined;
+    if (calm !== undefined && (seen.counts[MOVING] ?? 0) > calm) busy = true;
     if (starting) tally = { base: seen, looks: [], moved: false, page: await engine.snapshot().catch(() => undefined) };
     if (since !== undefined) {
       const still = `${seen.size} ${JSON.stringify(Object.entries(seen.counts).toSorted())}`;
@@ -1255,6 +1256,73 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   let rested = false;
 
   /**
+   * How much moved on the page before the action that its work came with (`MOVING`: typing dots, a loader, the cursor of a reply
+   * that is being written), and whether more has moved at a look since. The page has finished that work once no more moves than
+   * did then. Of one address: another is another page, and how much moves there says nothing of the one before (`begins`).
+   */
+  let calm: number | undefined;
+  let busy = false;
+
+  /** An action is about to begin on the page at `url`. */
+  const begins = (url: string): void => {
+    if (url !== address) [calm, busy] = [undefined, false];
+    address = url;
+  };
+
+  /** How much moves on the page at a look now; nothing where the engine cannot count it. */
+  const moves = async (): Promise<number | undefined> => {
+    const seen = await count();
+    return seen === undefined ? undefined : (seen.counts[MOVING] ?? 0);
+  };
+
+  /**
+   * Asked right before an action is done: whether the page has finished what it was seen to do since an earlier action on its
+   * address, more having moved on it than before that action and no more moving now. A step that is planned notes that of the
+   * action (`Action.gone`): a model's seconds gave the page the time, and a replay acts the moment its element is there. A chat
+   * took no Enter while a reply was being written: a replay typed the next message and pressed Enter a second after the last,
+   * the message stayed in its box, and the step passed on what the reply changed on the page.
+   * `at`: the recording notes it of this action, a replayed one, and the page is given the time: until no more has moved than
+   * before for half of `stillTime` on end, since a page may show its work a moment after the action that starts it, and the work
+   * timeout at most, of which the miss timeout is the test's time, as with a reaction. A page that has not finished by then is
+   * acted on all the same and taken as it is from there on, and the run says so, with where it is (`at`).
+   * ponytail: what moves is what the engine counts as moving, on one address. A page that works with nothing moving (a loader a
+   * script moves, a reply written with no cursor), one whose work takes it to another address (a chat that gets its own with the
+   * first message) and one that moves more for good once its work is over (a reply that brings a pulsing button) are not seen to
+   * finish: nothing is noted, and a replay acts at once, as it did. `Engine.pending` and a page that still changes if the first
+   * bites, the engine's word on whether the document is the same for the second, how far the movement went down for the third.
+   */
+  async function quiet(at?: string): Promise<boolean> {
+    let moving = await moves();
+    const level = calm;
+    if (at !== undefined && level !== undefined && moving !== undefined) {
+      const started = Date.now();
+      let since: number | undefined;
+      /** Looks until no more has moved than before for half the still time on end; false where `most` ms since the wait began came first. */
+      const still = async (most: number): Promise<boolean> => {
+        for (; moving !== undefined; moving = await moves()) {
+          since = moving > level ? undefined : (since ?? Date.now());
+          if (since !== undefined && Date.now() - since >= stillTime / 2) return true;
+          if (Date.now() >= started + most) return false;
+          await new Promise((resolve) => setTimeout(resolve, stillTime / 4));
+        }
+        // A page that cannot be counted any more is not waited for.
+        return true;
+      };
+      if (!(await still(missTimeout)) && !(await waiting(workTimeout, () => still(workTimeout)))) {
+        report(`omniqa: ${at} waited ${Math.round(workTimeout / 1000)} s for the page to finish what it was doing, and more moves on it still than before: going on`);
+        [calm, busy] = [undefined, false];
+      }
+    }
+    if (moving === undefined) {
+      [calm, busy] = [undefined, false];
+      return false;
+    }
+    const gone = busy && calm !== undefined && moving <= calm;
+    if (calm === undefined || moving <= calm) calm = moving;
+    return gone;
+  }
+
+  /**
    * Before a replayed action, gives a page that has just opened the time to come up: a page at another address than the last
    * action began on. A replay acts the moment its element is there, and a page shows that before it is done opening. A chat dimmed
    * itself under a hint a second after it opened, which any click closes: the walk that recorded the test clicked its first button
@@ -1268,8 +1336,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * second does, and for the third what `pending` of the web engine names.
    */
   async function comeUp(): Promise<void> {
-    // An engine that does not see a page's requests (a native app) has no page that opens.
-    if (engine.pending === undefined) return;
+    // An engine that does not see a page's requests (a native app) has no page that opens, and one that counts nothing either has none whose address is asked for.
+    if (engine.pending === undefined && engine.kinds === undefined) return;
     let page = await engine.snapshot();
     const wait = async (): Promise<void> => {
       const until = Date.now() + missTimeout;
@@ -1284,8 +1352,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       }
     };
     // What comes while the page opens is none of the step's doing: it is counted as while a step waits.
-    if (page.url !== address && !(rested && starting)) await watched(wait());
-    address = page.url;
+    if (engine.pending !== undefined && page.url !== address && !(rested && starting)) await watched(wait());
+    begins(page.url);
   }
 
   /** Whether this is the test's first run on this project and it has recorded nothing of its own for the step: what the store gives is the default project's, made on another device. */
@@ -1394,7 +1462,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const at = pointed ? { x: decision.x / shot.scale, y: decision.y / shot.scale } : { x: -1, y: -1 };
       let action: Action;
       // The page a model has read is no page that has just opened: a replayed action after this one does not wait for it (`comeUp`).
-      address = snapshot.url;
+      begins(snapshot.url);
+      // A navigation leaves the page, and a wait is one: neither is an action a replay holds back.
+      const over = decision.verb !== "navigate" && decision.verb !== "wait" && (await quiet());
       try {
         const work = engine.perform({ ...decision, ...at, by: namesByPlace(decision, element, intent, snapshot) ?? "name" }, snapshot, intent);
         // A wait is watched from its first moment: the engine's own part of it lasts while the network is busy, as it is for as long
@@ -1407,6 +1477,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         if (/intercepts pointer events/.test(lastError) || (o.platform === undefined && /: it is covered by /.test(lastError))) lastError += OVERLAY_HINT;
         continue;
       }
+      // The page had finished before the action was done, which is now: an attempt that failed is made again, and is noted then.
+      if (over) [action, busy] = [{ ...action, gone: [MOVING] }, false];
       if (sends.length > 0) action = { ...action, sends };
       if (action.seen !== undefined && decision.ref !== "" && rows !== undefined) {
         // The recorded action whose element is the row acted on: the one whose turn it is, else the first.
@@ -1464,13 +1536,19 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     for (let [i, action] of actions.entries()) {
       let before: Snapshot | undefined;
       let refused: Error | undefined;
+      let over = false;
       try {
         // Its time comes before the page is read: work that ends meanwhile would pass for the answer to a click that did nothing.
         // A borrowed action's is the miss timeout: a phone's first run stood for three minutes before a link that phone keeps
         // behind its menu. The step is then planned, and the executor waits for a page that is still working as in any step it plans.
         const ms = borrowed ? missTimeout : workTimeout;
-        // A navigation opens its page itself, and a wait is one.
-        if (action.verb !== "navigate" && action.verb !== "wait") await comeUp();
+        // A navigation opens its page itself, and a wait is one. Any other action waits for a page that has just opened, and then for
+        // one that still works where the walk that recorded the action did not act before the page had finished. That wait is the
+        // work timeout for a borrowed action too: it is for the page, which works as long on any device, and not for an element.
+        if (action.verb !== "navigate" && action.verb !== "wait") {
+          await comeUp();
+          over = await quiet(action.gone?.includes(MOVING) === true ? at : undefined);
+        }
         if (patient && onElement(action) && engine.ready !== undefined) await waiting(ms, async () => engine.ready?.(action, ms));
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         const placed = action.seen?.by === "place" && (before !== undefined || deny.length > 0);
@@ -1510,6 +1588,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         if (err instanceof ReplayMiss || borrowed) return { seen, recorded, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
         throw err;
       }
+      if (over) busy = false;
       acted(action);
       try {
         seen.push(before === undefined ? action : { ...action, reaction: await reacted(action, before, action.reaction) });
