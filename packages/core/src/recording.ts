@@ -116,6 +116,13 @@ export interface Action {
   sends?: string[];
   /** What the page did in answer when the action was recorded. Absent on a scroll or a wait and in a recording written before the check: such an action is held to nothing. */
   reaction?: Reaction;
+  /**
+   * What had come on the page with an action before this one and was gone again when this one was recorded: `moving`, whatever
+   * kept moving while the page worked (typing dots, a loader, the cursor of a reply being written). The page had finished, and a
+   * replay, which is faster than the walk that recorded the step, gives it the time to before it does the action. Absent where
+   * nothing was seen to come and go, and in a recording written before it was kept: such an action is done at once.
+   */
+  gone?: string[];
 }
 
 export interface DoEntry {

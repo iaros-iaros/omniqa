@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAgent, stepKey, type Action, type Entry, type RecordingStore } from "@omniqa/core";
-import type { BrowserLike } from "../src/driver.ts";
+import { createAgent, stepKey, type Action, type Entry, type ModelRequest, type RecordingStore } from "@omniqa/core";
+import type { BrowserLike, PageLike } from "../src/driver.ts";
 import { launchBrowser } from "./helpers.ts";
 import { createWebEngine } from "../src/engine.ts";
 
@@ -161,4 +161,84 @@ fetch("/greeting").then((answer) => answer.text()).then((greeting) => {
   await agent.do(steps[1]);
   assert.equal(await page.locator("#said").textContent(), "You: Keep going");
   assert.deepEqual(reports, []);
+});
+
+test("a chat's next message is sent once the reply before it is written, by a replay as by the walk that recorded it: the walk notes that the page had finished, and a replay of that note waits until no more moves on the page than before; without the note the product ignores the Enter, as it did", async () => {
+  // The chat of a product: Enter sends unless a reply is pending, and a reply is written under typing dots, when the test says so
+  // (`reply`) or so many ms after the message (`replyIn`). A dot beside the name pulses all the time: something moves at rest too.
+  const chat = `<!doctype html><title>Chat</title>
+<style>@keyframes pulse { 50% { opacity: 0.3 } } .online, .dots i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: gray; animation: pulse 0.6s infinite }</style>
+<main><h1>Ada <span class="online"></span></h1><div id="talk"></div><input id="box" aria-label="Message"></main>
+<script>
+const talk = document.getElementById("talk"), box = document.getElementById("box");
+const say = (text) => talk.appendChild(Object.assign(document.createElement("p"), { textContent: text }));
+box.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || window.reply !== undefined) return;
+  say("You: " + box.value);
+  box.value = "";
+  const dots = say("");
+  dots.className = "dots";
+  dots.innerHTML = "<i></i><i></i><i></i>";
+  window.reply = () => { dots.remove(); say("Ada: tell me more"); window.reply = undefined; };
+  if (window.replyIn !== undefined) setTimeout(window.reply, window.replyIn);
+});
+</script>`;
+  const steps = ['write "Hello" in the message box and press Enter', 'write "Are you there?" in the message box and press Enter'] as const;
+  /**
+   * The steps on a fresh chat, from the recording `data`: what the visitor has said in the end, and what the run reported.
+   * `executor` plans a step that has no recording; `late`: the first reply is written right after the second Enter is pressed.
+   */
+  const visit = async (data: Record<string, Record<string, Entry>>, o: { replyIn?: number; late?: boolean; executor?: (page: PageLike, request: ModelRequest) => Promise<unknown> } = {}) => {
+    const page = await browser.newPage();
+    await page.setContent(chat);
+    await page.evaluate((ms) => { (window as unknown as { replyIn?: number }).replyIn = ms; }, o.replyIn);
+    const store: RecordingStore = { get: (title, key) => data[title]?.[key], async set(title, key, entry) { (data[title] ??= {})[key] = entry; } };
+    const reports: string[] = [];
+    const engine = createWebEngine(page, { testIdAttribute: "data-testid", rootDir });
+    const replay = engine.replay.bind(engine);
+    let entered = 0;
+    if (o.late === true) {
+      engine.replay = async (action, ...more) => {
+        const named = await replay(action, ...more);
+        if (action.verb === "press" && ++entered === 2) await page.evaluate(() => (window as unknown as { reply(): void }).reply());
+        return named;
+      };
+    }
+    const agent = createAgent({
+      engine,
+      models: { complete: async <T>(_role: string, request: ModelRequest) => (o.executor === undefined ? Promise.reject(new Error("a cached run asks no model")) : ((await o.executor(page, request)) as T)) },
+      store,
+      title: "t",
+      environment: "staging",
+      explore: o.executor !== undefined,
+      // The dot never lets two screenshots be the same picture.
+      settleTimeout: 200,
+      report: (m) => reports.push(m),
+    });
+    for (const step of steps) await agent.do(step);
+    return { said: await page.locator("#talk").evaluate((talk: HTMLElement) => talk.innerText.split("\n").filter((line) => line.startsWith("You: "))), reports };
+  };
+  // The walk: an executor that writes, presses Enter and is done. The reply to the first message is written while it thinks about the second, as in a model's seconds.
+  const script = [["fill", "Hello"], ["press", "Enter"], ["done", ""], ["fill", "Are you there?"], ["press", "Enter"], ["done", ""]];
+  const executor = async (page: PageLike, { prompt }: ModelRequest) => {
+    const [verb, value] = script.shift() as [string, string];
+    if (verb === "done") return { verb, ref: "", value: "", reason: "it is sent", x: -1, y: -1 };
+    if (verb === "fill" && value !== "Hello") await page.evaluate(() => (window as unknown as { reply(): void }).reply());
+    const box = (await page.locator("#box").boundingBox())!;
+    return { verb, ref: /^(e\d+) \| textbox \| Message/m.exec(prompt)?.[1], value, reason: "the message box", x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const data: Record<string, Record<string, Entry>> = {};
+  const walked = await visit(data, { executor });
+  const actions = (from: typeof data): Action[][] => steps.map((step, i) => (from.t![stepKey(i, step)] as { actions: Action[] }).actions);
+  // A replay is at the second message a moment after the first, with the reply a second and a half away.
+  const replayed = await visit(structuredClone(data), { replyIn: 1_500 });
+  // The same recording as a version before the note wrote it: the second Enter is pressed while the reply is still to come, and
+  // the step passes on what the reply changes on the page a moment later.
+  const bare = structuredClone(data);
+  for (const action of actions(bare).flat()) delete action.gone;
+  const both = ["You: Hello", "You: Are you there?"];
+  assert.deepEqual(
+    [walked.said, actions(data).map((step) => step.map(({ verb, gone }) => [verb, gone])), replayed, (await visit(bare, { late: true })).said],
+    [both, [[["fill", undefined], ["press", undefined]], [["fill", ["moving"]], ["press", undefined]]], { said: both, reports: [] }, ["You: Hello"]],
+  );
 });

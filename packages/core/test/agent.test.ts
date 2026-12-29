@@ -1255,6 +1255,114 @@ test("a step the executor plans is not waited for, having had a model's time, an
   assert.deepEqual(await justOpened(["Next", "Accept"], { asks: 300, planned: [0] }), [0, 875]);
 });
 
+/**
+ * A page that works after a click, on the test's own clock: `rest` things move on it at rest, and three more from `after` ms after
+ * a click on Send or Next until `takes` ms later (one time for every click, or one for each in turn, the last for the rest;
+ * `Infinity`: for good). Next opens another address as well, and Type only types. Each step is the buttons it clicks; one with a
+ * `*` was recorded once the page had finished (`Action.gone`). `planned`: nothing is recorded, and the executor does each step, two
+ * seconds a thought. `blind` is an engine that counts nothing. `slips`: the last step's click is not done at its first try (a
+ * replayed one misses its button, and the step is planned and healed). Answers when each click landed, in ms, what the recording
+ * says was gone before each action, what the run reported, and how many waits were taken off the test's clock.
+ */
+function atWork(steps: string[][], o: { takes?: number | number[]; after?: number; rest?: number; planned?: boolean; blind?: boolean; slips?: boolean } = {}) {
+  return onClock(async () => {
+    let [url, typed, looks] = ["http://app/", 0, 0];
+    /** When the page began to work: each click on Send or Next. */
+    const began: number[] = [];
+    const landed: number[] = [];
+    const takes = [o.takes ?? 3_000].flat();
+    const works = (at: number, i: number): boolean => Date.now() - at >= (o.after ?? 0) && Date.now() - at - (o.after ?? 0) < (takes[Math.min(i, takes.length - 1)] as number);
+    const moving = (): number => (o.rest ?? 2) + 3 * began.filter(works).length;
+    const click = (name: string): Action => {
+      landed.push(Date.now());
+      if (name === "Type") typed++;
+      else began.push(Date.now());
+      if (name === "Next") url = `http://app/${began.length}`;
+      return { verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name } };
+    };
+    const engine: Engine = {
+      snapshot: async () => ({ ...page([el("e1", "button", "Send"), el("e2", "button", "Type"), el("e3", "button", "Next")], `${began.length} sent, ${typed} typed`), url }),
+      screenshot: async () => ({ png: SHOT, scale: 1 }),
+      async perform(decision, snapshot) {
+        if (slip()) {
+          decisions.unshift(d("click", decision.ref));
+          throw new Error("the button moved");
+        }
+        return click(snapshot.elements.find((e) => e.ref === decision.ref)!.name);
+      },
+      async replay(action) {
+        if (slip()) throw new ReplayMiss("no button reads Send");
+        click(action.fingerprint!.text!);
+      },
+      ...(o.blind === true ? {} : { kinds: async (): Promise<Kinds> => ({ counts: moving() > 0 ? { moving: moving() } : {}, look: ++looks, size: 0 }) }),
+    };
+    const names = steps.map((buttons) => buttons.map((name) => name.replace("*", "")));
+    const intents = names.map((buttons, i) => `step ${i + 1}: press ${buttons.join(", then ")}`);
+    const kept = (name: string): Action => ({ ...click(name.replace("*", "")), reaction: "screen", ...(name.endsWith("*") ? { gone: ["moving"] } : {}) });
+    const { store, data } = memoryStore({ t: o.planned === true ? {} : Object.fromEntries(steps.map((buttons, i) => [stepKey(i, intents[i]!), { intent: intents[i]!, actions: buttons.map(kept) }])) });
+    [url, typed, began.length, landed.length] = ["http://app/", 0, 0, 0];
+    const refs: Record<string, string> = { Send: "e1", Type: "e2", Next: "e3" };
+    // A replay asks the executor of the step it missed alone.
+    const decisions = (o.planned === true ? names : names.slice(-1)).flatMap((buttons) => [...buttons.map((name) => d("click", refs[name])), d("done")]);
+    let slipped = o.slips !== true;
+    /** Whether this try is the one that fails: the first of the last step. */
+    const slip = (): boolean => !slipped && began.length === steps.length - 1 && (slipped = true);
+    const models: Models = {
+      async complete<T>(role: Role): Promise<T> {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        return (role === "reviewer" ? { verdict: "test-rot", reasoning: "the same button" } : decisions.shift()) as T;
+      },
+    };
+    const reports: string[] = [];
+    let lifted = 0;
+    const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, report: (m) => reports.push(m), waiting: (_ms, work) => (lifted++, work()) });
+    for (const intent of intents) await agent.do(intent);
+    return { landed, gone: intents.map((intent, i) => (data.t![stepKey(i, intent)] as DoEntry).actions.map((action) => action.gone)), reports, lifted };
+  });
+}
+
+test("a step that is planned notes of an action that the page had finished first: more moved on it after an earlier action on its address than before that one, and no more did when this one was done", async () => {
+  // A thought takes two seconds: Send is clicked at 2 s, the page works until 5 s, and the next step's click lands at 6 s.
+  assert.deepEqual((await atWork([["Send"], ["Send"]], { planned: true })).gone, [[undefined], [["moving"]]]);
+  // An action done while the page still works is not noted, and the one after it is, once the work is over: the level is the one before the work began.
+  assert.deepEqual((await atWork([["Send"], ["Type", "Send"]], { planned: true, takes: 5_000 })).gone, [[undefined], [undefined, ["moving"]]]);
+  // What never stops is no work that was seen to end: a player, a carousel.
+  assert.deepEqual((await atWork([["Send"], ["Send"]], { planned: true, takes: Infinity })).gone, [[undefined], [undefined]]);
+  // Another address is another page: how much moves there says nothing of the one before.
+  assert.deepEqual((await atWork([["Next"], ["Send"]], { planned: true })).gone, [[undefined], [undefined]]);
+  // An engine that counts nothing (a native app) notes nothing.
+  assert.deepEqual((await atWork([["Send"], ["Send"]], { planned: true, blind: true })).gone, [[undefined], [undefined]]);
+  // The note is of the action that was done: one that is not done at its first try is noted at the try that does it.
+  assert.deepEqual((await atWork([["Send"], ["Send"]], { planned: true, slips: true })).gone, [[undefined], [["moving"]]]);
+});
+
+test("a replayed action that was recorded once the page had finished waits for the page to finish: until no more moves on it than before the work began, for half the still time on end; an action recorded without that is done at once", async () => {
+  // The page works for three seconds after Send and is looked at every quarter of a second: no more moves at the look after 3 s, and half a second later the click lands.
+  assert.deepEqual(await atWork([["Send"], ["Send*"]]), { landed: [0, 3_500], gone: [[undefined], [["moving"]]], reports: [], lifted: 0 });
+  // As it was without the note, and where the engine counts nothing.
+  assert.deepEqual((await atWork([["Send"], ["Send"]])).landed, [0, 0]);
+  assert.deepEqual((await atWork([["Send"], ["Send*"]], { blind: true })).landed, [0, 0]);
+  // An action that is done while the page works (a message typed while the reply is written) leaves the level where it was, and the one after it waits for that.
+  assert.deepEqual((await atWork([["Send"], ["Type", "Send*"]])).landed, [0, 0, 3_500]);
+  // A page that shows its work a moment after the click is not taken for one that has finished: the half second begins anew.
+  assert.deepEqual((await atWork([["Send"], ["Send*"]], { after: 300 })).landed, [0, 4_000]);
+  // Past the miss timeout the wait is the page's work, off the test's clock.
+  const long = await atWork([["Send"], ["Send*"]], { takes: 9_000 });
+  assert.deepEqual([long.landed, long.reports, long.lifted], [[0, 9_500], [], 1]);
+  // Another address is another page: nothing of the one before is waited for.
+  assert.deepEqual((await atWork([["Next"], ["Send*"]], { takes: Infinity })).landed, [0, 0]);
+  // A replayed action that misses its element after the wait is planned, and the step is healed with its note: the page had finished before the action that was done.
+  const healed = await atWork([["Send"], ["Send*"]], { slips: true });
+  assert.deepEqual([healed.landed, healed.gone, healed.reports.map((line) => line.split(" after ")[0])], [[0, 5_500], [[undefined], [["moving"]]], ['omniqa: healed step 2 ("step 2: press Send")']]);
+});
+
+test("a page that has not finished in the work time is acted on all the same, and the run says so in a line; the page is taken as it is from there on", async () => {
+  // What the first Send started never stops; what the second starts takes three seconds, and the third waits for those alone.
+  const stuck = await atWork([["Send"], ["Send*"], ["Send*"]], { takes: [Infinity, 3_000] });
+  assert.deepEqual(stuck.landed, [0, 180_000, 183_500]);
+  assert.deepEqual(stuck.reports, ['omniqa: step 2 ("step 2: press Send") waited 180 s for the page to finish what it was doing, and more moves on it still than before: going on']);
+});
+
 test("a replayed step begins once the page has as many blocks of the result's kind as its proof was made beside: a greeting that comes by itself, with no request open, is not taken for the reply", async () => {
   // The model took its time, so the assistant had said hello before the message was sent. A replay sent it after a second, and the greeting came then.
   const walk = await chat(opening(20_000));
@@ -1331,7 +1439,7 @@ test("a replay counts from the page its first action finds: what comes while tha
   }
 });
 
-test("the page is counted at a step's first action that acts, right before it, and while the step waits, and not at its scrolls, nor at a later action, whose page has what the first one started", async () => {
+test("the page is counted at a step's first action that acts, right before it, and while the step waits, and not at its scrolls, nor at a later action, whose page has what the first one started; ahead of each action it is looked at for what moves on it", async () => {
   const log: string[] = [];
   const engine: Engine = {
     ...fakeEngine([cartPage]).engine,
@@ -1350,7 +1458,9 @@ test("the page is counted at a step's first action that acts, right before it, a
   const a = agentWith({ pages: [], engine, explore: false, data: { t: { [stepKey(0, ONE)]: { intent: ONE, actions: [{ verb: "scroll" }, { verb: "wait" }, { verb: "fill", reaction: "none" }, click] }, [stepKey(1, TWO)]: { intent: TWO, actions: [click] } } } });
   await a.agent.do(ONE);
   await a.agent.do(TWO);
-  assert.deepEqual(log, ["counted", "scroll?", "scroll!", "wait?", "counted", "wait!", "fill?", "counted", "fill!", "click?", "click!", "counted", "click?", "counted", "click!"]);
+  // The count an assert counts from is the one inside an action, between its `?` and its `!`. The look ahead of each action but a wait
+  // is for what moves on the page (`Action.gone`), and counts from nothing: it comes before the engine is asked for the action.
+  assert.deepEqual(log, ["counted", "counted", "scroll?", "scroll!", "wait?", "counted", "wait!", "counted", "fill?", "counted", "fill!", "counted", "click?", "click!", "counted", "counted", "click?", "counted", "click!"]);
 });
 
 /** A chat whose reply comes in a bubble that shows typing dots first, and no word of them: the bubble so many ms after the message, its words in the dots' place. */
