@@ -194,6 +194,8 @@ export async function writeCases(cwd: string, env: NodeJS.ProcessEnv, o: WriteCa
   let stoppedAt: string | undefined;
   try {
     for (const s of cases) {
+      // The writer the case was given to: none where it was stopped before it had one.
+      let writer: Writer | undefined;
       try {
         // What its owner accepted is taken as it is, whatever its kind: nothing is written, asked or reported.
         if (Object.hasOwn(accepted, s.case.id)) {
@@ -203,7 +205,7 @@ export async function writeCases(cwd: string, env: NodeJS.ProcessEnv, o: WriteCa
         production ||= s.at.environment.tier === "prod";
         // One writer per environment and project: its session is that project's browser.
         const key = `${s.at.name}\n${s.project}`;
-        let writer = writers.get(key);
+        writer = writers.get(key);
         if (writer === undefined) writers.set(key, (writer = await createWriter({ cwd, env, config, product, envName: s.at.name, environment: s.at.environment, project: s.project, budget, transcript, out, log, progress })));
         results.push(await writer.writeCase(s));
       } catch (err) {
@@ -212,6 +214,9 @@ export async function writeCases(cwd: string, env: NodeJS.ProcessEnv, o: WriteCa
         else if (providerStops(err)) stopped = unreachableStop(err);
         else throw err;
         stoppedAt = s.case.id;
+        // A stopped case has no result: its writer says what it had spent by then, by who asked.
+        const spent = writer?.spent();
+        if (spent !== undefined) for (const k of Object.keys(by) as (keyof typeof by)[]) by[k] += spent[k];
         break;
       }
     }

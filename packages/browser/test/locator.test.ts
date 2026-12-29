@@ -78,8 +78,9 @@ test("strict mode: two matches are refused at once, none is waited for; waitFor 
   await assert.rejects(page.locator("#nope").textContent({ timeout: 200 }), (e: Error) => e instanceof TimeoutError && first(e) === "locator.textContent: Timeout 200ms exceeded." && e.message.includes("waiting for locator('#nope')"));
   // A fresh window: document.open() keeps the timers of the content before, whose 400 ms would reveal the button early.
   await page.goto("/second");
-  await page.setContent(FORM);
+  // Timed from before the page is set: its 400 ms run from then, and a slow machine's way back from setContent took a part of them.
   const started = Date.now();
+  await page.setContent(FORM);
   await page.locator("#late").waitFor();
   assert.ok(Date.now() - started >= 300, "the button appears after 400 ms");
   await page.locator("#nope").waitFor({ state: "detached" });
@@ -168,10 +169,12 @@ test("a hidden or disabled element is waited for with Playwright's cadence and t
   await assert.rejects(page.locator("#ro").fill("x", { timeout: 300 }), (e: Error) => e.message.includes("- element is not editable"));
   // Playwright's schedule: a retry after 0, 20, 100, 100, then 500 ms; a late element is found by the fourth or fifth attempt.
   await page.goto("/second");
+  // Not sooner than the page's 400 ms, which run from before it is set; not later than the schedule allows once it is there.
+  const set = Date.now();
   await page.setContent(FORM);
   const started = Date.now();
   await page.locator("#late").click();
-  assert.ok(Date.now() - started >= 300 && Date.now() - started < 1_500, `clicked after ${Date.now() - started} ms`);
+  assert.ok(Date.now() - set >= 300 && Date.now() - started < 1_500, `clicked ${Date.now() - set} ms after the page was set, ${Date.now() - started} ms after it was there`);
 });
 
 test("a beforeunload dialog is accepted after a click, so the navigation goes on", async () => {

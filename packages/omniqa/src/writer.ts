@@ -8,7 +8,7 @@ import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, curr
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
-import { summarizeRun, type JsonReport } from "./commands/test.ts";
+import { CALLS_FILE, summarizeRun, type JsonReport } from "./commands/test.ts";
 import { runSuite } from "./runner.ts";
 import { endpointGroups } from "./knowledge.ts";
 import { openSession, type Session } from "./mcp/session.ts";
@@ -738,6 +738,8 @@ export interface WriteResult {
 export interface Writer {
   /** Write, first-run and review one case; throws BudgetExceeded when the budget runs out mid-case. */
   writeCase(s: Selected): Promise<WriteResult>;
+  /** What the case it was last given has spent, by who asked: a case that was stopped has no result to say so. */
+  spent(): WriteResult["by"];
   close(): Promise<void>;
 }
 
@@ -1119,6 +1121,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   /** The current case's round and the budget's count when it began: the writer's calls and its session's go through caseModels, which refuses a round's call past ROUND_BUDGET. */
   let round = 0;
   let roundStart = 0;
+  /** The current case's model calls by who asked; a first run's are counted as they are charged, so that a run stopped in one has them. */
+  let by = { writer: 0, session: 0, run: 0, reviewer: 0 };
   const caseModels: Models = {
     async complete<T>(role: Role, req: ModelRequest): Promise<T> {
       if (budget.used - roundStart >= ROUND_BUDGET) throw new GaveUp(`round ${round} reached its cap of ${ROUND_BUDGET} model calls`);
@@ -1611,7 +1615,11 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   async function runOn(device: string, c: PlanCase, d: Draft): Promise<{ error?: string; calls: number }> {
     const report = join(cwd, "test-results", `omniqa-write-${c.id}${device === project ? "" : `-${device}`}.json`);
     await rm(report, { force: true });
-    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, OMNIQA_FIRST_RUN: "1" }, (line) => progress(`first run: ${line}`));
+    // The run's budget covers its first runs: each may make the calls that are left (as omniqa test --max-calls counts them), where it
+    // made as many as it liked and was counted after.
+    const counted = join(cwd, CALLS_FILE);
+    await rm(counted, { force: true });
+    const code = await runSuite(["--retries=0", "--reporter=json", "--pass-with-no-tests", `--grep=${caseGrep([c.id])}`, `--project=${device}`, d.rel], cwd, { ...o.env, OMNIQA_ENV: o.envName, OMNIQA_ALLOW_EXPLORE: o.envName, OMNIQA_JSON_OUTPUT_FILE: report, OMNIQA_FIRST_RUN: "1", OMNIQA_MAX_CALLS: String(Math.max(budget.limit - budget.used, 0)), OMNIQA_CALLS_FILE: counted }, (line) => progress(`first run: ${line}`));
     let json: JsonReport;
     try {
       json = JSON.parse(await readFile(report, "utf8")) as JsonReport;
@@ -1627,6 +1635,9 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     }
     const calls = summary.modelCalls ?? 0;
     budget.charge(calls);
+    by.run += calls;
+    // The run was given what the budget had left and met it: the budget ends the case here, as it does in a round.
+    if (summary.callLimit !== undefined) throw new BudgetExceeded(`model call budget of ${budget.limit} reached (used ${budget.used}); raise it with --budget`);
     const ran = json.stats.expected + json.stats.unexpected + json.stats.flaky;
     const error = failedSpecs(json).get(`${relative(testDir, d.file)}\n${testTitle(c)}`) ?? (ran === 0 ? `no test ran (omniqa test exited ${code}): the title ${JSON.stringify(testTitle(c))} was not found in ${d.rel}` : undefined);
     const stop = error === undefined ? undefined : firstRunStop(error);
@@ -1698,7 +1709,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       round = 0;
       const c = s.case;
       const t0 = Date.now();
-      const by = { writer: 0, session: 0, run: 0, reviewer: 0 };
+      // Its own object: the results of the cases before keep theirs.
+      by = { writer: 0, session: 0, run: 0, reviewer: 0 };
       let roundLine = "";
       let previous: Draft | undefined;
       let judged: Judged | undefined;
@@ -1769,7 +1781,6 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
           review: async (d) => {
             const run = await firstRun(c, d);
             await recordFirstRun(cwd, c.id, run.passed);
-            by.run += run.calls;
             const used0 = budget.used;
             const verdict = await review(s, d, run);
             by.reviewer += budget.used - used0;
@@ -1825,6 +1836,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
         return result("failed", { feedback: why });
       }
     },
+    spent: () => by,
     async close() {
       await closeSession();
       index?.close();

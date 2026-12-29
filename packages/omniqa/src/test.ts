@@ -178,6 +178,9 @@ const members = new WeakMap<TestInfo, { id?: string; email: string; username: st
 /** The test's agent, by the test's info: a timeout's message goes on with the step it runs, and a fixture that acts on the product, or waits while the product does, says so to it (`elsewhere`). */
 const agents = new WeakMap<TestInfo, ReturnType<typeof createAgent>>();
 
+/** How many model calls the test's agent made, by the test's info: the attempt says so itself, whatever became of its teardown. */
+const counts = new WeakMap<TestInfo, () => number>();
+
 /** The throwaway accounts' teardowns in the report: a note each, never a failure. */
 function reportTeardowns(info: TestInfo, done: Teardown[]): void {
   for (const t of done) note(info, `omniqa: ${t.message}`);
@@ -218,7 +221,11 @@ function countedModels(models: Models, info: TestInfo): Models & { calls(): numb
         // ponytail: one appended byte per call is the cross-process counter (an append is atomic); a lock file if a filesystem ever disagrees.
         mkdirSync(dirname(file), { recursive: true });
         appendFileSync(file, ".");
-        if (statSync(file).size > max) info.skip(true, `omniqa: the model call limit of ${max} was reached (--max-calls)`);
+        if (statSync(file).size > max) {
+          // Which step asked: a replay that is to run without a model (--max-calls 0) says where its recording no longer fits.
+          const at = agents.get(info)?.asking();
+          info.skip(true, `omniqa: the model call limit of ${max} was reached (--max-calls)${at === undefined ? "" : ` at ${at}`}`);
+        }
       }
       calls++;
       // ponytail: one call stops the clock for as long as the test's own timeout at the most, so that a model that never answers still ends the test; a limit of a call's own, which a model has where the config gives it a `deadline`, if that is too long to wait.
@@ -271,11 +278,12 @@ async function openContext(s: Scope): Promise<ContextLike> {
  * A wait that is not the test's time (a letter on its way, a result an assert was given time for, a page that is still working):
  * the test's deadline is lifted past the `ms` the wait may take, and the test has its whole time again after. A wait inside another
  * (the agent takes some of its own within an assert's time) never shortens that one: the deadline is the later of the two ends, and
- * the outer one's again once the inner wait is over.
+ * the outer one's again once the inner wait is over. Its whole time is the one the test gave itself (`test.setTimeout` in its body),
+ * where it did: with the run's instead, a test that had asked for ten minutes ended two minutes after its first assert that waits.
  */
 async function offTheClock<T>(ms: number, work: () => Promise<T>): Promise<T> {
   const store = current.getStore();
-  const timeout = uses.timeout ?? options().timeout;
+  const timeout = store?.timeout ?? uses.timeout ?? options().timeout;
   if (store === undefined || timeout === 0) return work();
   const { deadline, lifted = 0 } = store;
   const until = Date.now() + ms;
@@ -516,6 +524,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     }
     const capabilities = device?.capabilities();
     const counted = countedModels(models ?? createModels(omniqa.models), info);
+    counts.set(info, counted.calls);
     // The page is built here, only for a web project: a device test launches no browser.
     const engine = device ?? createWebEngine(await s.get<PageLike>("page"), { testIdAttribute: omniqa.testIdAttribute, rootDir: info.config.rootDir, baseURL: environment.url, ...(environment.linkedTests === undefined ? {} : { linkedHosts: environment.linkedTests }), ...film });
     if (made !== undefined) {
@@ -569,8 +578,6 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
         await device.close().catch((err: Error) => note(info, `omniqa: could not close the device session: ${err.message}`));
       }
       index?.close();
-      // The test's model calls in one annotation per attempt: the run summary counts them, whatever the steps reported.
-      if (counted.calls() > 0) info.annotations.push({ type: "omniqa-calls", description: String(counted.calls()) });
       if (memory !== undefined && info.retry > 0 && info.status === "passed") await memory.remember("flaky", `${title} passed on retry ${info.retry}`, `${info.file}\n${fullTitle}`);
     });
     // An assert's own wait for a slow result is not the test's time, as the wait for a letter is not.
@@ -692,8 +699,8 @@ function createDeadline(step: () => string | undefined) {
   };
 }
 type Deadline = ReturnType<typeof createDeadline>;
-/** The test that runs; `lifted` is the end of the wait it is in, where that is not its time (`offTheClock`). */
-const current = new AsyncLocalStorage<{ info: TestInfo; deadline: Deadline; lifted?: number }>();
+/** The test that runs; `lifted` is the end of the wait it is in, where that is not its time (`offTheClock`); `timeout` is the time it gave itself in its body. */
+const current = new AsyncLocalStorage<{ info: TestInfo; deadline: Deadline; lifted?: number; timeout?: number }>();
 /** The attempt that runs now (a file's tests run one at a time): what an error nothing awaited is the failure of. */
 let attempting: Deadline | undefined;
 if (run !== undefined) {
@@ -814,6 +821,11 @@ async function attempts(id: number, title: string, titlePath: string[], tags: st
         note(info, `omniqa: teardown failed: ${errorText(err).split("\n")[0]}`);
       }
     }
+    // The test's model calls in one annotation per attempt: the run summary counts them, whatever the steps reported. Read here, not in
+    // the agent's own cleanup: a cleanup before it that did not end (an account's deletion the product never answered) left a failed
+    // test, whose verifier had been asked, at "Model calls 0".
+    const calls = counts.get(info)?.() ?? 0;
+    if (calls > 0) info.annotations.push({ type: "omniqa-calls", description: String(calls) });
     // A passed test leaves no empty directory behind.
     try {
       if (readdirSync(info.outputDir).length === 0) rmdirSync(info.outputDir);
@@ -990,7 +1002,11 @@ export const test = Object.assign(testFn, {
     if (options().timeout === 0) return;
     const store = current.getStore();
     if (store === undefined) uses.timeout = ms;
-    else store.deadline.arm(ms);
+    else {
+      // Kept for the waits that are not the test's time: each gives the test its whole time again.
+      store.timeout = ms;
+      store.deadline.arm(ms);
+    }
   },
   beforeEach: (fn: Body): void => {
     hooks.beforeEach.push({ path: [...describes], fn });

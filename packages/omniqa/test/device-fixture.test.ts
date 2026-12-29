@@ -1,7 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fakeModelServer, fakeProject, pkgDir, runCli, runNotes, type FakeModelServer } from "./helpers.ts";
 
@@ -74,4 +74,60 @@ test("a failing test on a device project leaves a screenshot in test-results", a
   const dirs = (await readdir(results)).filter((d) => /fails-on-purpose/.test(d));
   assert.equal(dirs.length, 1, `one result directory for the failing test: ${dirs.join(", ")}`);
   assert.ok(existsSync(join(results, dirs[0]!, "screenshot.png")), "screenshot.png written by the device fixture");
+});
+
+// A file of its own for each: the tests above run every file of the folder.
+const OWN_TIME_SPEC = `import { test } from "omniqa/test";
+import { fakeContacts } from ${JSON.stringify(FAKE)};
+
+test.use({ deviceClient: fakeContacts() });
+
+test("gives itself a second", async ({ agent }) => {
+  test.setTimeout(1000);
+  await agent.assert("the Contacts list is shown", { timeout: 5000 });
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+});
+`;
+// The session never closes. An error nobody awaits ends the teardown's wait at once, where a teardown that hangs has a minute.
+const STUCK_SPEC = `import { test } from "omniqa/test";
+import { fakeContacts } from ${JSON.stringify(FAKE)};
+
+const client = fakeContacts();
+const close = (): Promise<never> => {
+  setTimeout(() => {
+    throw new Error("the device did not let go");
+  }, 100);
+  return new Promise<never>(() => undefined);
+};
+test.use({ deviceClient: { ...client, sessions: { close } } });
+
+test("sees no such contact", async ({ agent }) => {
+  await agent.assert("a contact named Zebulon is shown");
+});
+`;
+
+/** One file of the project, run alone and taken away again with what it recorded. */
+async function alone(name: string, spec: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  await writeFile(join(dir, "tests", `${name}.e2e.ts`), spec);
+  try {
+    return await runCli(["test", "--project", "ios", "--reporter=list", "--retries=0", "--allow-explore", "staging", `tests/${name}.e2e.ts`], dir, { OMNIQA_BROWSERS_PATH: "/nonexistent" });
+  } finally {
+    await rm(join(dir, "tests", `${name}.e2e.ts`), { force: true });
+    await rm(join(dir, "tests", "__recordings__", `${name}.json`), { force: true });
+  }
+}
+
+test("the time a test gave itself is its time after a wait that is not: an assert's own wait over, the test ends by its second and not by the run's two minutes", async () => {
+  const r = await alone("own-time", OWN_TIME_SPEC);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  // Outside a step, so the message names none: the assert had passed.
+  assert.match(r.stdout, /\n {4}✘ {2}gives itself a second +[\d.]+s +1 call\n {9}Error: Test timeout of 1000ms exceeded\.\n/);
+});
+
+test("a test's model calls are counted where its teardown did not end: the line of the test and the summary say the call its failed assert made", async () => {
+  const r = await alone("stuck", STUCK_SPEC);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /\n {4}✘ {2}sees no such contact +[\d.]+s +1 call\n/);
+  assert.match(r.stdout, /teardown failed: Error: the device did not let go/);
+  assert.match(r.stdout, /\n {2}Model calls +1\n/);
 });
