@@ -31,13 +31,14 @@
 // is no control by its markup and shows the hand cursor (a div with a click handler) is listed with role "clickable"; a
 // disabled control is listed too, with `enabled: false`, where the original left it out; the selector of a control is
 // kept beside the node cache (`controls`); a row says where its element is (`at`), and a hole where its frame's own
-// viewport starts; what is listed is what the screen shows (the visual viewport), told by its place on the screen.
+// viewport starts; what is listed is what the screen shows (the visual viewport), told by its place on the screen; what
+// a wheel can move is no longer told here (wheel.ts tells it, of the page and of the pane in the middle of the screen).
 
 /**
  * Numbered table of visible interactive elements plus the visible text of the page. Runs inside the page.
  * `node` is a stable per-window id kept in `window.__omniqa.nodes`; `frame` lists the ids of the iframe
  * hosts from the top document down to the element's document, each in its own parent window.
- * @returns {{ url: string, title: string, text: string, canScrollDown: boolean, canScrollUp: boolean,
+ * @returns {{ url: string, title: string, text: string,
  *   elements: Array<{ ref: string, node: number, frame: number[], tag: string, role: string, name: string, at: { x: number, y: number },
  *   value?: string, checked?: boolean, options?: string[], enabled?: false }>,
  *   holes: Array<{ frame: number[], host: number, row: number, text: number, at: { x: number, y: number } }> } | null}
@@ -232,9 +233,6 @@ export function snapshot() {
     url: location.href,
     title: document.title,
     text: words.join('\n').slice(0, MAX_TEXT),
-    // A screen smaller than the viewport moves over it before the page scrolls, and after the page has scrolled back.
-    canScrollDown: (tab ? tab.pageTop + tab.height : scrollY + innerHeight) < document.documentElement.scrollHeight - 2,
-    canScrollUp: (tab ? tab.pageTop : scrollY) > 0,
     elements,
     // `text` is how many characters of the text come before the frame.
     holes: holes.map((h) => ({ frame: h.frame, host: h.host, row: h.row, at: h.at, text: Math.min(MAX_TEXT, words.slice(0, h.word).join('\n').length) })),

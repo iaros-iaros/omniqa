@@ -2034,8 +2034,12 @@ scroll. On a phone a page with one row wider than the screen is laid out in a vi
 the screen shows of the page zoomed out all the way), and a bar at the bottom of that viewport is below the screen until the screen
 moves there, as it does at a user's first scroll: the table holds what the screen shows, a row's place and a point are told on the
 screen, and a replayed action moves the screen to its element as it scrolls a page to one. `scroll` takes `down` or `up` for a screen at a time (560 pixels on the web) and `bottom` or `top` for that end of the
-page, so a footer on a long page is one action and not a decision per screen. On a native app `bottom` and `top` are one
-swipe, as `down` and `up` are.
+page, so a footer on a long page is one action and not a decision per screen. On the web a scroll is a wheel turned where
+the pointer is. Where the page itself cannot move that way (an app's shell holds its own scroll still, and its panes
+scroll: a chat's messages over its box, a dialog's text) and the pane in the middle of the screen can, the pointer is put
+there first, as a user puts it, so the scroll moves that pane wherever the last click left the pointer; the executor is
+told `can scroll down` or `up` of the page and of that pane. A pane beside the middle, and a pane of a page that scrolls
+itself, move only with the pointer on them. On a native app `bottom` and `top` are one swipe, as `down` and `up` are.
 
 The verifier reads a screenshot taken right before its call, once the picture stands still as above, and the screenshot decides for quotes of the page's text: one that
 the screenshot does not show (behind a dialog, covered, cut off) proves no claim, while the url, the title and the table's own

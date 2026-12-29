@@ -719,6 +719,43 @@ test("on a phone-sized page without a viewport meta, a point read off the zoomed
   }
 });
 
+// An app's shell: the page holds its own scroll still and a pane in the middle of the screen scrolls, as a chat's messages do over its
+// box. The button under the pane is where a step's click leaves the pointer.
+const SHELL = `<!doctype html><title>Chat</title><style>html,body{height:100%;margin:0;overflow:hidden} header,footer{height:60px} main{height:calc(100% - 120px);overflow-y:auto} p{height:400px;margin:0}</style>
+<header><a href="#home">Home</a></header><main><p>First message</p><p>Second message</p><p>Third message</p><p>Fourth message</p></main><footer><button onclick="document.title += ' sent'">Send</button></footer>`;
+
+test("a scroll on a page that holds its own scroll still moves the pane in the middle of the screen, wherever a click left the pointer, and a replay does the same", async () => {
+  const pane = () => page.evaluate(() => document.querySelector("main")!.scrollTop);
+  const moved = async (from: number): Promise<number> => {
+    for (let i = 0; i < 40 && (await pane()) === from; i++) await page.waitForTimeout(50);
+    return pane();
+  };
+  const send = async (): Promise<void> => {
+    const snap = (await takeSnapshot(page)) as WebSnapshot;
+    const button = snap.elements.find((e) => e.name === "Send");
+    assert.ok(button !== undefined);
+    await engine.perform(decide("click", button.ref, "", button.at), snap);
+    assert.match(await page.title(), / sent$/);
+  };
+  await page.setContent(SHELL);
+  await send();
+  const down = await engine.perform(decide("scroll", "", "down"), await takeSnapshot(page));
+  const first = await moved(0);
+  assert.ok(first > 0, `a scroll down moved the pane: ${first}`);
+  assert.deepEqual(down, { verb: "scroll", value: "down" }, "recorded as any scroll");
+  await engine.perform(decide("scroll", "", "bottom"), await takeSnapshot(page));
+  const end = await moved(first);
+  assert.ok(end > first, `to the pane's end: ${end}`);
+  assert.equal((await takeSnapshot(page)).canScrollDown, false);
+  await engine.perform(decide("scroll", "", "top"), await takeSnapshot(page));
+  assert.equal(await moved(end), 0, "and to its top");
+  // A replay: the pointer is on the button again, and the recorded scroll moves the pane all the same.
+  await page.setContent(SHELL);
+  await send();
+  await engine.replay(down);
+  assert.ok((await moved(0)) > 0, "the replayed scroll moved the pane");
+});
+
 // A phone's page with one row wider than the screen. Chrome lays such a page out in a viewport as large as the screen shows of it once
 // zoomed out all the way (461 pixels wide here, and the bar at the bottom of that), and shows the screen's part of it: 402 × 681.
 const WIDER = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">

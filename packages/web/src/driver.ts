@@ -144,7 +144,7 @@ export interface PageLike extends QueryRoot {
   frames(): FrameLike[];
   context(): ContextLike;
   close(): Promise<void>;
-  mouse: { wheel(deltaX: number, deltaY: number): Promise<void> };
+  mouse: { move(x: number, y: number): Promise<void>; wheel(deltaX: number, deltaY: number): Promise<void> };
   keyboard: { press(key: string): Promise<void> };
   on<E extends keyof PageEvents>(event: E, handler: (payload: PageEvents[E]) => void): unknown;
   off<E extends keyof PageEvents>(event: E, handler: (payload: PageEvents[E]) => void): unknown;

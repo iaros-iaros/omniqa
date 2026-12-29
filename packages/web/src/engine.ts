@@ -6,6 +6,7 @@ import { hostPatterns, linkedPatterns } from "./hosts.ts";
 import { describeElement, describeFrame, frameRoot, hitTest, hostLocator, idsAround, isDisabled, kindsOf, locatorFor, readNow, resolveSeen, resolveTarget, type Elsewhere } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
 import { soon, takeSnapshot, type WebSnapshot } from "./snapshot.ts";
+import { wheelable } from "./wheel.ts";
 
 export interface WebEngineOptions {
   /** The attribute a test id of an earlier version's recording is in: an action's locator candidates, and the kind of block a result was told by (`kindsOf`). Nothing recorded now holds one. */
@@ -200,6 +201,12 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
         return { verb, value };
       case "scroll": {
         const direction = Object.hasOwn(WHEEL, value) ? value : "down";
+        const way = direction === "up" || direction === "top" ? "up" : "down";
+        // The wheel is turned where the pointer is. Where the page itself cannot move that way (an app's shell holds it still and
+        // its panes scroll) and the pane in the middle of the screen can, the pointer is put there first, as a user puts it.
+        // ponytail: a pane of a page that scrolls itself moves only with the pointer on it, and so does a pane beside the middle; a ref for the scroll if a product's test needs one.
+        const can = await page.evaluate(wheelable).catch(() => undefined);
+        if (can !== undefined && !can.page[way] && can.pane[way]) await page.mouse.move(can.at.x, can.at.y);
         await page.mouse.wheel(0, WHEEL[direction] as number);
         return { verb, value: direction };
       }
