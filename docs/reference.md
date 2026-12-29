@@ -2023,7 +2023,10 @@ step budget of 25 exhausted at step 2 ("add the product to the cart"); last erro
 ```
 
 The table and the screenshot show the screen, not the whole page: what lies below is reached by scrolling, one decision a
-scroll. `scroll` takes `down` or `up` for a screen at a time (560 pixels on the web) and `bottom` or `top` for that end of the
+scroll. On a phone a page with one row wider than the screen is laid out in a viewport larger than the screen (Chrome makes it as large as
+the screen shows of the page zoomed out all the way), and a bar at the bottom of that viewport is below the screen until the screen
+moves there, as it does at a user's first scroll: the table holds what the screen shows, a row's place and a point are told on the
+screen, and a replayed action moves the screen to its element as it scrolls a page to one. `scroll` takes `down` or `up` for a screen at a time (560 pixels on the web) and `bottom` or `top` for that end of the
 page, so a footer on a long page is one action and not a decision per screen. On a native app `bottom` and `top` are one
 swipe, as `down` and `up` are.
 
