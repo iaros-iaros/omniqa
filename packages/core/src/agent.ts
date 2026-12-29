@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Memory, MemoryKind } from "./memory.ts";
-import type { ModelRequest, Models } from "./model.ts";
+import { UnusableAnswer, type ModelRequest, type Models } from "./model.ts";
 import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config.ts";
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
@@ -927,9 +927,22 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   /** The step that runs; its plan says what failed last. */
   let running: { at: string; lastError?: () => string | undefined; misfit?: string } | undefined;
   const models: Models = {
+    /**
+     * A model call of a step. An answer that cannot be used (cut off at twice its room too, not JSON, not what the schema asks for)
+     * says nothing of the next one, and a test ended on it, a writer's round with the test: seen on a real product, a model that
+     * reasoned past its room on one page of a first run. The same request is put once more, a model call like any other; a second
+     * such answer is the step's failure.
+     * ponytail: the same request, so a model that reasons past its room on this page may do so again; a line in the next prompt (answer with less) if one does.
+     */
     async complete<T>(role: Role, request: ModelRequest): Promise<T> {
-      calls++;
-      return watched(o.models.complete<T>(role, request));
+      const ask = (): Promise<T> => {
+        calls++;
+        return watched(o.models.complete<T>(role, request));
+      };
+      return ask().catch((err: unknown) => {
+        if (!(err instanceof UnusableAnswer)) throw err;
+        return ask();
+      });
     },
   };
   const cost = () => `${calls} model call${calls === 1 ? "" : "s"}`;
