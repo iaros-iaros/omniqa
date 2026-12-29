@@ -581,11 +581,13 @@ stopped by its budget unless you pass a lower one (a written
 case costs about 35 calls, a round that writes nothing up to 60, a round of a ten-step flow whose first run plans every step
 again, as an agentic one does, about 130); the `write:` line prints it before the first call. In one round of a case the writer and its session may
 spend 160 calls at most, and the next round counts from none again. The first runs and the reviewer's call come after them and
-are counted in the run's budget and not in this cap: a draft whose first run passed is always judged. A round that reaches the
+are counted in the run's budget and not in this cap: a draft whose first run passed is always judged. A first run may make the
+calls the budget has left and no more: at the call past them it ends, and the run stops as it does in a round. A round that reaches the
 cap ends the case, `needs-human` with the last draft the reviewer judged, or, before any review, with none
 (`needs a human: round 1 reached its cap of 160 model calls (no test, …)`), and the run goes on to the next case. When the budget is reached the run stops cleanly with the summary of what was
 written (exit 1) and the next run picks up the remaining cases: the case it stopped in keeps its plan row `planned`, its
-unapproved draft block and recording are restored to what they were, and `state.json` notes the stop (`tests.lastStop`). A
+unapproved draft block and recording are restored to what they were, and `state.json` notes the stop (`tests.lastStop`). The
+summary's model calls are said by who asked (`writer`, `sessions`, `first runs`, `reviewer`), those of the case the run stopped in too. A
 provider answering HTTP 402 (no credit left) stops the run the same way at the first occurrence, naming the provider. So
 does a provider that cannot be reached: a model call whose connection fails is tried three times (2 s and 4 s apart, as
 after a 429), and when the third fails the run stops with the reason (`could not be reached in 3 tries (…)`); no case is
@@ -1557,7 +1559,10 @@ Every run of `omniqa test` ends with a summary ([what a run prints](#what-a-run-
 failed and reviewed steps included; each test's own are on its line), the flaky tests and what a call limit left unrun;
 `state.json`'s `lastRuns` keeps them and `omniqa status` shows them.
 `--max-calls N` stops a run cleanly: once N calls are spent, a test that would make another is skipped at that call, the
-summary names it and the run exits 1. With replay off for its device or its group, CI retries a failed test once (`--retries` wins), and a test that passes on its retry is listed as flaky.
+summary names it and the run exits 1. The test's own line says which step asked, and what its replay had missed where it was
+a recorded one: `the model call limit of 0 was reached (--max-calls) at step 3 ("click \"Checkout\"") on desktop: replay
+missed action 1: no button reads "Checkout"`, so a run that is to ask no model (`--max-calls 0`) says where a recording no
+longer fits. A test's calls are on its line whatever ended it, a teardown that failed or did not end in time too. With replay off for its device or its group, CI retries a failed test once (`--retries` wins), and a test that passes on its retry is listed as flaky.
 
 Every step the model explores or heals on a production-tier environment is noted in one more line,
 `omniqa: explored on production (production): step 2 "click the Pricing link"`: the run's summary counts them
@@ -2282,7 +2287,8 @@ recorded anew.
 - A result can be a new block on the desktop and be drawn in place on the phone. Where a test's first run on
   [another device](#the-devices-of-a-test) finds no new block, the quote is recorded as that device's own evidence.
 
-The wait is the assert's own: like the wait for a letter, it does not count against the test's time (`--timeout`). An
+The wait is the assert's own: like the wait for a letter, it does not count against the test's time (`--timeout`, or what
+the test gave itself with `test.setTimeout`, which is its time again once the wait ends). An
 assert without a timeout looks once, as before. `omniqa write` gives a timeout only to an assert on a result the product
 makes (five minutes at most), and `omniqa_assert` takes one too.
 
