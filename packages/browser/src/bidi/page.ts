@@ -150,7 +150,11 @@ export class ElementHandle extends JSHandle implements ElementLike {
     return createHandle(this.frame, result, realm);
   }
 
-  /** The border box from getBoundingClientRect, moved into the main frame's viewport by the frame's offset. */
+  /**
+   * The border box from getBoundingClientRect, moved into the main frame's viewport by the frame's offset.
+   * ponytail: the viewport is the screen here, since nothing moves a screen over a page on a desktop Firefox (no phone is emulated on
+   * it); take visualViewport's offsetLeft and offsetTop off this and off `contentQuads` if one ever is.
+   */
   async boundingBox(): Promise<Rect | null> {
     const box = await this.evaluate((el: Element) => {
       if (!(el instanceof Element) || el.getClientRects().length === 0) return null;

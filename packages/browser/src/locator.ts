@@ -496,16 +496,27 @@ export class Locator extends QueryRoot {
     return (await handle.evaluateInjected("function (injected, states) { return injected.checkElementStates(this, states).then((r) => (r && r.missingState) || r); }", [states])) as string | undefined;
   }
 
-  /** Playwright's clickable point: the first content quad with an area inside the viewport, its middle. */
-  async #clickablePoint(handle: ElementLike): Promise<Point | "element is not visible" | "element is outside of the viewport"> {
-    const [quads, metrics] = await Promise.all([handle.contentQuads(), handle.frame.page.mainFrame().evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))]);
+  /**
+   * Playwright's clickable point: the first content quad with an area on the screen, its middle on the screen, and where the screen
+   * starts in the page's viewport (`screen`). The two are one but on a phone whose page is wider than its screen: Chrome lays such a
+   * page out in a viewport as large as the screen shows of it zoomed out all the way, shows the screen's part of it, and moves
+   * the screen when an element is scrolled into view. The browser tells an element's quads on the screen and takes a pointer's
+   * place there; a script of the page asks what is at a point of the page's viewport. Asked at the screen's point, the hit test
+   * before a click on a bar at the bottom of such a page found the page's content a hundred pixels above the bar, and no click
+   * was made.
+   */
+  async #clickablePoint(handle: ElementLike): Promise<{ point: Point; screen: Point } | "element is not visible" | "element is outside of the viewport"> {
+    const [quads, shown] = await Promise.all([handle.contentQuads(), handle.frame.page.mainFrame().evaluate(() => {
+      const visual = window.visualViewport;
+      return visual === null || visual === undefined ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight } : { left: visual.offsetLeft, top: visual.offsetTop, width: visual.width, height: visual.height };
+    })]);
     if (quads === null || quads.length === 0) return "element is not visible";
-    const clipped = quads.map((q) => q.map((p) => ({ x: Math.min(Math.max(p.x, 0), metrics.width), y: Math.min(Math.max(p.y, 0), metrics.height) })));
+    const clipped = quads.map((q) => q.map((p) => ({ x: Math.min(Math.max(p.x, 0), shown.width), y: Math.min(Math.max(p.y, 0), shown.height) })));
     const area = (quad: Point[]) => Math.abs(quad.reduce((sum, p, i) => sum + (p.x * (quad[(i + 1) % 4] as Point).y - (quad[(i + 1) % 4] as Point).x * p.y) / 2, 0));
     const quad = clipped.find((q) => area(q) > 0.99);
     if (quad === undefined) return "element is outside of the viewport";
     const centre = { x: quad.reduce((s, p) => s + p.x, 0) / 4, y: quad.reduce((s, p) => s + p.y, 0) / 4 };
-    return { x: Math.trunc(centre.x * 100) / 100, y: Math.trunc(centre.y * 100) / 100 };
+    return { point: { x: Math.trunc(centre.x * 100) / 100, y: Math.trunc(centre.y * 100) / 100 }, screen: { x: shown.left, y: shown.top } };
   }
 
   /** Arms the in-page hit-target interceptor on the element: a handle to stop it, or the log line when the element is gone or something covers `hitPoint`. */
@@ -543,11 +554,14 @@ export class Locator extends QueryRoot {
       const scrolled = await handle.scrollIntoViewIfNeeded(SCROLLS[attempt % SCROLLS.length]);
       if (scrolled !== "done") return scrolled;
       note("done scrolling");
-      const point = await this.#clickablePoint(handle);
-      if (typeof point === "string") return point;
-      const covered = await this.#frameOwnerHit(handle.frame, point);
+      const clickable = await this.#clickablePoint(handle);
+      if (typeof clickable === "string") return clickable;
+      const { point, screen } = clickable;
+      // The point as a script of the page asks for it.
+      const inPage = { x: point.x + screen.x, y: point.y + screen.y };
+      const covered = await this.#frameOwnerHit(handle.frame, inPage);
       if (covered !== undefined) return covered;
-      const interceptor = await this.#interceptor(handle, o.events, handle.frame.parentFrame() === null ? point : undefined);
+      const interceptor = await this.#interceptor(handle, o.events, handle.frame.parentFrame() === null ? inPage : undefined);
       if (typeof interceptor === "string") return interceptor;
       const barrier = o.waitAfter ? page.navigationBarrier() : undefined;
       let stopped = false;
