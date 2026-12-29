@@ -1033,7 +1033,13 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     }
   }
 
+  /**
+   * A note in the project's memory. A test's first run notes no heal: what the run of a draft met is its writer's to read, in the
+   * run's own outcome, and the draft may not be kept. A case that was stopped or needs a human had left the heals of its drafts
+   * in the memory, notes of a test that never was, for every later run to be shown.
+   */
   async function remember(kind: MemoryKind, heading: string, body: string): Promise<void> {
+    if (kind === "heals" && o.firstRun === true) return;
     try {
       await o.memory?.remember(kind, redact(heading), redact(body));
     } catch (err) {

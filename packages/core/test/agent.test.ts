@@ -2008,6 +2008,16 @@ test("a heal shows the reviewer relevant knowledge and remembers the outcome", a
   assert.match(entries[0]!.body, /- click text "Add to cart"\n.*\+ click text "Add to basket"\nreviewer: same button, new label$/s);
 });
 
+test("a test's first run remembers no heal: what the run of a draft met is its writer's to read, and a draft that is not kept left the note of a test that never was", async () => {
+  const { memory, entries } = fakeMemory();
+  const healed = agentWith({ pages: [page([el("e1", "button", "Add to basket")]), page([], "Cart: 1 item")], data: recorded("Add to cart"), memory, firstRun: true, script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "test-rot", reasoning: "same button, new label" }] } });
+  await healed.agent.do(INTENT);
+  assert.match(healed.reports[0]!, /^omniqa: healed step 1 /, "the run still says so");
+  const red = agentWith({ pages: [page([el("e1", "link", "Home")])], data: recorded("Add to cart"), memory, firstRun: true, script: { executor: [d("blocked", "", "", "nothing to add")], reviewer: [{ verdict: "behavior-changed", reasoning: "the shop is gone" }] } });
+  await assert.rejects(red.agent.do(INTENT), /behavior changed/);
+  assert.deepEqual(entries, []);
+});
+
 test("a red verdict is remembered too, and a memory failure only shows in the trace", async () => {
   const { memory, entries } = fakeMemory();
   const red = agentWith({
