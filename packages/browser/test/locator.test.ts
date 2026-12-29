@@ -132,6 +132,25 @@ test("a frame of another site takes a click, a fill and a key: the mouse and the
   assert.equal(await inner.locator("body").evaluate(() => document.title), "submitted mint");
 });
 
+test("the first click into a frame of another site lands every time: one the browser gave to the page around a frame that had only just come is made again, and is no input that is held", async () => {
+  const port = new URL(site.url).port;
+  // A frame of another site is another process, and the browser sends a pointer there once that process has said where the frame is.
+  // In a tab that had only just opened, about one first click in thirteen came sooner on an idle machine, went to the frame's
+  // element in the page around it, and was reported as an input that is held.
+  for (let i = 1; i <= 40; i++) {
+    const fresh = await browser.newPage({ baseURL: site.url });
+    try {
+      await fresh.goto("/");
+      await fresh.setContent(`<iframe id="other" src="http://localhost:${port}/form" style="margin:40px;border:5px solid black;width:400px;height:200px"></iframe>`);
+      const frame = fresh.frameLocator("#other");
+      await frame.locator("#q").click();
+      assert.equal(await frame.locator("body").evaluate(() => document.activeElement?.id), "q", `click ${i} focused the field in the frame`);
+    } finally {
+      await fresh.close();
+    }
+  }
+});
+
 test("the actions: click, fill on every kind of input, clear, press, check and uncheck, selectOption, setInputFiles; the submitted form", async () => {
   await page.setContent(FORM);
   const dir = await mkdtemp(join(tmpdir(), "omniqa-upload-"));
