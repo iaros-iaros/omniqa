@@ -3474,7 +3474,7 @@ test("of two controls without words the reviewer is told whether they show the s
   // controls: what is kept of where the two stand is the same. The replies have changed places, and the step was planned again.
   const pair = { nth: 1, of: 2, lists: 6, row: 1, after: "link Assistant", before: "button Regenerate", in: "main" };
   const placed = { role: "button", in: "main", item: pair, between: { after: ["What is your favourite season?"], before: [] } };
-  const bare = (nth: number, shows?: string): Seen => ({ ...placed, name: "", after: "link Assistant", before: "button Regenerate", bare: { gap: nth, run: 9, nth, of: 10, ...(shows === undefined ? {} : { icon: shows, alike: 3 }) } });
+  const bare = (nth: number, shows?: string, kept: "picture" | "icon" = "picture"): Seen => ({ ...placed, name: "", after: "link Assistant", before: "button Regenerate", bare: { gap: nth, run: 9, nth, of: 10, ...(shows === undefined ? {} : { [kept]: shows, alike: 3 }) } });
   const [THUMB, SPEAKER] = ["11io2e7", "1r3esb"];
   const told = (was: Seen, now: Seen): string => /\nThe element re-planned action 1 acted on stands where the element of recorded action 1 stood \(the same kind of control, button, in item 1 of the same list\); (.+)\n/.exec(reviewerSees([click(was)], [click(now)]))?.[1] ?? "";
   assert.equal(told(bare(8, THUMB), bare(5, THUMB)), "neither has words, and both show the same picture.");
@@ -3483,6 +3483,13 @@ test("of two controls without words the reviewer is told whether they show the s
   // No digest is kept of what one of them shows (a button drawn by its style alone, a native app's row): nothing is said of pictures.
   assert.equal(told(bare(8, THUMB), bare(5)), "neither has words.");
   assert.equal(told(bare(8), bare(5)), "neither has words.");
+  // An earlier version's recording keeps a digest that counts the background (`icon`). Two of those are compared as that version
+  // compared them. Beside one that this version made, the same digest is the same drawing on no background; another digest may be
+  // the same drawing on a background, and nothing is said of pictures.
+  assert.equal(told(bare(8, THUMB, "icon"), bare(5, THUMB, "icon")), "neither has words, and both show the same picture.");
+  assert.equal(told(bare(8, THUMB, "icon"), bare(4, SPEAKER, "icon")), "neither has words, and the two show different pictures.");
+  assert.equal(told(bare(8, THUMB, "icon"), bare(5, THUMB)), "neither has words, and both show the same picture.");
+  assert.equal(told(bare(8, THUMB, "icon"), bare(4, SPEAKER)), "neither has words.");
   // One of the two has words: what each reads, as for any other.
   assert.equal(told(bare(8, THUMB), { ...placed, name: "Like" }), 'it reads "Like", and the recorded one read "".');
 });

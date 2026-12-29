@@ -1740,7 +1740,7 @@ id and no class name. Markup changes with every rework of a page; what a user go
 | `under`, `in` | the heading it stands under, and the part of the page it is in (`dialog "Choose media"`, `navigation "Top"`, `table`) |
 | `after`, `before` | the named controls before and after it, of a control that is alone in its words or has none |
 | `twin` | where others read the same: which of them it is and how many they are, whether it shows words or a picture, and the words beside it that none of the others has (`beside`, three at most, each with how many controls stand between) |
-| `bare` | of a control without words: a digest of the picture it shows, how many show the same, and its number among those without words |
+| `bare` | of a control without words: a digest of the picture it shows (`picture`), how many show the same, and its number among those without words. Its picture is what it draws: the shapes of an svg, an icon font's glyph, a picture's file, and of a control that draws nothing itself the picture file of its background. What it is drawn on is none: a gradient, or a background behind a drawing, is another one under the pointer, which rests on a button after a replay has clicked it. A recording that 0.45.4 or an earlier version made keeps `icon` in its place, a digest that counts the background, and is found by it as that version found it |
 | `between` | of a control that reads as others do, or has no words as others have none, where nothing beside it tells it from them: the texts around it that its step's words cover, those before it (`after`: it stands after them) and those after it (`before`), each no further away than the next control alike. They find nothing: they say whether the control found without them is still the step's (more on it below) |
 | `item` | the item of the list it is in: which item, which control in it, and where the list stands |
 | `by: "item"` | the element is the control of its kind in its item of its list, while the list has as many items as it had and that control still has no words (or reads as it did): kept of one of many controls without a word that show the same picture, where nothing else tells them apart |
@@ -1917,7 +1917,8 @@ stand: under each reply of a chat a speaker and a thumbs-up, each the first butt
 as a recording keeps it, and a step that names the thumbs-up is not healed by a click on the speaker. The same picture
 under the text the step says (the reply to another message, once the messages come in another order) is that step's
 control at another number, and heals. Where no digest of a picture is kept of one of the two (a button drawn by its style
-alone, a native app's row), the line says only that neither has words. A miss by the texts around such a control counts
+alone, a native app's row), the line says only that neither has words; and so where one of the two digests is an earlier
+version's (`icon`) and they differ, since the same drawing on a background is another digest there. A miss by the texts around such a control counts
 the ones that show its picture: `number 2 of the 3 without words that show its picture stands after "Chair"`.
 
 A page the lookup cannot read: a control inside a closed shadow root or drawn in a canvas has no row and no description, as
