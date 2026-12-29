@@ -719,6 +719,49 @@ test("on a phone-sized page without a viewport meta, a point read off the zoomed
   }
 });
 
+// A phone's page with one row wider than the screen. Chrome lays such a page out in a viewport as large as the screen shows of it once
+// zoomed out all the way (461 pixels wide here, and the bar at the bottom of that), and shows the screen's part of it: 402 × 681.
+const WIDER = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<style>body{margin:0} header{display:flex;width:461px;height:56px} main{height:2000px} nav{position:fixed;left:0;right:0;bottom:0;height:56px;display:flex} nav a{flex:1}</style></head>
+<body><header><a href="#home">Home</a><button id="balance" style="margin-left:auto;width:50px;padding:0;overflow:hidden" onclick="document.title += ' balance'">12,500 points</button></header>
+<main><p>Welcome back</p><button onclick="document.title += ' mid'">Middle</button></main>
+<nav><a href="#orders" onclick="document.title += ' orders'">Orders</a><a href="#account">Account</a></nav></body></html>`;
+
+test("on a phone whose page is wider than its screen the table holds what the screen shows and where each row is on it, so a point read off the screenshot lands; a scroll moves the screen, and a replay moves it to its element", { skip: isFirefox && "touch and mobile emulation are not on Firefox" }, async () => {
+  const phone = await browser.newContext({ ...devices["iPhone 16 Pro"] });
+  try {
+    const wide = await phone.newPage();
+    await wide.setContent(WIDER);
+    const mobile = createWebEngine(wide, { testIdAttribute: "data-testid", rootDir });
+    let snap = (await takeSnapshot(wide)) as WebSnapshot;
+    // The page's viewport holds the bar and the balance. The screen shows neither: no row says a control is there that the screenshot lacks.
+    assert.deepEqual(snap.elements.map((e) => e.name), ["Home", "Middle"]);
+    assert.equal(snap.canScrollDown, true);
+    const shot = await mobile.screenshot(1920);
+    assert.deepEqual([pngSize(shot.png), shot.scale], [{ width: 402, height: 681 }, 1]);
+    // One scroll, as an executor answers it: the screen goes down to the bar before the page moves under it.
+    await mobile.perform(decide("scroll", "", "down"), snap);
+    snap = (await takeSnapshot(wide)) as WebSnapshot;
+    const orders = snap.elements.find((e) => e.name === "Orders");
+    assert.ok(orders !== undefined, `the bar is on the screen after a scroll: ${snap.elements.map((e) => e.name).join(", ")}`);
+    assert.ok(orders.at.y > 681 - 56 && orders.at.y < 681, `the bar is the screen's last row, and its row says so: ${orders.at.y}`);
+    // The point is the row's place on the screen, as the model reads it off the screenshot.
+    const action = await mobile.perform(decide("click", orders.ref, "", orders.at), snap);
+    assert.equal(await wide.title(), "orders");
+    // So is the point a verifier answers for a result: the blocks there are the bar's, not those of the page under the screen's place in the viewport.
+    const there = ((await mobile.kinds?.(orders.at))?.at ?? []).map((block) => block.kind);
+    assert.ok(there.some((kind) => kind.startsWith("nav ")) && !there.some((kind) => kind.startsWith("main ")), `the blocks at the bar's point: ${there.join(", ")}`);
+    // A point on the screen that is not on the element is refused by what is there.
+    await assert.rejects(mobile.perform(decide("click", orders.ref, "", { x: orders.at.x, y: 300 }), snap), (e: Error) => e instanceof PointRefused);
+    // From the top of the page again, a replay finds the bar and moves the screen to it.
+    await wide.setContent(WIDER);
+    await mobile.replay(action);
+    assert.equal(await wide.title(), "orders");
+  } finally {
+    await phone.close();
+  }
+});
+
 /** A list of cards built from plain elements, under whatever the page puts before it. */
 const cards = (banner: string) => `<!doctype html><title>Shop</title><style>.card { cursor: pointer; padding: 12px }</style>
 <main>${banner}<div class="card" onclick="out.textContent = 'opened the blue widget'"><span>Blue widget</span></div><p id="out"></p></main>`;

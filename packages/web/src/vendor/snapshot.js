@@ -31,7 +31,7 @@
 // is no control by its markup and shows the hand cursor (a div with a click handler) is listed with role "clickable"; a
 // disabled control is listed too, with `enabled: false`, where the original left it out; the selector of a control is
 // kept beside the node cache (`controls`); a row says where its element is (`at`), and a hole where its frame's own
-// viewport starts.
+// viewport starts; what is listed is what the screen shows (the visual viewport), told by its place on the screen.
 
 /**
  * Numbered table of visible interactive elements plus the visible text of the page. Runs inside the page.
@@ -41,9 +41,9 @@
  *   elements: Array<{ ref: string, node: number, frame: number[], tag: string, role: string, name: string, at: { x: number, y: number },
  *   value?: string, checked?: boolean, options?: string[], enabled?: false }>,
  *   holes: Array<{ frame: number[], host: number, row: number, text: number, at: { x: number, y: number } }> } | null}
- * `at` is the middle of a row's element in the viewport of the document this script runs in, in CSS pixels: of an element
- * inside same-origin iframes by where each of them puts its own viewport (its box, its border and its padding, as the hit
- * test goes down into one).
+ * `at` is the middle of a row's element on the screen of the document this script runs in, in CSS pixels (the screen is the
+ * document's viewport, or the part of it a phone shows of a page wider than its screen): of an element inside same-origin
+ * iframes by where each of them puts its own viewport (its box, its border and its padding, as the hit test goes down into one).
  * `holes` are the visible iframes of another origin, which this script cannot read: the host as a row's `frame` and
  * `node` name it, and where in `elements` and in `text` what the frame shows belongs (snapshot.ts takes it there).
  */
@@ -69,12 +69,20 @@ export function snapshot() {
   // A user sees a disabled control, and so does the executor in the screenshot: with no row for it, a wizard's button that is
   // disabled while the page works was a control the table did not know, and the step was given up or went to another one.
   const disabled = (e) => e.matches(':disabled') || e.closest('[aria-disabled="true"]') !== null;
+  // The screen: what the tab shows of its own viewport. All of it but on a phone whose page is wider than its screen: Chrome lays
+  // such a page out in a viewport as large as the screen shows of it zoomed out all the way, and shows the screen's part of it
+  // (`visualViewport`). A bar at the bottom of that viewport is below the screen until the screen is moved there, and the
+  // screenshot shows the screen. So the table holds what the screen shows and a row says where its element is on it: listed by
+  // the viewport, a bar the screenshot lacked was a row no point could be given for. A frame shows all of its own viewport.
+  const tab = window === window.top && window.visualViewport ? window.visualViewport : null;
+  const onScreen = tab && { left: tab.offsetLeft, top: tab.offsetTop, right: tab.offsetLeft + tab.width, bottom: tab.offsetTop + tab.height };
+  const screenOf = (win) => (win === window && onScreen) || { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
   const inViewport = (rect, win) => {
-    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
-    return rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight;
+    const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2, on = screenOf(win);
+    return rect.width > 0 && rect.height > 0 && x >= on.left && y >= on.top && x < on.right && y < on.bottom;
   };
-  // Where the viewport of the frame being read starts in this script's own: (0, 0) until an iframe is entered.
-  let left = 0, top = 0;
+  // Where the viewport of the frame being read starts on the screen: where the screen is not, until an iframe is entered.
+  let left = onScreen ? -onScreen.left : 0, top = onScreen ? -onScreen.top : 0;
   const middle = (rect) => ({ x: left + rect.x + rect.width / 2, y: top + rect.y + rect.height / 2 });
   // ponytail: an iframe the page scales or turns (a css transform) puts its rows elsewhere than its box says; its matrix if one ever does.
   const inside = (iframe) => {
@@ -170,8 +178,8 @@ export function snapshot() {
     if (!value || !parent || !visible(parent)) return;
     const range = node.ownerDocument.createRange();
     range.selectNodeContents(node);
-    const r = range.getBoundingClientRect(), win = node.ownerDocument.defaultView;
-    if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < win.innerHeight && r.right > 0 && r.left < win.innerWidth) {
+    const r = range.getBoundingClientRect(), on = screenOf(node.ownerDocument.defaultView);
+    if (r.width > 0 && r.height > 0 && r.bottom > on.top && r.top < on.bottom && r.right > on.left && r.left < on.right) {
       words.push(value);
       textLength += value.length;
     }
@@ -224,8 +232,9 @@ export function snapshot() {
     url: location.href,
     title: document.title,
     text: words.join('\n').slice(0, MAX_TEXT),
-    canScrollDown: scrollY + innerHeight < document.documentElement.scrollHeight - 2,
-    canScrollUp: scrollY > 0,
+    // A screen smaller than the viewport moves over it before the page scrolls, and after the page has scrolled back.
+    canScrollDown: (tab ? tab.pageTop + tab.height : scrollY + innerHeight) < document.documentElement.scrollHeight - 2,
+    canScrollUp: (tab ? tab.pageTop : scrollY) > 0,
     elements,
     // `text` is how many characters of the text come before the frame.
     holes: holes.map((h) => ({ frame: h.frame, host: h.host, row: h.row, at: h.at, text: Math.min(MAX_TEXT, words.slice(0, h.word).join('\n').length) })),
