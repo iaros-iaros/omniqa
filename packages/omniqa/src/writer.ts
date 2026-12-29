@@ -396,17 +396,31 @@ export function readOnlyViolation(steps: TestStep[], recorded: Map<number, Entry
   return undefined;
 }
 
-/** The first do step the session walked as a navigation to an address: a goto in disguise, which a user never makes; undefined when every recorded do clicks, types or reads. */
+/** The address a recorded step navigates to: a goto in disguise, which a user never makes. */
+// ponytail: a navigate with a value is an address; a device's empty navigate (reopen the app) is not one.
+const navigatesTo = (entry: Entry | undefined): string | undefined => (entry !== undefined && "actions" in entry ? entry.actions.find((a) => a.verb === "navigate" && (a.value ?? "") !== "")?.value : undefined);
+
+/** How such a page is reached instead, as both the step and `write_test` say it. */
+const AS_A_USER = "reach that page the way a user does (click the link or button that leads there, opening the menu that hides it first), or start the test there with its one goto";
+
+/** The first do step the session walked as a navigation to an address; undefined when every recorded do clicks, types or reads. */
 export function navigatedStep(steps: TestStep[], recorded: Map<number, Entry>): string | undefined {
   let index = 0;
   for (const [i, s] of steps.entries()) {
     if (s.kind !== "do" && s.kind !== "assert") continue;
-    const entry = recorded.get(index++);
-    // ponytail: a navigate with a value is an address; a device's empty navigate (reopen the app) is not one.
-    const to = entry !== undefined && "actions" in entry ? entry.actions.find((a) => a.verb === "navigate" && (a.value ?? "") !== "")?.value : undefined;
-    if (to !== undefined) return `step ${i + 1} (${q(s.value)}) was walked as navigate to ${to}, not a click: reach that page the way a user does (click the link or button that leads there, opening the menu that hides it first), or start the test there with its one goto`;
+    const to = navigatesTo(recorded.get(index++));
+    if (to !== undefined) return `step ${i + 1} (${q(s.value)}) was walked as navigate to ${to}, not a click: ${AS_A_USER}`;
   }
   return undefined;
+}
+
+/**
+ * What a session's do answered, with a line more where the step it has just recorded (the recording's last) was walked as a
+ * navigation: said at the step, where the walk can turn back, and not only by `write_test` once the whole flow is walked.
+ */
+function navigatedNow(result: string, recording: Record<string, Entry>): string {
+  const to = navigatesTo(Object.values(recording).at(-1));
+  return to === undefined ? result : `${result}\nThis step was walked as navigate to ${to}, not a click, and write_test refuses a test with such a step: ${AS_A_USER}`;
 }
 
 /** How API tests sign in, generated once a tier into tests/<tier>/api/_auth.ts from api/auth.md and crawl/forms.md. */
@@ -1489,7 +1503,11 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
         return session.banner;
       },
     },
-    { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page; a step that fails says why, what it did before it failed (it stays done, and none of it is recorded) and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: (a) => walked(openOrFail().do(String(a.intent))) },
+    { name: "do", description: "Perform one step of the flow in English on the open session (what agent.do will run). Returns the actions performed and the page; a step that fails says why, what it did before it failed (it stays done, and none of it is recorded) and the page.", schema: object({ intent: str('One step, e.g. "click Add to cart"') }, ["intent"]), run: async (a) => {
+        const walk = openOrFail();
+        return navigatedNow(await walked(walk.do(String(a.intent))), walk.recording());
+      },
+    },
     { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence, which a later run waits for: a quote of the page or, with timeout, what appeared since the step before (`appeared: 1 × div words left; gone: moving`: one more block that shows words on the left, and nothing left that kept moving meanwhile), whatever the result says; a claim the page does not prove is an error. A line `nothing recorded` before it says that the quoted words stood on the page while the result was still awaited: a later run has nothing to wait for until the claim names what the page shows only once the result is there. With timeout, for a result the product is still making (the page says it is generating, uploading, processing) or makes anew on every run (a reply, a generated picture): the page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result the product makes; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
     { name: "snapshot", description: "The open session's page as the executor sees it: url, title, numbered elements, visible text.", schema: object({}), run: () => openOrFail().snapshot() },
     ...(product.mailbox === undefined
