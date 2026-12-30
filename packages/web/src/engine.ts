@@ -125,6 +125,20 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     return zoom * (Math.abs(width - inner * zoom * device) < Math.abs(width - inner * zoom) ? device : 1);
   }
 
+  /**
+   * A question to the page that went elsewhere under it is asked again there, as its snapshot is: a page goes on by itself too (a
+   * checkout sends it back, a result is another page's), at any moment of a step, and the driver's word for that ended the test.
+   */
+  async function again<T>(ask: () => Promise<T>): Promise<T> {
+    for (const until = Date.now() + missTimeout; ; await settle()) {
+      try {
+        return await ask();
+      } catch (err) {
+        if (!/Execution context was destroyed/.test((err as Error).message) || Date.now() >= until) throw err;
+      }
+    }
+  }
+
   /** The visual viewport as a PNG whose long edge is at most `maxEdge`, and its image pixels per CSS pixel. */
   async function capture(maxEdge: number): Promise<Screenshot> {
     // The visual viewport at one image pixel per screen pixel; over the cap it is scaled down in OmniQA's own process (node:zlib, shrinkPng), never in the page.
@@ -349,7 +363,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     },
 
     async screenshot(maxEdge: number): Promise<Screenshot> {
-      const screenshot = await capture(maxEdge);
+      const screenshot = await again(() => capture(maxEdge));
       shot = screenshot.scale;
       return screenshot;
     },
@@ -436,14 +450,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     async kinds(at?: { x: number; y: number }, ask?: { since?: number; earlier?: boolean }): Promise<Kinds> {
       // One number for the look, also where the page it is asked on is another one by the time it answers.
       const look = ++looks;
-      for (const until = Date.now() + missTimeout; ; await settle()) {
-        try {
-          return await page.evaluate(kindsOf, { at, look, since: ask?.since, earlier: ask?.earlier === true ? { testIdAttribute: opts.testIdAttribute } : undefined });
-        } catch (err) {
-          // The page went elsewhere under the question: it is asked again there, as its snapshot is.
-          if (!/Execution context was destroyed/.test((err as Error).message) || Date.now() >= until) throw err;
-        }
-      }
+      return again(() => page.evaluate(kindsOf, { at, look, since: ask?.since, earlier: ask?.earlier === true ? { testIdAttribute: opts.testIdAttribute } : undefined }));
     },
   };
 }

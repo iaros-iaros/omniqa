@@ -484,6 +484,23 @@ test("screenshot returns the visual viewport as a PNG: one pixel per CSS pixel o
   }
 });
 
+
+test("a screenshot taken while the page goes elsewhere is taken again on the next document: the page left under the question for the picture's scale, and the driver's word for that ended the test at whichever step it was in", async () => {
+  await page.setContent(APP);
+  // The driver's words for a question whose document went under it, once: a checkout that sends its page on does that at any moment.
+  let asked = 0;
+  const leaving = new Proxy(page, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key);
+      if (typeof value !== "function") return value;
+      if (key !== "evaluate") return value.bind(target);
+      return (...args: unknown[]) => (asked++ === 0 ? Promise.reject(new Error("Execution context was destroyed, most likely because of a navigation.")) : (value as (...a: unknown[]) => unknown).apply(target, args));
+    },
+  });
+  const shot = await createWebEngine(leaving, { testIdAttribute: "data-testid", rootDir }).screenshot(1920);
+  assert.deepEqual([pngSize(shot.png), shot.scale, asked], [{ width: 1280, height: 720 }, 1, 2]);
+});
+
 test("on the shop, a point on Add to cart clicks it; the same point under an overlay is refused, nothing runs, and the refusal names the overlay and gives the point back, nothing else", async () => {
   const server = createServer(createShop().handle);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
