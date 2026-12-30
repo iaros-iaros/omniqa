@@ -2237,6 +2237,18 @@ where the result is a picture. The number is one more than any page had that sto
 where the page shows a sent message as a block of the reply's kind (both on one side), the reply is the second
 (`appeared: 2 × li words`).
 
+A claim that counts its results says how many came. The verifier points at one of them and answers the number the claim
+names, and the recording keeps that so many of the kind came:
+
+```
+appeared: 4 × img picture, 32 before; gone: moving
+```
+
+A replay waits for all four, so a batch that lost one fails (`3 of 4 new img picture came within 300 s`). Where fewer of
+the kind came than the claim counts, nothing is counted and the evidence is the verifier's quote: a proof of one would pass
+on the first picture alone. The number is the claim's, so it is said there in plain words (`four new pictures appeared in
+the gallery`).
+
 A replay (`replay: true`) waits for just that, as long as the `timeout` says, with no model call: so many new blocks of that
 kind since the step, nothing left that keeps moving and did not before the step, and the page standing still for a second
 (digits aside, or a page with a clock on it never would), so a reply that is still being written is waited for. A result

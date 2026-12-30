@@ -86,6 +86,8 @@ export interface Verification {
   /** Where the verifier sees the result, in the screenshot's pixels; -1 where that is no one place. An assert that counts what came asks for it (`POINTED_SCHEMA`), any other does not. */
   x?: number;
   y?: number;
+  /** Of how many results of one kind the claim is, where it counts them (four pictures): asked for with the point. */
+  count?: number;
 }
 
 export const VERIFICATION_SCHEMA: JsonSchema = {
@@ -108,8 +110,9 @@ const POINTED_SCHEMA: JsonSchema = {
     evidence: { type: "string", description: "An exact quote of visible page text that proves the claim; while pending, the page's own words for still working on it; empty when it has neither" },
     x: { type: "integer", description: "The centre of the result in the screenshot: pixels from its left edge; -1 when it is in no one place" },
     y: { type: "integer", description: "The centre of the result in the screenshot: pixels from its top edge; -1 when it is in no one place" },
+    count: { type: "integer", description: "How many results of one kind the claim says came: 4 for four pictures; 1 for one result" },
   },
-  required: ["holds", "pending", "evidence", "reasoning", "x", "y"],
+  required: ["holds", "pending", "evidence", "reasoning", "x", "y", "count"],
 };
 
 /** What the `chat` model role answers to `ask()`. */
@@ -394,7 +397,7 @@ pending is true while the page shows that it is still working on what the claim 
 A claim about something being absent cannot be proven from text alone: answer holds=false unless the page explicitly confirms it.`;
 
 /** Added to the verifier's text for an assert that counts what came: the point leads to the block, whose kind is recorded in place of its words. */
-const VERIFIER_POINT = "Answer x and y too: the centre of the result itself as you see it in the screenshot (the reply, not the message it answers; the picture, not its heading), in the screenshot's pixels from its top-left corner. Answer x = -1 and y = -1 when the claim does not hold or the result is in no one place.";
+const VERIFIER_POINT = "Answer x and y too: the centre of the result itself as you see it in the screenshot (the reply, not the message it answers; the picture, not its heading), in the screenshot's pixels from its top-left corner. Where the claim is about several results of one kind (four pictures), point at one of them and answer in count how many the claim says; count is 1 otherwise. Answer x = -1 and y = -1 when the claim does not hold or the result is in no one place.";
 
 /**
  * Added with it: what a page says of its work is gone once the result is there, and the same on every run. Where no count of blocks
@@ -1225,6 +1228,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * place that says it is being written) and nothing that moved is gone, what that page said of its work tells the two apart: the
    * words the verifier `named` while it waited, which the result's page says no more. The proof then says that they are gone, and
    * is one more block than any page had that stood still and did not say them: a moment with neither the words nor the result.
+   * Where the claim counts its results (`several`: four pictures, by the verifier's word, which points at one of them), the proof
+   * is that so many of the kind came, and none where fewer did: a proof of one would pass on a batch that lost three.
+   * ponytail: the first kind at the point of which so many came; where each result brings two of its kind (a picture and a
+   * badge that is one), half the batch is enough for it. The kind of which exactly so many came, if a product shows its results so.
    * ponytail: the verifier's word for it; a page that says of its work what no look of the verifier's saw keeps the count against
    * it, and there is no proof. Reading the words off the pages that waited, if a model leaves them out.
    * ponytail: it says that a block came and not what it holds, so an error shown in a reply's own block passes for the reply, and
@@ -1235,7 +1242,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * answers, before the result. A test's first run looks at the proof once (`AgentOptions.firstRun`); one a heal makes on a later
    * run is not looked at again. The pages a step saw on its way, held against the words the verifier quotes, if a product has such a row.
    */
-  function proofOf(here: Kinds, counted: NonNullable<typeof tally>, unproven: Look[], named: string[]): Appeared | undefined {
+  function proofOf(here: Kinds, counted: NonNullable<typeof tally>, unproven: Look[], named: string[], several = 1): Appeared | undefined {
     const { base, moved } = counted;
     const gone = moved && cameOf(MOVING, here, base) === 0 ? [MOVING] : [];
     const waits = waitsOf(here, counted);
@@ -1252,7 +1259,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       for (const { kind, from: since } of picture ? blocks : blocks.toReversed()) {
         if (longest !== undefined && since <= (longest.seen.look ?? 0)) continue;
         const now = cameOf(kind, here, base);
-        const proof: Appeared = { count: longest === undefined ? now : Math.max(0, ...against.map((wait) => cameOf(kind, wait.seen, base))) + 1, kind, before: base.counts[kind], gone, ...(said.length === 0 ? {} : { words: said }) };
+        const proof: Appeared = { count: Math.max(several, longest === undefined ? now : Math.max(0, ...against.map((wait) => cameOf(kind, wait.seen, base))) + 1), kind, before: base.counts[kind], gone, ...(said.length === 0 ? {} : { words: said }) };
         if (now >= proof.count && unproven.every((then) => (lacking(proof, then.seen, base) ?? stillSays(proof, saidOn(then.snapshot))) !== undefined)) return proof;
       }
     }
@@ -1930,7 +1937,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
             // ponytail: three at most, as they were named; a page that says more of its work than that is waited for by the first three.
             const end = [last, seen.page].map(({ snapshot: page }) => saidOn(page));
             const named = [...(appeared?.words ?? []), ...denied.flatMap(({ said, page }) => (said.pending ? workingWords(said.evidence) : []).filter((one) => saidOn(page.snapshot).includes(one)))];
-            proof = proofOf(here, counted, unproven.filter((then) => !samePage(then, last)), [...new Set(named)].filter((one) => redact(one) === one && !end.some((said) => said.includes(one))).slice(0, 3));
+            proof = proofOf(here, counted, unproven.filter((then) => !samePage(then, last)), [...new Set(named)].filter((one) => redact(one) === one && !end.some((said) => said.includes(one))).slice(0, 3), Math.max(1, Math.round(seen.said.count ?? 1)));
             meanwhile = waitsOf(here, counted).flatMap((one) => one.said ?? []);
           }
         }
