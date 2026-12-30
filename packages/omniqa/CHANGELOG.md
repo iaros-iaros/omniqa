@@ -1,5 +1,17 @@
 # omniqa
 
+## 0.45.9
+
+### Patch Changes
+
+- 713c31d: A step that the writer's session walked by opening an address says so at once. `write_test` refuses a test with such a step, and said so only once the whole flow was walked: on a flow with a generated video that was a full walk paid for, and a video made, for a test that could not be written from it.
+- @omniqa/browser@0.45.9
+  - @omniqa/core@0.45.9
+  - @omniqa/device@0.45.9
+  - @omniqa/github@0.45.9
+  - @omniqa/gitlab@0.45.9
+  - @omniqa/web@0.45.9
+
 ## 0.45.8
 
 ### Patch Changes
