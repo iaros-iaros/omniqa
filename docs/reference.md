@@ -566,7 +566,7 @@ can say (the e2e step kinds; for an API test the status, the content type, the t
 answer, `values`) and every revise must fit it; a case whose title promises more (no console errors, network timing, the
 body of a successful HTML answer) gets a revise verdict with `needsHuman`, which ends the rounds at once. `withReview` runs
 up to three rounds, each revise round letting the writer edit the test (the feedback and the previous test in its prompt)
-and rerun, and the reviewer of a new test is told from the second round on what the rounds before sent back, none of which it asks for again; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
+and rerun, and the reviewer of a new test is told from the second round on what the rounds before sent back, none of which it asks for again; a revise verdict names every step that must change in its one answer, a fault that holds for several steps for each of them; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
 in the plan and wraps the test in `test.fixme` with the reviewer's last feedback as a comment. A later round that ends
 without a test (the writer wrote none, or the round reached its cap) keeps the last draft the reviewer judged the same way,
 its comment saying why the rounds ended and what the reviewer asked (the file and its recording as that draft's first run left

@@ -47,6 +47,11 @@ test("the reviewer knows what the case's earlier rounds sent back: what the list
   assert.match(review, /\nFrom a case's second round on the facts end with what the reviewer sent back in the rounds before, round by round\. The test is the writer's answer to the last of them, and what a round sent back stays wrong: never ask for it as the change to make \([^\n)]*\)\.[^\n]*\n/);
 });
 
+test("the reviewer names every change in the one answer of its round: each step that must change, and a fault that holds for several steps for each of them", async () => {
+  const review = await loadSkill("review-tests");
+  assert.match(review, /\nOtherwise answer revise with concrete feedback naming every step that must change \(its number or text\) and what must change in each, all of it in this one answer: [^\n]*A fault that holds for several steps is named for each of them \([^\n)]*\)\. In evidence quote [^\n]*\n/);
+});
+
 test("the reviewer knows the steps a first run could not repeat: what the list under the run's line is, what to ask for of a do and of an assert, and that a step no wording repeats is no reason to revise", async () => {
   const review = await loadSkill("review-tests");
   assert.match(review, /its first run \([^\n)]*: passed, model calls; under it the steps that run could not repeat as the walk had recorded them, where there were any\)/);
