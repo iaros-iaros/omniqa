@@ -2475,6 +2475,37 @@ test("a step the phone does another way is recorded there by the case's first ru
   assert.equal(models.calls.length, calls);
 });
 
+test("the steps a test's first run could not repeat as the walk recorded them are said to its reviewer: a do planned again with what its replay missed, an assert verified again with its evidence as it was and as it is; nothing of it where the device's runs never replay", async (t) => {
+  let visits = 0;
+  const product = await serve(t, withMarkers((req, res) => {
+    res.setHeader("content-type", "text/html");
+    // What the page says is another on every load, as a time or a counter of a product is, and so is what its button reads.
+    if (new URL(req.url ?? "/", "http://x").pathname === "/") visits++;
+    res.end(`<!doctype html><title>Shop</title><main><h1>Shop</h1><button onclick="document.getElementById('s').textContent = 'Saved'">Save ${visits}</button><p id="s"></p><p>Visit ${visits}</p></main>`);
+  }));
+  const own = await fakeProject(product, models);
+  await writePlan(join(own, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [drafted(pc("A guest saves and is told which visit this is", "P1", ["dev"], true))] }] }, { product: "Shop", date: "2026-12-30" }, ["desktop"]));
+  const [SAVE, TOLD] = ['click "Save"', "the page says which visit this is"];
+  const walk = () => {
+    models.script("write-tests", [decide("open_session", {}), decide("do", { intent: SAVE }), decide("assert", { claim: TOLD }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "do", value: SAVE }, { kind: "assert", value: TOLD }] }), done("written")]);
+    models.script("review-tests", [approve]);
+    return runCli(["write", "--case", "shop-1"], own);
+  };
+  const first = await walk();
+  assert.equal(first.code, 0, first.stdout + first.stderr);
+  // The walk's button and quote are of one load and the first run's page of the next: that run asks a model at both steps, as every later run will.
+  assert.match(models.lastPrompt("review-tests"), /\nFirst run on staging \(desktop\): passed in [\d.]+ s, \d+ model calls\nSteps that run could not repeat as the walk had recorded them, and asked a model for:\nhealed step 1 \("click \\"Save\\""\) on desktop after \d+ model calls \(test rot: same flow, new label\): replay missed action 1: no button reads "Save \d+"\nre-verified step 2 \("the page says which visit this is"\) on desktop: evidence "Visit (\d+)" -> "Visit (?!\1")\d+" \(quoted; 1 model call\)\nRecorded steps /);
+
+  // A device whose runs never replay plans every step on every run: that its first run did is no sign of a step that will not repeat.
+  const productFile = join(own, ".omniqa", "product.yaml");
+  const yaml = await readFile(productFile, "utf8");
+  assert.match(yaml, /^    replay: \{ desktop: true \}/m);
+  await writeFile(productFile, yaml.replace("    replay: { desktop: true }", "    replay: { desktop: false }"));
+  const agentic = await walk();
+  assert.equal(agentic.code, 0, agentic.stdout + agentic.stderr);
+  assert.match(models.lastPrompt("review-tests"), /\nFirst run on staging \(desktop\): passed in [\d.]+ s, \d+ model calls\nRecorded steps /);
+});
+
 test("the phone draws in place a result that is a new block on the desktop, and a button of the page is dead there: its first run records what it saw, the test's reviewer is shown both, the dead one as an action that changed nothing, and each device replays its own", async (t) => {
   const product = await serve(t, withMarkers((_req, res) => {
     res.setHeader("content-type", "text/html");

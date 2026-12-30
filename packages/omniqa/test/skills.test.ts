@@ -42,6 +42,17 @@ test("the writer and the reviewer know that what lies over the page for every ne
   assert.match(await loadSkill("review-tests"), /\n- Notices: a first step that answers what lies over the page for every new visitor \(a cookie or an age notice, a tour of a first visit\) is the flow as a visitor makes it[^\n]*`login` or `signUp` step stands after it[^\n]*never ask for it to be dropped/);
 });
 
+test("the reviewer knows the steps a first run could not repeat: what the list under the run's line is, what to ask for of a do and of an assert, and that a step no wording repeats is no reason to revise", async () => {
+  const review = await loadSkill("review-tests");
+  assert.match(review, /its first run \([^\n)]*: passed, model calls; under it the steps that run could not repeat as the walk had recorded them, where there were any\)/);
+  const rule = /\n- Repeats: [^\n]*/.exec(review)?.[0] ?? "";
+  assert.match(rule, /kept to be repeated from its recording, with no model asked/);
+  assert.match(rule, /`healed step N \(…\): replay missed action …`[^\n]*the element's place alone[^\n]*each press a `do` of its own/);
+  assert.match(rule, /`re-verified step N \(…\): evidence "A" -> "B"`[^\n]*Where the two differ[^\n]*a claim that names only what both share[^\n]*Where they read the same[^\n]*the screenshot alone shows them/);
+  assert.match(rule, /is no reason to revise: no wording repeats it/);
+  assert.match(review, /\n- Never replayed: [^\n]*no step is listed as not repeated there/);
+});
+
 test("the writer, the reviewer and the fixer know the mail steps: a letter is read at the test's own address where the product has a mailbox, and an email is a promise a test keeps there", async () => {
   const write = await loadSkill("write-tests");
   assert.match(write, /\nWhere the product summary names a mailbox, [^\n]*`open_session` with `signUp` signs the account up at it[^\n]*`mailExpect`[^\n]*empty value first[^\n]*never a code, a link or an address[^\n]*after a `signUp` or a `mailFill`/);

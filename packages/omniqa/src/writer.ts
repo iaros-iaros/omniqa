@@ -4,7 +4,7 @@ import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { ADMIN_FILE, adminLine, loadAdmin } from "./admin.ts";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, describeEvidence, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, describeEvidence, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, replays, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -1622,6 +1622,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     error?: string;
     calls: number;
     ms: number;
+    /** The steps the run on the writer's device could not repeat as the walk had recorded them, as its report says each: a `do` planned again with what its replay missed, an `assert` verified again with its evidence as it was and as it is. */
+    unrepeated: string[];
   }
 
   /**
@@ -1630,7 +1632,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
    * walked the case, and it records that device's own actions where the walked ones do not fit; on each, what an assert that
    * waits recorded as having appeared is looked at once, since this run is faster than the walk.
    */
-  async function runOn(device: string, c: PlanCase, d: Draft): Promise<{ error?: string; calls: number }> {
+  async function runOn(device: string, c: PlanCase, d: Draft): Promise<{ error?: string; calls: number; heals: string[] }> {
     const report = join(cwd, "test-results", `omniqa-write-${c.id}${device === project ? "" : `-${device}`}.json`);
     await rm(report, { force: true });
     // The run's budget covers its first runs: each may make the calls that are left (as omniqa test --max-calls counts them), where it
@@ -1642,7 +1644,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     try {
       json = JSON.parse(await readFile(report, "utf8")) as JsonReport;
     } catch (err) {
-      return { error: `the first run left no report (omniqa test exited ${code}): ${firstLine((err as Error).message)}`, calls: 0 };
+      return { error: `the first run left no report (omniqa test exited ${code}): ${firstLine((err as Error).message)}`, calls: 0, heals: [] };
     }
     const summary = summarizeRun(json, { at: new Date().toISOString(), exitCode: code });
     if (o.environment.tier === "prod") {
@@ -1660,7 +1662,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     const error = failedSpecs(json).get(`${relative(testDir, d.file)}\n${testTitle(c)}`) ?? (ran === 0 ? `no test ran (omniqa test exited ${code}): the title ${JSON.stringify(testTitle(c))} was not found in ${d.rel}` : undefined);
     const stop = error === undefined ? undefined : firstRunStop(error);
     if (stop !== undefined) throw stop;
-    return { ...(error === undefined ? {} : { error }), calls };
+    return { ...(error === undefined ? {} : { error }), calls, heals: summary.heals };
   }
 
   /** The first run of a draft: on the writer's device, then on each other device of its case, up to the first that fails. One device is not named in what is said of it. */
@@ -1668,12 +1670,20 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     const t0 = Date.now();
     const devices = [project, ...(current?.also ?? [])];
     let calls = 0;
+    // Of the device the case was walked on alone: another device's first run records its own way where the walk does not fit there,
+    // which is no sign of a step that changes from run to run, and the reviewer is shown those steps as they are (`ownLines`).
+    // And only where that device replays: one whose runs plan every step anew differs from a recording by the model's other way
+    // too, and its model calls are no fault (`neverReplayed`).
+    const repeats = replays(o.environment, project, testGroup(c.tags ?? []));
+    let unrepeated: string[] = [];
     for (const device of devices) {
       const one = await runOn(device, c, d);
       calls += one.calls;
-      if (one.error !== undefined) return { passed: false, where: devices.length > 1 ? ` on ${device}` : "", error: one.error, calls, ms: Date.now() - t0 };
+      // A heal's line, and under it what the replay of a `do` missed: the rest is the recording's diff, which the recorded steps show.
+      if (device === project && repeats) unrepeated = one.heals.map((heal) => heal.replace(/^omniqa: /, "").split("\n").slice(0, 2).map((line) => line.trim()).join(": "));
+      if (one.error !== undefined) return { passed: false, where: devices.length > 1 ? ` on ${device}` : "", error: one.error, calls, ms: Date.now() - t0, unrepeated };
     }
-    return { passed: true, where: devices.length > 1 ? ` on ${devices.join(" and ")}` : "", calls, ms: Date.now() - t0 };
+    return { passed: true, where: devices.length > 1 ? ` on ${devices.join(" and ")}` : "", calls, ms: Date.now() - t0, unrepeated };
   }
 
   const recordedLines = (c: PlanCase, d: Draft, device = project): Promise<string[]> => recordedStepLines(testDir, d.file, c, d.steps, { project: device, defaultProject });
@@ -1708,6 +1718,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       ...(d.kind === "api" ? [`Observed on ${o.envName}: ${priorRequests(d.spec!)}${d.spec!.method} ${d.spec!.path} as ${d.spec!.actor} → ${d.spec!.status} ${d.spec!.contentType ?? "no content type"}${redirect(d.spec!.redirectsTo)}; keys: ${d.spec!.keys?.join(", ") ?? "none"}${cookieChanges(d.spec!.cookiesSet, d.spec!.cookiesCleared)}${valueChecks(d.spec!.values)}`] : []),
       ...helpersWritten.flatMap((h) => [`${h.label} written this round (${authRel}): ${h.check}`, h.source.trimEnd()]),
       `First run on ${o.envName} (${[project, ...(s.also ?? [])].join(", ")}): passed in ${secs(run.ms)}, ${plural(run.calls, "model call")}`,
+      // The walk was minutes before, on the same device and the same product: what did not repeat then repeats on no later run, and each asks a model there.
+      ...(run.unrepeated.length === 0 ? [] : [`Steps that run could not repeat${(s.also ?? []).length === 0 ? "" : ` on ${project}`} as the walk had recorded them, and asked a model for:`, ...run.unrepeated]),
       ...(d.kind === "api" ? [] : [`Recorded steps (${relative(cwd, recordingPath(testDir, d.file))}):`, ...(await recordedLines(s.case, d))]),
       ...(await ownLines(s, d)),
     ].join("\n");
