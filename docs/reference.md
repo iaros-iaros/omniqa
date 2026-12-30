@@ -549,9 +549,16 @@ environment with exploration on, on the session's device and then on each other 
 first that fails ([the devices of a test](#the-devices-of-a-test)), recording what the session did not and, on another device,
 that device's own actions where the session's do not fit (on production each explored step prints its
 `omniqa: explored on production` line, kept with the run in `omniqa status`, and the case persists through a pull request); its result goes to the `reviewer` role with
-`skills/review-tests.md` (intent matches the case, assertions are meaningful, steps are observable actions, tier safety,
+`skills/review-tests.md` (intent matches the case, assertions are meaningful, steps are observable actions and repeat, tier safety,
 preconditions honoured, the run passed) and the recorded steps, another device's own beside the walked ones; a red run is
-a revise verdict without a model call. The skill names what a test
+a revise verdict without a model call. Under the first run's line the reviewer is shown the steps that run could not repeat as the session had
+recorded them minutes before, on the session's device: a `do` whose recorded actions no longer fitted the page and was planned again, with what its
+replay missed (`healed step 3 ("click the newest order") …: replay missed action 1: no link reads "Order 1042"`), and an `assert`
+whose recorded evidence was not found and was verified again, with the evidence as it was and as it is (`re-verified step 9 (…): evidence "Saved 3m ago" -> "Saved just now"`).
+A later run seldom repeats such a step either: each asks a model there. So the reviewer asks for a wording that repeats (a place alone where the list
+grows, a claim that names only the words that stay), where it saw only `passed, 4 model calls` before; a step whose words already say only what
+holds on every run is no reason to revise. A device
+whose runs never replay (`replay: false`, a group in `noReplay`) plans every step on every run, and nothing is listed for it. The skill names what a test
 can say (the e2e step kinds; for an API test the status, the content type, the top-level keys, the cookies and, on an error
 answer, `values`) and every revise must fit it; a case whose title promises more (no console errors, network timing, the
 body of a successful HTML answer) gets a revise verdict with `needsHuman`, which ends the rounds at once. `withReview` runs
