@@ -830,6 +830,31 @@ test("a writer that sets done in the middle of its walk, its session open and no
   }
 });
 
+test("a walk's steps stay recorded for write_test until a later session records the same step: a writer that closes its walk and opens a session again, and writes the test there, or closes that one first, or tries another step in it, has the walked steps recorded, and close says so", async () => {
+  const files = [join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), join(project, "tests", "plan.md"), join(project, ".omniqa", "state.json")];
+  const kept = await Promise.all(files.map((f) => readFile(f, "utf8")));
+  const walked = '1. do "click \\"Add to cart\\""\n2. assert "the cart shows one item"';
+  const earlier = `recorded by the sessions before it, and kept for the steps write_test has at their place in their words:\n${walked}`;
+  try {
+    // As a writer did at the end of its round's calls on a real product: the walk closed, a session opened once more and the test written with nothing walked in it, or with one step tried again. The walk's steps were not recorded, and the first run asked a model at every one of them.
+    for (const [again, closed] of [
+      [[decide("open_session", {})], undefined],
+      [[decide("open_session", {}), decide("close", {})], `session closed; recorded steps:\nnone\n${earlier}`],
+      [[decide("open_session", {}), decide("do", { intent: 'click "About"' }), decide("close", {})], `session closed; recorded steps:\n1. do "click \\"About\\""\n${earlier}`],
+    ] as const) {
+      models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), ...again, decide("write_test", { steps: STEPS }), done("written")]);
+      models.script("review-tests", [approve]);
+      const r = await runCli(["write", "--case", "shop-1"], project);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /\(4 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve — fine\nshop-1: written tests\/dev\/e2e\/shop\.e2e\.ts \(/);
+      const said = (await transcriptLines()).filter((l) => l.tool === "close").map((l) => String(l.result));
+      assert.deepEqual(said, [`session closed; recorded steps:\n${walked}`, ...(closed === undefined ? [] : [closed])]);
+    }
+  } finally {
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+  }
+});
+
 test("three revise verdicts leave the test as a test.fixme with the last feedback and mark the case needs-human, and the coverage says that feedback as why", async () => {
   const steps = [{ kind: "goto", value: "/" }, { kind: "expectTitle", value: "Shop" }];
   models.script("write-tests", [decide("write_test", { steps }), done("w1"), decide("write_test", { steps }), done("w2"), decide("write_test", { steps }), done("w3")]);

@@ -1174,7 +1174,10 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     const s = session;
     session = undefined;
     if (s === undefined) return;
-    lastRecording = s.recording();
+    // A walk's steps stay recorded until a later session records the same step: a writer closes its walk and opens a session once
+    // more, to try one step again or to write the test in, and that session's recording, with nothing or one step in it, took the
+    // walk's place. The test was written with no step recorded, and its first run asked a model at every one.
+    lastRecording = { ...lastRecording, ...s.recording() };
     await s.close().catch((err: Error) => log(`session close: ${err.message}`));
   };
 
@@ -1209,7 +1212,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
 
   /** The session's recording entries matched to the test's do and assert steps by index and text. */
   function carried(steps: TestStep[]): Map<number, Entry> {
-    const entries = session?.recording() ?? lastRecording ?? {};
+    const entries = { ...lastRecording, ...session?.recording() };
     const map = new Map<number, Entry>();
     let j = 0;
     for (const s of steps) {
@@ -1550,13 +1553,15 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     },
     {
       name: "close",
-      description: "Close the session; the successful do and assert steps stay recorded for write_test.",
+      description: "Close the session; the successful do and assert steps stay recorded for write_test, and so do those of a session closed before it, until a later session records a step at the same place in the same words.",
       schema: object({}),
       run: async () => {
         const s = openOrFail();
+        const earlier = lastRecording ?? {};
         await closeSession();
-        const steps = Object.values(s.recording()).map((e, i) => `${i + 1}. ${"intent" in e ? `do ${JSON.stringify(e.intent)}` : `assert ${JSON.stringify(e.claim)}`}`);
-        return ["session closed; recorded steps:", ...(steps.length === 0 ? ["none"] : steps)].join("\n");
+        const own = s.recording();
+        const [steps, kept] = [Object.values(own), Object.keys(earlier).filter((key) => !(key in own)).map((key) => earlier[key] as Entry)].map((entries) => entries.map((e, i) => `${i + 1}. ${"intent" in e ? `do ${JSON.stringify(e.intent)}` : `assert ${JSON.stringify(e.claim)}`}`)) as [string[], string[]];
+        return ["session closed; recorded steps:", ...(steps.length === 0 ? ["none"] : steps), ...(kept.length === 0 ? [] : ["recorded by the sessions before it, and kept for the steps write_test has at their place in their words:", ...kept])].join("\n");
       },
     },
     {
