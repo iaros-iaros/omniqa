@@ -1,5 +1,17 @@
 # omniqa
 
+## 0.45.12
+
+### Patch Changes
+
+- 610e3f5: Five faults a real product's wizard showed in `omniqa write`: a writer that says it is done in the middle of its walk is told so once and goes on; an element that takes no pointer events itself (a switch's selected option) is clicked where it stands, as a user's click would land; a replay waits for a button the page has not enabled yet; what the driver says of a recorded action it could not do names its step; and a quote the page says nowhere (a field's hint, read off the picture) is not recorded, which the writer is told at the step.
+- @omniqa/browser@0.45.12
+  - @omniqa/core@0.45.12
+  - @omniqa/device@0.45.12
+  - @omniqa/github@0.45.12
+  - @omniqa/gitlab@0.45.12
+  - @omniqa/web@0.45.12
+
 ## 0.45.11
 
 ### Patch Changes
