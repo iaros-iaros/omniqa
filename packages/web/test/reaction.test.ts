@@ -110,11 +110,11 @@ test("an action whose document is answered after the action's own time is made o
   assert.deepEqual(asked.splice(0), ["POST /form", "GET /link", "POST /enter"], "asked for once each");
   const covered = `<!doctype html><title>Shop</title><button>Export</button><div class="cover" style="position:fixed;inset:0"></div>
 <script>setTimeout(() => { location.href = "${slow}/elsewhere"; }, 700);</script>`;
-  await assert.rejects(run(covered, sent, 1_500), /^TimeoutError: locator\.click: Timeout 1500ms exceeded\. <div class="cover"[^\n]* intercepts pointer events/);
+  await assert.rejects(run(covered, sent, 1_500), /^TimeoutError: not done at step 1 \("click the Contact us link"\): recorded action 1 click button "Export": locator\.click: Timeout 1500ms exceeded\. <div class="cover"[^\n]* intercepts pointer events/);
   assert.deepEqual(asked, ["GET /elsewhere"]);
   // A page its own script holds up is on its way nowhere: a click there fails in its own time, as nothing could be read of the page either.
   const busy = `<!doctype html><title>Shop</title><button onclick="const end = Date.now() + 3000; while (Date.now() < end);">Export</button>`;
-  await assert.rejects(run(busy, sent, 1_500), /^TimeoutError: locator\.click: Timeout 1500ms exceeded/);
+  await assert.rejects(run(busy, sent, 1_500), /^TimeoutError: not done at step 1 \("click the Contact us link"\): recorded action 1 click button "Export": locator\.click: Timeout 1500ms exceeded/);
 });
 
 test("a replay's first action on a page that has just opened waits until the page has come up: a layer that comes with the page's data and goes at any click is closed by that click, as it was when a person recorded it, and the next step's button is free", async (t) => {

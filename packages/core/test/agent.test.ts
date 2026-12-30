@@ -3099,7 +3099,7 @@ test("an action of the default project's that finds its element on a device's fi
   assert.deepEqual(await phone.steps(), phoneAbout);
   assert.match(phone.reports[0]!, /\(replay missed action 1: locator\.click: Timeout 10000ms exceeded\.\): 3 model calls$/);
   const ordinary = await onPhone(desktopAbout, { pages: [], engine, firstRun: false });
-  await assert.rejects(ordinary.agent.do(ABOUT), /^Error: locator\.click: Timeout 10000ms exceeded\./);
+  await assert.rejects(ordinary.agent.do(ABOUT), /^Error: not done at step 1 \("open the About page"\) on mobile: recorded action 1 click text "About": locator\.click: Timeout 10000ms exceeded\./);
 });
 
 test("a step that cannot be done on a device fails its first run there with what the device showed and why the default project's actions did not fit, and nothing is written", async () => {

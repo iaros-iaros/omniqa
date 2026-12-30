@@ -1624,6 +1624,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // The engine says what stopped its action in words of its own; what was refused here is said as it was.
         const err = refused ?? thrown;
         if (err instanceof ReplayMiss || borrowed) return { seen, recorded, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
+        // What the driver says of an action it could not do names no step, and a test has twenty.
+        if (refused === undefined && thrown instanceof Error) thrown.message = redact(`not done at ${at}: recorded action ${i + 1} ${describeAction(action)}: ${thrown.message}`);
         throw err;
       }
       if (over) busy = false;
