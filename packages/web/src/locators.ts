@@ -46,7 +46,8 @@ export interface Elsewhere {
 /**
  * Whether a click at (x, y), in CSS pixels of the top window's viewport, lands on the element `node` of the frame the iframe hosts
  * `frame` lead to (the snapshot's ids): null when the topmost element there is that element, inside it (through shadow hosts and
- * slots) or a <label> whose control it is, unless other interactive content (a link, a button…) of the label is hit first; otherwise
+ * slots) or a <label> whose control it is, unless other interactive content (a link, a button…) of the label is hit first, and
+ * when the element takes no pointer events itself and the topmost one is around it (a switch's selected option); otherwise
  * what is there, as `div "We use cookies…"` ("" when nothing is). Same-origin iframes and open shadow roots are followed down; an
  * iframe it cannot enter is what is there, never the element around it, unless it is the one the element's own hosts lead
  * through (a frame of another origin): then the answer is where to go on, `enter` hosts further down the chain at the point
@@ -121,6 +122,11 @@ export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: nu
     if (n.nodeType !== 1) continue;
     if ((n as Element).tagName === "LABEL" && !interactive && (n as HTMLLabelElement).control === target) return null;
     if ((n as Element).matches("a[href],button,input,select,textarea,iframe,label")) interactive = true;
+  }
+  // An element that takes no pointer events itself: the click is the element's around it, and nothing lies over the two where
+  // that one is what is hit. The driver's expectHitTarget says the same of the click it then makes.
+  if (target !== null && hit.tagName !== "IFRAME" && (target.ownerDocument.defaultView as Window).getComputedStyle(target).pointerEvents === "none") {
+    for (let n: Node | null = target; n !== null; n = (n as Element).assignedSlot ?? (n.nodeType === 11 ? (n as ShadowRoot).host : n.parentNode)) if (n === hit) return null;
   }
   // The walk of `idsAround`, written out: this function goes into the page alone.
   const cache = (hit.ownerDocument.defaultView as Window).__omniqa;

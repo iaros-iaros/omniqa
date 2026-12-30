@@ -634,6 +634,21 @@ test("a radio or checkbox the page hides under its own label is clicked through 
   await assert.rejects(page.locator("#r").check({ timeout: 500 }), (e: Error) => e instanceof TimeoutError && e.message.includes('- <div id="o"></div> intercepts pointer events'));
 });
 
+test("an element that takes no pointer events itself is clicked where it stands: the click is the element's around it, which takes them; what lies over it still intercepts", async () => {
+  // Seen on a switch that gives the option that is selected no pointer events: every point of it is the switch's to the browser,
+  // and a click on it waited out its time on "<div …> intercepts pointer events". Here neither item takes pointer events and the
+  // switch reads which half was clicked, so that the test sees where the click went.
+  const PILL = `<div id="pill" style="display:flex;width:400px" onclick="this.dataset.picked = event.clientX < this.getBoundingClientRect().left + 200 ? 'Female' : 'Male'"><div id="f" style="flex:1;pointer-events:none;cursor:pointer">Female</div><div id="m" style="flex:1;pointer-events:none;cursor:pointer">Male</div></div>`;
+  await page.setContent(PILL);
+  await page.locator("#m").click({ timeout: 2_000 });
+  assert.equal(await page.locator("#pill").getAttribute("data-picked"), "Male");
+  await page.locator("#f").click({ timeout: 2_000 });
+  assert.equal(await page.locator("#pill").getAttribute("data-picked"), "Female");
+  await page.setContent(`${PILL}<div id="o" style="position:fixed;inset:0"></div>`);
+  await assert.rejects(page.locator("#m").click({ timeout: 500 }), (e: Error) => e instanceof TimeoutError && e.message.includes('- <div id="o"></div> intercepts pointer events'));
+  assert.equal(await page.locator("#pill").getAttribute("data-picked"), null, "nothing was clicked under the layer");
+});
+
 test("an overlay in the page over an iframe is named when clicking inside the iframe", async () => {
   await page.setContent('<iframe id="f" srcdoc="<button id=b onclick=&quot;document.title=\'in\'&quot;>In</button>"></iframe><div id="o" style="position:fixed;inset:0"></div>');
   await assert.rejects(page.frameLocator("#f").locator("#b").click({ timeout: 500 }), (e: Error) => e instanceof TimeoutError && e.message.includes('- <div id="o"></div> intercepts pointer events'));

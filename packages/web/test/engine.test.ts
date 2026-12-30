@@ -572,6 +572,27 @@ test("a point on a checkbox's label confirms the checkbox", async () => {
   assert.equal(await page.locator("input[name=remember]").isChecked(), true);
 });
 
+test("a point on an item that takes no pointer events itself confirms the item: the element around it takes the click, and nothing lies over it; under a layer the point is refused as covered", async () => {
+  // Seen on a wizard's switch, which gives the option that is selected the hand cursor and no pointer events. The table lists it
+  // as a row, and a step that named it had every point on it refused as `covered by div "Female Male"`, with the hint about an
+  // overlay, until it ran out of its actions. Here neither item takes pointer events and the switch reads where the click fell,
+  // so that the test sees where it went.
+  const PILL = `<div id="pill" style="display:flex;width:400px" onclick="this.dataset.picked = event.clientX < this.getBoundingClientRect().left + 200 ? 'Female' : 'Male'"><div style="flex:1;pointer-events:none;cursor:pointer">Female</div><div style="flex:1;pointer-events:none;cursor:pointer">Male</div></div>`;
+  await page.setContent(PILL);
+  let snap = await takeSnapshot(page);
+  let ref = snap.elements.find((e) => e.name === "Male")!.ref;
+  const action = await engine.perform(decide("click", ref, "", await centre(snap, ref)), snap);
+  assert.equal(await page.locator("#pill").getAttribute("data-picked"), "Male");
+  await page.setContent(PILL);
+  await engine.replay(action);
+  assert.equal(await page.locator("#pill").getAttribute("data-picked"), "Male", "the recorded click is found and made again");
+  await page.setContent(`${PILL}<div id="o" style="position:fixed;inset:0">Offer</div>`);
+  snap = await takeSnapshot(page);
+  ref = snap.elements.find((e) => e.name === "Male")!.ref;
+  const at = await centre(snap, ref);
+  await assert.rejects(engine.perform(decide("click", ref, "", at), snap), (e: Error) => e instanceof PointRefused && e.message === `point (${Math.round(at.x)}, ${Math.round(at.y)}) is not on ${ref} "Male": it is covered by div "Offer"`);
+});
+
 test("a check of an option the page then swaps for its summary is done: the element it would read again is gone, and nothing is waited for", async () => {
   // A booking form: choosing a service takes the list away and shows what was chosen. Playwright's check clicks and then reads
   // the radio's state again; with the radio gone that read waited out its timeout and failed an action that had been done, so

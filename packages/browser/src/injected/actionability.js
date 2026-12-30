@@ -18,7 +18,8 @@
 // elementState (query.js). OmniQA's changes: the page's requestAnimationFrame instead of utility-world builtins; one stable frame
 // (Chromium's rafCountForStablePosition); mouse and hover interceptors only (no tap, no drag); no Firefox or WebKit branches;
 // the capture listeners are installed when the bundle evaluates, once per execution context; a hit on the <label> of the target
-// counts as a hit on the target (expectHitTarget); a click none of whose events arrived anywhere says so (setupHitTargetInterceptor's stop);
+// counts as a hit on the target, and so does one on the element around a target that takes no pointer events itself
+// (expectHitTarget); a click none of whose events arrived anywhere says so (setupHitTargetInterceptor's stop);
 // a link to another application is not followed (staysInTheBrowser, guard.js: the listener is added here again for a document
 // that was written over, where the one every new document starts with is gone).
 
@@ -101,8 +102,12 @@ export function previewNode(node) {
  * content of the label (a link, a button) is hit first: a click there activates the control, which is how a user reaches a radio
  * or a checkbox the page hides under its label (Tailwind's sr-only input in a card). @omniqa/web's hitTest says the same of the
  * point the executor answers, so the two agree on what a click reaches.
+ * And a target that takes no pointer events itself (`pointer-events: none`) is hit where the element around it is what is at the
+ * point: the click a user makes there is that element's, and nothing lies over the two. A switch gave the option that is selected
+ * no pointer events, and a click on that option waited out its time as intercepted by the switch.
  * ponytail: the control's own point must lie on its label (the input inside the label, or the label laid over the card); a label
  * drawn elsewhere (an sr-only input beside its label) still reports what is at the input's point: click the label's point then.
+ * A part of such a target that an element around it clips away counts as shown; the clip's box held against the point if that bites.
  */
 export function expectHitTarget(hitPoint, targetElement) {
   const roots = [];
@@ -144,6 +149,7 @@ export function expectHitTarget(hitPoint, targetElement) {
   while (element) {
     const index = hitParents.indexOf(element);
     if (index !== -1) {
+      if (index === 0 && window.getComputedStyle(targetElement).pointerEvents === 'none') return 'done';
       if (index > 1) rootHitTargetDescription = previewNode(hitParents[index - 1]);
       break;
     }
