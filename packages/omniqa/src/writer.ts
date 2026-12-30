@@ -396,6 +396,9 @@ export function readOnlyViolation(steps: TestStep[], recorded: Map<number, Entry
   return undefined;
 }
 
+/** What a step's key says of its words: the key without the place before them (`stepKey`). */
+const wordsOf = (key: string): string => key.slice(key.indexOf(":") + 1);
+
 /** The address a recorded step navigates to: a goto in disguise, which a user never makes. */
 // ponytail: a navigate with a value is an address; a device's empty navigate (reopen the app) is not one.
 const navigatesTo = (entry: Entry | undefined): string | undefined => (entry !== undefined && "actions" in entry ? entry.actions.find((a) => a.verb === "navigate" && (a.value ?? "") !== "")?.value : undefined);
@@ -1115,7 +1118,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   const progress = (line: string): void => o.progress(`${(current as Selected | undefined)?.case.id ?? "writer"}: ${line}`);
   let draft: Draft | undefined;
   let session: Session | undefined;
-  let lastRecording: Record<string, Entry> | undefined;
+  /** What each closed session of the case recorded: its steps under their keys, in the order it walked them, the last session last. */
+  let walks: [key: string, entry: Entry][][] = [];
   let sessionCalls = 0;
   /** The steps the current round explored on a production-tier environment (the session's), for its first run's record. */
   let explored: string[] = [];
@@ -1177,7 +1181,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     // A walk's steps stay recorded until a later session records the same step: a writer closes its walk and opens a session once
     // more, to try one step again or to write the test in, and that session's recording, with nothing or one step in it, took the
     // walk's place. The test was written with no step recorded, and its first run asked a model at every one.
-    lastRecording = { ...lastRecording, ...s.recording() };
+    walks.push(Object.entries(s.recording()));
     await s.close().catch((err: Error) => log(`session close: ${err.message}`));
   };
 
@@ -1210,16 +1214,27 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   const adminFile = await loadAdmin(cwd);
   const validateSteps = (raw: unknown): TestStep[] => checkSteps(raw, Object.keys(product.accounts), secrets, product.mailbox !== undefined, adminFile?.actions);
 
-  /** The session's recording entries matched to the test's do and assert steps by index and text. */
+  /**
+   * The recording of each do and assert step of the test: that of the last session that walked the step in the same words, a
+   * session's steps taken in the order it walked them. By their words and not by their place in the walk: a test leaves out a
+   * step its walk made (an assert tried in other words first) or has one more (a step only a later session walked), and every
+   * step after that one stands at another place in the test than in the walk. Kept by place, none of those was recorded, and
+   * the first run asked a model at each.
+   */
   function carried(steps: TestStep[]): Map<number, Entry> {
-    const entries = { ...lastRecording, ...session?.recording() };
+    const said = steps.filter((s) => s.kind === "do" || s.kind === "assert");
     const map = new Map<number, Entry>();
-    let j = 0;
-    for (const s of steps) {
-      if (s.kind !== "do" && s.kind !== "assert") continue;
-      const entry = entries[stepKey(j, s.value)];
-      if (entry !== undefined) map.set(j, entry);
-      j++;
+    for (const walk of [...walks, Object.entries(session?.recording() ?? {})].toReversed()) {
+      let from = 0;
+      said.forEach((s, j) => {
+        const words = wordsOf(stepKey(0, s.value));
+        // ponytail: the next step of the walk that reads the same; where a writer puts its steps in another order than it walked
+        // them, the longest run both lists share would carry more.
+        const at = walk.findIndex(([key, entry], i) => i >= from && wordsOf(key) === words && "actions" in entry === (s.kind === "do"));
+        if (at < 0) return;
+        from = at + 1;
+        if (!map.has(j)) map.set(j, (walk[at] as [string, Entry])[1]);
+      });
     }
     return map;
   }
@@ -1553,15 +1568,17 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     },
     {
       name: "close",
-      description: "Close the session; the successful do and assert steps stay recorded for write_test, and so do those of a session closed before it, until a later session records a step at the same place in the same words.",
+      description: "Close the session; the successful do and assert steps stay recorded for write_test, and so do those of a session closed before it: a step of the test takes the recording of the last session that walked it in the same words, whatever its place in the test.",
       schema: object({}),
       run: async () => {
-        const s = openOrFail();
-        const earlier = lastRecording ?? {};
+        openOrFail();
+        const earlier = walks.flat();
         await closeSession();
-        const own = s.recording();
-        const [steps, kept] = [Object.values(own), Object.keys(earlier).filter((key) => !(key in own)).map((key) => earlier[key] as Entry)].map((entries) => entries.map((e, i) => `${i + 1}. ${"intent" in e ? `do ${JSON.stringify(e.intent)}` : `assert ${JSON.stringify(e.claim)}`}`)) as [string[], string[]];
-        return ["session closed; recorded steps:", ...(steps.length === 0 ? ["none"] : steps), ...(kept.length === 0 ? [] : ["recorded by the sessions before it, and kept for the steps write_test has at their place in their words:", ...kept])].join("\n");
+        const own = walks.at(-1) as [string, Entry][];
+        // Of the sessions before it, the last recording of each step this one did not walk in those words.
+        const others = new Map(earlier.filter(([key]) => !own.some(([mine]) => wordsOf(mine) === wordsOf(key))).map(([key, entry]) => [wordsOf(key), entry]));
+        const [steps, kept] = [own.map(([, entry]) => entry), [...others.values()]].map((entries) => entries.map((e, i) => `${i + 1}. ${"intent" in e ? `do ${JSON.stringify(e.intent)}` : `assert ${JSON.stringify(e.claim)}`}`)) as [string[], string[]];
+        return ["session closed; recorded steps:", ...(steps.length === 0 ? ["none"] : steps), ...(kept.length === 0 ? [] : ["recorded by the sessions before it, and kept for the steps write_test has in their words:", ...kept])].join("\n");
       },
     },
     {
@@ -1738,7 +1755,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     async writeCase(s) {
       current = s;
       draft = undefined;
-      lastRecording = undefined;
+      walks = [];
       helpersWritten = [];
       providerStop = undefined;
       round = 0;
