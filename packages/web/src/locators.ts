@@ -174,8 +174,9 @@ export function hitTest({ x, y, frame, node }: { x: number; y: number; frame: nu
  * page that knows nothing of that look, being another page since, says so (`fresh`), and everything on it came.
  * At the point each block has the look `from` which it shows what it shows: the oldest of its words, each counted from the look
  * since which the page says it as often as now; 0 where the page said one as often at the look asked about, and where what the
- * block shows cannot be read (a canvas, the label of a control, which says nothing of a result). `changed` is the look at which
- * the last of what the element at the point says came.
+ * block shows cannot be read (a canvas, the label of a control, which says nothing of a result). A picture is read wherever it
+ * is, a control included: a thumbnail in a button that opens it is the result, and left unread it was one that came at no look
+ * anybody knew of, so no page had waited for it. `changed` is the look at which the last of what the element at the point says came.
  *
  * `earlier` asks for the kinds of an earlier version as well, which told a block by its markup: its tag with the project's test
  * id, else with its role and class names, none that holds a digit.
@@ -276,7 +277,8 @@ export function kindsOf({ at, look, since, earlier }: { at?: { x: number; y: num
           block.media = block.picture = media && large;
           block.file = large && image.includes("url(");
           block.filled = filled && style.display !== "inline" && box.width > 0 && box.height > 0;
-          if (block.media && local !== "canvas") block.say = `picture ${(el as HTMLImageElement).currentSrc || (el as HTMLImageElement).src}`;
+          // A control's words are its label. A picture it shows is read as one anywhere: a thumbnail in a button that opens it is the result.
+          if (block.media && local !== "canvas") [block.say, block.mute] = [`picture ${(el as HTMLImageElement).currentSrc || (el as HTMLImageElement).src}`, false];
         }
       }
       if (local === "slot") slots.set(el, block);
@@ -295,7 +297,7 @@ export function kindsOf({ at, look, since, earlier }: { at?: { x: number; y: num
   for (const block of blocks) {
     if (block.file && !block.own) {
       block.picture = true;
-      block.say = `picture ${getComputedStyle(block.el).backgroundImage}`;
+      [block.say, block.mute] = [`picture ${getComputedStyle(block.el).backgroundImage}`, false];
     }
     if (block.say !== "" && !block.mute) (now.said.get(block.say) ?? now.said.set(block.say, [0, look]).get(block.say)!)[0] += 1;
     if (block.box && endless.has(block.el)) now.moving++;
