@@ -785,7 +785,7 @@ const TALK = moments([-1, HELLO], [0, HELLO, ASKED, DOTS], [9_000, HELLO, ASKED,
  * A chat on the test's own clock: the message is sent, then the reply asserted. `page` says what is shown so many ms after the
  * message was sent (-1 before) and so many after the chat was opened. A model takes two seconds; the verifier goes by the words it
  * is shown, a reply being there once they say `Reply` (`replies` times, in a chat that had said so before), and points at the last block that says so, or at the one `around` names (its kind,
- * or `#` and its name; `null`: at nothing); its first `blind` looks do not see one, and it quotes all the page says, or `quote`. Of a page that has no reply yet it names the lines that say
+ * or `#` and its name; `null`: at nothing), saying of how many results the claim is where `count` is given; its first `blind` looks do not see one, and it quotes all the page says, or `quote`. Of a page that has no reply yet it names the lines that say
  * `Making`: what that page says of its work. The Send button takes no click until `opens` ms after the chat was opened: a replayed one
  * waits for it, and then does what the agent wants done `before` it, as the web engine does. The executor clicks Send and is done,
  * where no other `decisions` are given; the engine's own part of a `wait`, until the network is idle, takes `idle` ms, performed or replayed.
@@ -794,7 +794,7 @@ const TALK = moments([-1, HELLO], [0, HELLO, ASKED, DOTS], [9_000, HELLO, ASKED,
  * The page is counted as the web engine counts one: by element, each look with its number, what came since a look, and at a point
  * the blocks that came, with the look since which each says what it says.
  */
-function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project" | "firstRun">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; blind?: number; replies?: number; quote?: string; unread?: boolean; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; opened?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
+function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project" | "firstRun">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; count?: number; blind?: number; replies?: number; quote?: string; unread?: boolean; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; opened?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
   return onClock(async () => {
     let sent: number | undefined;
     const now = () => shown(sent === undefined ? -1 : Date.now() - sent, Date.now());
@@ -895,7 +895,7 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
         const holds = words.split("Reply").length > (o.replies ?? 1) && seen.length > (o.blind ?? 0);
         const at = holds && o.around !== null ? { x: 300, y: 200 } : { x: -1, y: -1 };
         const works = words.split("\n").filter((line) => line.includes("Making")).join("\n");
-        return { holds, pending: !holds, evidence: holds ? (o.quote ?? words) : works, reasoning: holds ? "a reply is there" : "no reply yet", ...at } as T;
+        return { holds, pending: !holds, evidence: holds ? (o.quote ?? words) : works, reasoning: holds ? "a reply is there" : "no reply yet", ...at, ...(o.count === undefined ? {} : { count: holds ? o.count : 1 }) } as T;
       },
     };
     const { store, data } = memoryStore(structuredClone(o.data ?? {}));
@@ -920,7 +920,7 @@ test("an assert with a timeout records that its result came, and no word and no 
   assert.deepEqual(a.reports.at(-1), `omniqa: verified step 2 (${JSON.stringify(REPLY)}): ${CAME} (${a.looks.length} model calls)`);
   // The verifier is asked for one thing more, the point where it sees the result, as the executor is asked for one.
   const { schema, system, prompt } = a.looks[0]!;
-  assert.deepEqual(schema.required, ["holds", "pending", "evidence", "reasoning", "x", "y"]);
+  assert.deepEqual(schema.required, ["holds", "pending", "evidence", "reasoning", "x", "y", "count"]);
   assert.match(system, /\nAnswer x and y too: the centre of the result itself as you see it in the screenshot \(/);
   assert.match(prompt, /^Claim: a reply to the message appeared\nScreenshot: 1280 × 720 pixels\nPage: /);
   assert.deepEqual(a.points, [{ x: 150, y: 100 }], "the screenshot's pixels are page units by its scale");
@@ -940,6 +940,26 @@ test("the block that came is the outermost at the point that shows words, and th
   assert.equal((await chat(moments([-1, ...narrow.slice(0, 1)], [0, ...narrow.slice(0, 2)], [1_000, ...narrow]))).evidence, "appeared: 2 × li words, 1 before");
   const [old, made]: Block[] = ["old", "made"].map((name) => [`#${name} figure.card picture`, ["img picture"]]);
   assert.equal(await blockOf([old!], [made!, ["p words", "Reply: here it is"]], "img picture"), "appeared: 1 × img picture, 1 before", "a picture is the result itself, whatever stands around it");
+});
+
+/** A card of a gallery, and a gallery that had one before the message and has so many more nine seconds after it, with the line the verifier goes by. */
+const tile = (name: string): Block => [`#${name} figure.card picture`, ["img picture"]];
+const cards = (made: number): Shown => Array.from({ length: made }, (_, i) => tile(`made${i}`));
+const gallery = (made: number) => moments([-1, tile("old")], [0, tile("old"), ASKED, DOTS], [9_000, tile("old"), ASKED, ...cards(made), ["p words", "Reply: here they are"]]);
+
+test("a claim that counts several results of one kind is proven by so many having come: the verifier points at one of them and says how many the claim names, and a later run waits for them all and asks no model", async () => {
+  const four = await chat(gallery(4), { around: "img picture", count: 4 });
+  assert.deepEqual([four.ended, four.evidence], ["passed", "appeared: 4 × img picture, 1 before; gone: moving"]);
+  assert.match(four.looks[0]!.system, /Where the claim is about several results of one kind \(four pictures\), point at one of them and answer in count how many the claim says; count is 1 otherwise\./);
+  // One result, and a verifier that names no number, are proven as they were: one more than any page had that waited.
+  assert.equal((await chat(gallery(4), { around: "img picture", count: 1 })).evidence, "appeared: 1 × img picture, 1 before; gone: moving");
+  assert.equal((await chat(gallery(4), { around: "img picture" })).evidence, "appeared: 1 × img picture, 1 before; gone: moving");
+  // Fewer came than the claim counts: no count proves it, and a proof of one would pass on a batch that lost three.
+  assert.doesNotMatch((await chat(gallery(2), { around: "img picture", count: 4 })).evidence ?? "", /^appeared/);
+  // A later run, on a product that shows its pictures one by one: it passes a second after the fourth.
+  const oneByOne = moments([-1, tile("old")], [0, tile("old"), ASKED, DOTS], [5_000, tile("old"), ASKED, DOTS, ...cards(1)], [7_000, tile("old"), ASKED, DOTS, ...cards(2)], [9_000, tile("old"), ASKED, DOTS, ...cards(3)], [11_000, tile("old"), ASKED, ...cards(4)]);
+  const later = await chat(oneByOne, { data: talked("appeared: 4 × img picture, 1 before; gone: moving"), explore: false });
+  assert.deepEqual([later.ended, later.looks.length, later.at], ["passed", 0, 12]);
 });
 
 test("a block that had some of its words while the page waited is not the result's: the turn that came with the sent message and holds the reply to it, and a reply that takes the place of three dots", async () => {

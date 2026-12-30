@@ -173,9 +173,10 @@ function withFlags(answer: unknown, schema: { properties?: Record<string, unknow
   return leftOut.length === 0 ? answer : { ...answer, ...Object.fromEntries(leftOut.map((flag) => [flag, flag === "by" ? "name" : false])) };
 }
 
-function withPoint(decision: unknown, schema: { properties?: Record<string, unknown> } | undefined, image: Buffer | undefined): unknown {
-  if (!("x" in (schema?.properties ?? {}))) return decision;
-  const d = decision as Record<string, unknown>;
+function withPoint(answer: unknown, schema: { properties?: Record<string, unknown> } | undefined, image: Buffer | undefined): unknown {
+  if (!("x" in (schema?.properties ?? {}))) return answer;
+  // A verifier that is asked of how many results the claim is says one, where its answer names no number.
+  const d = { ...("count" in (schema?.properties ?? {}) ? { count: 1 } : {}), ...(answer as Record<string, unknown>) };
   if (typeof d.x === "number" && typeof d.y === "number") return d;
   const n = /^e(\d+)$/.exec(String(d.ref ?? ""))?.[1];
   const at = n === undefined || image === undefined ? undefined : markerPoint(image, Number(n));
