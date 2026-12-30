@@ -1,5 +1,18 @@
 # omniqa
 
+## 0.45.11
+
+### Patch Changes
+
+- 1222e98: An assert with a `timeout` whose claim counts its results (`four new pictures appeared in the gallery`) records that so many came (`appeared: 4 × img picture`), and a later run waits for all of them with no model call. Until now the verifier was told to name no place for a result that is in more than one, so nothing was recorded, the writer ended such a case without a test and every run asked the model.
+- a320b17: `omniqa write` tells a test's reviewer which steps the first run could not repeat as the session had recorded them minutes before: a `do` planned again with what its replay missed, an `assert` verified again with its evidence as it was and as it is. Such a step asks a model on later runs too, and the reviewer saw only `passed, 16 model calls`: it now asks for a wording that repeats (a place alone where a list grows, a claim that names only the words that stay), so a test is approved once it runs from its recording. A device whose runs never replay is told nothing of it.
+- @omniqa/browser@0.45.11
+  - @omniqa/core@0.45.11
+  - @omniqa/device@0.45.11
+  - @omniqa/github@0.45.11
+  - @omniqa/gitlab@0.45.11
+  - @omniqa/web@0.45.11
+
 ## 0.45.10
 
 ### Patch Changes
