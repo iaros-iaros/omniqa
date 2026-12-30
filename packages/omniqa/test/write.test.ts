@@ -1808,6 +1808,79 @@ test("a writer that gives up after a revised draft keeps the draft the reviewer 
   }
 });
 
+test("a budget stop after a revised draft keeps the draft the reviewer judged for the next run: a test.fixme under the stop and that feedback with its recording, the row planned as it was, the stop noted in state", async () => {
+  const shared = ["tests/plan.md", "tests/dev/e2e/shop.e2e.ts", "tests/__recordings__/dev/e2e/shop.json", ".omniqa/state.json"].map((f) => join(project, f));
+  const kept = await Promise.all(shared.map((f) => readFile(f, "utf8")));
+  try {
+    const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A guest adds a widget and the budget runs out after a review", tiers: ["dev"], priority: "P2" }]);
+    await writePlan(join(project, "tests", "plan.md"), next);
+    const id = added[0]!.id;
+    // Round 1 is 10 calls (the writer's 6 decisions, 2 of the executor, 1 of the verifier, the reviewer's): round 2's first trips the budget.
+    models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("w1"), done("never reached")]);
+    models.script("review-tests", [{ verdict: "revise", feedback: "prove more", evidence: "e" }]);
+    const r = await runCli(["write", "--case", id, "--budget", "10"], project);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, new RegExp(`\\n${id}: stopped\\nwritten 0, needs a human 0, failed 0, stopped at ${id}; 10 model calls \\(writer 6, sessions 3, first runs 0, reviewer 1\\)`));
+    assert.match(r.stderr, new RegExp(`omniqa write: ${id}: the draft the reviewer judged stays in tests/dev/e2e/shop\\.e2e\\.ts as a test\\.fixme under its feedback, with its recording \\(the budget stopped the case in round 2\\)`));
+    assert.doesNotMatch(r.stderr, /were restored/, "the work a review was paid for is not thrown away");
+    assert.match(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), new RegExp(`\\n// needs a human: the budget stopped the case in round 2; the reviewer on the draft kept: prove more\\ntest\\.fixme\\("${id}: A guest adds a widget and the budget runs out after a review", async \\(\\{ page, agent \\}\\) => \\{\\n  await page\\.goto\\("/"\\);\\n  await agent\\.do\\("click \\\\"Add to cart\\\\""\\);\\n  await agent\\.assert\\("the cart shows one item"\\);\\n  await expect\\(page\\)\\.toHaveTitle\\(/Shop/\\);\\n\\}\\);\\n`));
+    const recording = JSON.parse(await readFile(join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), "utf8")) as Record<string, Record<string, unknown>>;
+    assert.equal(Object.keys(recording[`${id}: A guest adds a widget and the budget runs out after a review`] ?? {}).length, 2, "the draft's recording stays with it");
+    const row = (await planOnDisk()).suites[0]!.cases.find((x) => x.id === id)!;
+    assert.deepEqual([row.status, row.file], ["planned", undefined], "a stop is no answer about the case: the next run picks it up");
+    const stop = (await readState(project)).tests?.lastStop;
+    assert.deepEqual([stop?.case, stop?.reason], [id, "model call budget of 10 reached (used 10); raise it with --budget"]);
+  } finally {
+    await Promise.all(shared.map((f, i) => writeFile(f, kept[i]!)));
+  }
+});
+
+test("a budget stop after a revised draft of a case that needed a human keeps that draft too: its row names the file, and the state the reason that is above the test now", async () => {
+  const shared = ["tests/plan.md", "tests/dev/e2e/shop.e2e.ts", "tests/__recordings__/dev/e2e/shop.json", ".omniqa/state.json"].map((f) => join(project, f));
+  const kept = await Promise.all(shared.map((f) => readFile(f, "utf8")));
+  try {
+    const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A guest adds a widget and the budget runs out on the second try", tiers: ["dev"], priority: "P2" }]);
+    const id = added[0]!.id;
+    // As an earlier run left it whose writer ended without a test: needs-human, and no file.
+    next.suites[0]!.cases.find((x) => x.id === id)!.status = "needs-human";
+    await writePlan(join(project, "tests", "plan.md"), next);
+    const was = (await readState(project)).tests;
+    models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("w1"), done("never reached")]);
+    models.script("review-tests", [{ verdict: "revise", feedback: "prove more", evidence: "e" }]);
+    const r = await runCli(["write", "--case", id, "--budget", "10"], project);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, new RegExp(`omniqa write: ${id}: the draft the reviewer judged stays in tests/dev/e2e/shop\\.e2e\\.ts as a test\\.fixme under its feedback, with its recording \\(the budget stopped the case in round 2\\)`));
+    const row = (await planOnDisk()).suites[0]!.cases.find((x) => x.id === id)!;
+    assert.deepEqual([row.status, row.file], ["needs-human", "tests/dev/e2e/shop.e2e.ts"]);
+    const now = (await readState(project)).tests;
+    const reason = "the budget stopped the case in round 2; the reviewer on the draft kept: prove more";
+    assert.deepEqual(now?.cases?.[id], { status: "needs-human", file: "tests/dev/e2e/shop.e2e.ts", reason, at: now?.cases?.[id]?.at }, "omniqa status and the chat read the reason of the draft that is there");
+    assert.deepEqual([now?.written, now?.needsHuman], [was?.written ?? 0, was?.needsHuman ?? 0], "a stop counts no case");
+  } finally {
+    await Promise.all(shared.map((f, i) => writeFile(f, kept[i]!)));
+  }
+});
+
+test("a budget stop after a revised draft of a written case named again by --case keeps the test that was approved: the draft goes, the row stays written", async () => {
+  const shared = ["tests/plan.md", "tests/dev/e2e/shop.e2e.ts", "tests/__recordings__/dev/e2e/shop.json", ".omniqa/state.json"].map((f) => join(project, f));
+  const kept = await Promise.all(shared.map((f) => readFile(f, "utf8")));
+  try {
+    assert.equal((await planOnDisk()).suites[0]!.cases[0]!.status, "written", "shop-1 has its approved test");
+    models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("w1"), done("never reached")]);
+    models.script("review-tests", [{ verdict: "revise", feedback: "prove more", evidence: "e" }]);
+    const r = await runCli(["write", "--case", "shop-1", "--budget", "10"], project);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /\nshop-1: stopped\nwritten 0, needs a human 0, failed 0, stopped at shop-1; 10 model calls \(writer 6, sessions 3, first runs 0, reviewer 1\)/);
+    assert.match(r.stderr, /omniqa write: shop-1: the draft of tests\/dev\/e2e\/shop\.e2e\.ts and its recording were restored \(the budget stopped the case in round 2; its approved test stays\)/);
+    assert.equal(await readFile(shared[1]!, "utf8"), kept[1], "the approved test is back, and no draft beside it");
+    assert.equal(await readFile(shared[2]!, "utf8"), kept[2], "and so is its recording");
+    const row = (await planOnDisk()).suites[0]!.cases[0]!;
+    assert.deepEqual([row.status, row.file], ["written", "tests/dev/e2e/shop.e2e.ts"]);
+  } finally {
+    await Promise.all(shared.map((f, i) => writeFile(f, kept[i]!)));
+  }
+});
+
 test("an HTTP 402 from the model provider stops the run at the first occurrence, names the provider and leaves the later cases untouched", async () => {
   const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A guest opens the about page without credit", tiers: ["dev"], priority: "P2" }, { suite: "shop", title: "A guest reads the shop title without credit", tiers: ["dev"], priority: "P2" }]);
   await writePlan(join(project, "tests", "plan.md"), next);

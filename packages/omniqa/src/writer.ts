@@ -1745,10 +1745,12 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
         out(`${c.id}: failed: ${taken}`);
         return result("failed", { feedback: taken });
       }
+      /** The draft as a test.fixme under the reason. */
+      const asFixme = (d: Draft, feedback: string): Promise<void> => writeBlock(c, d.file, d.kind === "api" ? renderApiTest(c, d.spec as ApiTestSpec, feedback) : renderE2eTest(c, d.steps, feedback), d.kind);
       /** The case ends for a human: the draft becomes a test.fixme under the reason (it may quote what a run showed and is committed with the test, so it is redacted); the plan row and the state say needs-human. */
       const forHuman = async (d: Draft, reason: string): Promise<WriteResult> => {
         const feedback = hide(reason);
-        await writeBlock(c, d.file, d.kind === "api" ? renderApiTest(c, d.spec as ApiTestSpec, feedback) : renderE2eTest(c, d.steps, feedback), d.kind);
+        await asFixme(d, feedback);
         await setStatus(c.id, "needs-human", d.rel);
         const r = result("needs-human", { file: d.rel, feedback });
         await recordTests(cwd, { needsHuman: 1, modelCalls: r.calls, ms: r.ms, case: { id: c.id, status: "needs-human", file: d.rel, reason: feedback } });
@@ -1817,9 +1819,28 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       } catch (err) {
         await closeSession();
         if (err instanceof BudgetExceeded || providerStops(err)) {
-          await restore(own, untouched.test);
-          await restore(sidecar, untouched.recording);
-          if (draft !== undefined || previous !== undefined) log(`${c.id}: the draft of ${relative(cwd, own)} and its recording were restored (${paymentRequired(err) ? "the provider's 402" : err instanceof BudgetExceeded ? "the budget" : "the provider out of reach"} stopped the case before its review)`);
+          const stop = `${paymentRequired(err) ? "the provider's 402" : err instanceof BudgetExceeded ? "the budget" : "the provider out of reach"} stopped the case`;
+          // A stop is no answer about the case, so its row stays as it is and the next run takes the case up again: from the last draft the reviewer
+          // judged, where there is one. Its rounds are paid for, and the feedback above the test.fixme is what the next round would have been given.
+          // A test that was approved (a written case named again by `--case`) is worth more than a draft that was not: it stays, and that draft goes.
+          const stays = c.status === "written" ? undefined : (judged as Judged | undefined);
+          if (stays !== undefined) {
+            // The stop and its round, not the provider's own words, which the state keeps (`lastStop`): the note is committed with the test.
+            const reason = hide(`${stop} in round ${round}; the reviewer on the draft kept: ${stays.feedback}`);
+            await restore(own, stays.test);
+            await restore(sidecar, stays.recording);
+            await asFixme(stays.draft, reason);
+            // A row that says needs-human names this draft now, and the state its reason, which omniqa status and the chat read.
+            if (c.status === "needs-human") {
+              await setStatus(c.id, "needs-human", stays.draft.rel);
+              await recordTests(cwd, { case: { id: c.id, status: "needs-human", file: stays.draft.rel, reason } });
+            }
+            log(`${c.id}: the draft the reviewer judged stays in ${stays.draft.rel} as a test.fixme under its feedback, with its recording (${stop} in round ${round})`);
+          } else {
+            await restore(own, untouched.test);
+            await restore(sidecar, untouched.recording);
+            if (draft !== undefined || previous !== undefined) log(`${c.id}: the draft of ${relative(cwd, own)} and its recording were restored (${stop} ${judged === undefined ? "before its review" : `in round ${round}; its approved test stays`})`);
+          }
           await recordStop(cwd, c.id, firstLine(err.message));
           out(`${c.id}: stopped`);
           throw err;
