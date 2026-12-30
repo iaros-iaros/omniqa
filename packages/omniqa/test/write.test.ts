@@ -2035,7 +2035,7 @@ test("a case whose group the environment never replays (noReplay): the writer's 
   assert.deepEqual([facts({}), facts({ tags: ["@home", "@chat"] }), facts({ tags: undefined }), facts({ type: "api" })], [[line], [], [], []]);
 });
 
-test("write_test refuses a do the session walked as a navigation to an address, so the writer clicks the link a user follows", async () => {
+test("write_test refuses a do the session walked as a navigation to an address, which the do says at once, so the writer clicks the link a user follows", async () => {
   const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A guest follows the About link from the shop", tiers: ["dev"], priority: "P2" }]);
   await writePlan(join(project, "tests", "plan.md"), next);
   const id = added[0]!.id;
@@ -2047,6 +2047,10 @@ test("write_test refuses a do the session walked as a navigation to an address, 
   const r = await runCli(["write", "--case", id], project);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual((await transcriptLines()).filter((l) => l.tool === "write_test" && l.error !== undefined).map((l) => l.error), ['write_test failed: refused: step 2 ("open the about page") was walked as navigate to /about, not a click: reach that page the way a user does (click the link or button that leads there, opening the menu that hides it first), or start the test there with its one goto']);
+  // Said at the step too, where the walk can turn back: write_test speaks once the whole flow is walked, and every step after this one was paid for by then.
+  const walked = (await transcriptLines()).filter((l) => l.tool === "do").map((l) => String(l.result));
+  assert.match(walked[0]!, /\nPage: http:\/\/127\.0\.0\.1:\d+\/about — About\nThis step was walked as navigate to \/about, not a click, and write_test refuses a test with such a step: reach that page the way a user does \(click the link or button that leads there, opening the menu that hides it first\), or start the test there with its one goto$/);
+  assert.doesNotMatch(walked[1]!, /was walked as navigate/);
   assert.match(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), new RegExp(`test\\("${id}: [^\\n]*\\n  await page\\.goto\\("/"\\);\\n  await agent\\.do\\("click \\\\"About\\\\""\\);\\n  await agent\\.assert\\("about us is shown"\\);\\n\\}\\);`));
   assert.match(r.stdout, new RegExp(`\\n${id}: written tests/dev/e2e/shop\\.e2e\\.ts \\(`));
 });
