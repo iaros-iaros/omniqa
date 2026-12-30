@@ -2710,6 +2710,8 @@ function wizardEngine({ dead, gone = false }: { dead?: string; gone?: boolean } 
     perform: () => Promise.reject(new Error("unused")),
     async ready(action, ms) {
       asked.push(`ready ${action.fingerprint?.text}, ${ms} ms`);
+      // Continue is the one the page's work brings; the others are there and enabled.
+      if (action.fingerprint?.text !== "Continue") return;
       if (gone) throw new ReplayMiss(`no element named ${action.fingerprint?.text}`);
       text = "Your picture is ready";
     },
@@ -2731,7 +2733,7 @@ test("a replay gives the element of the first action after a recorded wait its t
   const within = wizardEngine();
   const a = agentWith({ pages: [], engine: within.engine, waiting, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }, { verb: "scroll", value: "down" }, press("Continue"), press("Save")] } } } });
   await a.agent.do(INTENT);
-  assert.deepEqual(within.asked, ["look", "Next", "look", "wait", "scroll", "ready Continue, 180000 ms", "look", "Continue", "look", "look", "Save", "look"], "the page is read for the click's answer once the element has had its time");
+  assert.deepEqual(within.asked, ["ready Next, 0 ms", "look", "Next", "look", "wait", "scroll", "ready Continue, 180000 ms", "look", "Continue", "look", "ready Save, 0 ms", "look", "Save", "look"], "the page is read for the click's answer once the element has had its time");
   assert.deepEqual(lifted, [180_000]);
   // The executor waits at the end of the step that started the work as often as at the start of the next.
   const across = wizardEngine();
@@ -2739,12 +2741,55 @@ test("a replay gives the element of the first action after a recorded wait its t
   const b = agentWith({ pages: [], engine: across.engine, workTimeout: 90, data: { t: { [KEY]: { intent: INTENT, actions: [press("Next"), { verb: "wait" }] }, [stepKey(1, NEXT)]: { intent: NEXT, actions: [press("Continue")] } } } });
   await b.agent.do(INTENT);
   await b.agent.do(NEXT);
-  assert.deepEqual(across.asked.slice(3), ["wait", "ready Continue, 90 ms", "look", "Continue", "look"]);
+  assert.deepEqual(across.asked.slice(4), ["wait", "ready Continue, 90 ms", "look", "Continue", "look"]);
   // An engine that cannot wait for an element (a native app's) is not asked, and the clock is left alone.
   const plain = wizardEngine();
   delete plain.engine.ready;
   await agentWith({ pages: [], engine: plain.engine, waiting, data: { t: { [KEY]: { intent: INTENT, actions: [{ verb: "wait" }, press("Continue")] } } } }).agent.do(INTENT);
   assert.deepEqual([plain.asked, lifted], [["wait", "look", "Continue", "look"], [180_000]]);
+});
+
+/** A wizard's last page, whose Create button is disabled until the picture is made. `enabledAfter`: how long a wait for Create must be for the page to enable it within it. */
+function lastPage(enabledAfter: number) {
+  const asked: string[] = [];
+  let [text, enabled] = ["Making your picture", false];
+  const engine: Engine = {
+    snapshot: async () => page([], text),
+    screenshot: async () => ({ png: SHOT, scale: 1 }),
+    perform: () => Promise.reject(new Error("unused")),
+    async ready(action, ms) {
+      const name = action.fingerprint?.text;
+      asked.push(`ready ${name}, ${ms} ms`);
+      if (name !== "Create") return;
+      if (ms >= enabledAfter) enabled = true;
+      return enabled;
+    },
+    async replay(action) {
+      const name = action.fingerprint?.text;
+      asked.push(String(name));
+      if (name === "Create" && !enabled) throw Object.assign(new Error("locator.click: Timeout 10000ms exceeded. element is not enabled\nCall log:\n  - element is not enabled"), { name: "TimeoutError" });
+      text = `After ${name}`;
+    },
+  };
+  return { engine, asked };
+}
+
+test("a replay gives an element that is there and disabled the time a page that works has, off the test's clock, with no recorded wait before it; one that stays disabled is left to the action, which says so", async () => {
+  // A wizard's last page: its Create button is disabled until the picture is made. The walk clicked it enabled, a model's seconds
+  // later; a replay clicked at once, the driver waited its ten seconds, and the run ended on "element is not enabled".
+  const lifted: number[] = [];
+  const waiting: AgentOptions["waiting"] = (ms, work) => {
+    lifted.push(ms);
+    return work();
+  };
+  const data = () => ({ t: { [KEY]: { intent: INTENT, actions: [press("Next"), press("Create")] } } });
+  const made = lastPage(60_000);
+  await agentWith({ pages: [], engine: made.engine, waiting, missTimeout: 50, data: data() }).agent.do(INTENT);
+  assert.deepEqual(made.asked, ["ready Next, 50 ms", "Next", "ready Create, 50 ms", "ready Create, 180000 ms", "Create"], "an enabled one is asked of once and waits for nothing");
+  assert.deepEqual(lifted, [180_000], "the test's clock is lifted for the disabled one alone");
+  const never = lastPage(Infinity);
+  await assert.rejects(agentWith({ pages: [], engine: never.engine, missTimeout: 50, data: data() }).agent.do(INTENT), (e: Error) => e.name === "TimeoutError" && e.message.includes("locator.click: Timeout 10000ms exceeded. element is not enabled"));
+  assert.deepEqual(never.asked.slice(2), ["ready Create, 50 ms", "ready Create, 180000 ms", "Create"]);
 });
 
 test("a wait the executor planned gives the next step's replay the same time", async () => {
@@ -3014,6 +3059,7 @@ test("after a recorded wait the element of a borrowed action has the miss timeou
   const next = (owns: boolean, comes: number, pages: Snapshot[]) => onClock(async () => {
     const { engine } = fakeEngine([cartPage, page([], "Making your picture"), ...pages]);
     engine.ready = async (action, ms) => {
+      if (action.fingerprint?.text !== "About") return;
       await new Promise((resolve) => setTimeout(resolve, Math.min(ms, comes)));
       if (ms < comes) throw new ReplayMiss(`no element named ${action.fingerprint?.text}`);
     };

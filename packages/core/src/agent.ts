@@ -249,11 +249,13 @@ export interface Engine {
    */
   replay(action: Action, before?: (rowIn?: RowIn) => Promise<unknown>, step?: string): Promise<Action | void>;
   /**
-   * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action whose
-   * recording waited for the page. Throws ReplayMiss when the element has not come by then; one that is still disabled is left
-   * to `replay`, which says so. An engine without it is not asked, and finds the element in the time it gives any other.
+   * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action on an
+   * element, with the time an element has to come, and with a working page's time where the recording waited for the page or the
+   * element is there and disabled. Throws ReplayMiss when the element has not come by then; one that is still disabled is answered
+   * with false and left to `replay`, which says so. An engine without it is not asked, and finds the element in the time it gives
+   * any other.
    */
-  ready?(action: Action, ms: number): Promise<void>;
+  ready?(action: Action, ms: number): Promise<boolean | void>;
   /**
    * For each recorded action, in order, the `ref` of the row of `snapshot` its element is on the page as it is, as a replay would
    * find it: undefined for an action without an element, where the lookup finds none, and where that element is no row of this
@@ -1582,7 +1584,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
           await comeUp();
           over = await quiet(action.gone?.includes(MOVING) === true ? at : undefined);
         }
-        if (patient && onElement(action) && engine.ready !== undefined) await waiting(ms, async () => engine.ready?.(action, ms));
+        // After a recorded wait the element has the page's time to come. Any other has the miss timeout, as ever, and the page's
+        // time only where it is there and disabled by then: the walk had clicked it enabled, a model's seconds later. A wizard's
+        // Create button is disabled until its picture is made, and a replay's click ended on the driver's "element is not enabled".
+        if (onElement(action) && engine.ready !== undefined && (patient || (await engine.ready(action, missTimeout)) === false)) await waiting(ms, async () => engine.ready?.(action, ms));
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         const placed = action.seen?.by === "place" && (before !== undefined || deny.length > 0);
         const counted = starting && !PASSIVE.has(action.verb);

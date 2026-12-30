@@ -413,11 +413,12 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
       return kept;
     },
 
-    async ready(action: Action, ms: number): Promise<void> {
+    async ready(action: Action, ms: number): Promise<boolean> {
       const until = Date.now() + ms;
       for (;;) {
         const { locator } = await located(action, until - Date.now());
-        if ((await readNow(locator, isDisabled)) === false || Date.now() >= until) return;
+        const enabled = (await readNow(locator, isDisabled)) === false;
+        if (enabled || Date.now() >= until) return enabled;
         await settle();
       }
     },

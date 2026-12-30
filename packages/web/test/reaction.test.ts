@@ -70,10 +70,12 @@ ${dead ? "" : 'on.onclick = () => { state.textContent = "The gallery is open"; }
 </script></main>`;
 const press = (name: string): Action => ({ verb: "click", seen: { role: "button", name }, reaction: "screen" });
 
-test("a control that is disabled while the page works is clicked once it is enabled, where the recording waited there: without the wait it has the time any control has, and a click on it that does nothing still fails the step", async () => {
+test("a control that is disabled while the page works is clicked once it is enabled, whether the recording waited there or not, and a click on it that does nothing still fails the step", async () => {
   // Two seconds for an action: less than the page works for, and enough for a click on a slow machine.
   assert.deepEqual((await run(wizard(), [press("Next"), { verb: "wait" }, press("Continue")], 2_000)).reports, []);
-  await assert.rejects(run(wizard(), [press("Next"), press("Continue")], 2_000), /^TimeoutError: locator\.click: Timeout 2000ms exceeded\. element is not enabled/);
+  // The walk may have clicked it enabled, a model's seconds after the click before: its recording has no wait, and the replay's
+  // click ended on the driver's "element is not enabled" (a character wizard's Create button, disabled until the picture is made).
+  assert.deepEqual((await run(wizard(), [press("Next"), press("Continue")], 2_000)).reports, []);
   await assert.rejects(run(wizard(true), [press("Next"), { verb: "wait" }, press("Continue")], 2_000), /^Error: behavior changed at step 1 \([^)]*\): click button "Continue" changed nothing on the page; when recorded it changed what is on screen$/);
 });
 

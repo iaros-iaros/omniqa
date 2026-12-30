@@ -211,6 +211,11 @@ test("ready waits until a recorded element is there and enabled; one that has no
   await page.setContent("<main><button disabled>Continue</button></main>");
   const waited = await untilReady(300);
   assert.ok(waited >= 299 && waited < 5_000, `${waited} ms`);
+  // It answers whether the element is enabled by then: a replay gives one that is not the time a working page has.
+  const click: Action = { verb: "click", seen: { role: "button", name: "Continue" } };
+  assert.equal(await engine.ready?.(click, 100), false);
+  await page.setContent("<main><button>Continue</button></main>");
+  assert.equal(await engine.ready?.(click, 100), true);
 });
 
 test("pending: a request the page made since the last action has no answer yet. A script's and a document on its way count; what stays open by design, what carries nothing the page waits for, what was asked before the action and what a document that is gone had asked do not", async (t) => {
