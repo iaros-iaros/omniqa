@@ -424,6 +424,16 @@ test("explained lifts the reason out of the driver's call log", () => {
   assert.equal(explained(new Error("locator.click: Timeout 1ms exceeded.\nCall log:\n  - element is not stable")).message.split("\n")[0], "locator.click: Timeout 1ms exceeded. element is not stable", "an element that never settles is a reason too");
 });
 
+test("what the driver's log quotes of an element is cut where it only fills the line, an attribute after 60 characters and an address before its query: a frame's address is hundreds of characters of one visit's parameters, a session's token among them, and the line was kept with the failure in a project's files", () => {
+  // As the driver prints what lies over an element: its attributes cut off after 500 characters, in the middle of the frame's address.
+  const cut = '<iframe allowfullscreen="" class="checkout" src="https://pay.example/loader/?…></iframe> from <section id="portals">…</section> subtree intercepts pointer events';
+  const whole = cut.replace("?…", `?theme=DARK&token=${"eyJ0eXAiOiJKV1Qi".repeat(20)}…`);
+  const err = explained(new Error(`locator.click: Timeout 1ms exceeded.\nCall log:\n  - locator resolved to <a class="${"wide ".repeat(30).trim()}" href="/plans?from=menu">Upgrade</a>\n  - ${whole}`));
+  assert.deepEqual(err.message.split("\n"), [`locator.click: Timeout 1ms exceeded. ${cut}`, "Call log:", `  - locator resolved to <a class="${"wide ".repeat(12)}…" href="/plans?…">Upgrade</a>`, `  - ${cut}`]);
+  // A log without a reason to lift is cut all the same, and what is short stays as the driver wrote it.
+  assert.equal(explained(new Error(`locator.click: Timeout 1ms exceeded.\nCall log:\n  - locator resolved to <a title="Why?" href="/reset?token=${"a".repeat(80)}">Reset…</a>`)).message, 'locator.click: Timeout 1ms exceeded.\nCall log:\n  - locator resolved to <a title="Why?" href="/reset?…">Reset…</a>');
+});
+
 /** The driver's error of a click whose time ran out, with these lines in its call log. */
 const timedOut = (...log: string[]): Error => explained(new Error(`locator.click: Timeout 9ms exceeded.\nCall log:\n${log.map((l) => `  - ${l}`).join("\n")}\n`));
 
