@@ -1,5 +1,11 @@
 # @omniqa/gitlab
 
+## 0.45.10
+
+### Patch Changes
+
+- @omniqa/core@0.45.10
+
 ## 0.45.9
 
 ### Patch Changes
