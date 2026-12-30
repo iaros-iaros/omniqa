@@ -42,6 +42,11 @@ test("the writer and the reviewer know that what lies over the page for every ne
   assert.match(await loadSkill("review-tests"), /\n- Notices: a first step that answers what lies over the page for every new visitor \(a cookie or an age notice, a tour of a first visit\) is the flow as a visitor makes it[^\n]*`login` or `signUp` step stands after it[^\n]*never ask for it to be dropped/);
 });
 
+test("the reviewer knows what the case's earlier rounds sent back: what the list at the end of the facts is, and that nothing in it is asked for again", async () => {
+  const review = await loadSkill("review-tests");
+  assert.match(review, /\nFrom a case's second round on the facts end with what the reviewer sent back in the rounds before, round by round\. The test is the writer's answer to the last of them, and what a round sent back stays wrong: never ask for it as the change to make \([^\n)]*\)\.[^\n]*\n/);
+});
+
 test("the reviewer knows the steps a first run could not repeat: what the list under the run's line is, what to ask for of a do and of an assert, and that a step no wording repeats is no reason to revise", async () => {
   const review = await loadSkill("review-tests");
   assert.match(review, /its first run \([^\n)]*: passed, model calls; under it the steps that run could not repeat as the walk had recorded them, where there were any\)/);

@@ -1120,6 +1120,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   let session: Session | undefined;
   /** What each closed session of the case recorded: its steps under their keys, in the order it walked them, the last session last. */
   let walks: [key: string, entry: Entry][][] = [];
+  /** What the reviewer sent back in the case's rounds so far, each under its round. */
+  let sentBack: string[] = [];
   let sessionCalls = 0;
   /** The steps the current round explored on a production-tier environment (the session's), for its first run's record. */
   let explored: string[] = [];
@@ -1744,6 +1746,10 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       ...(run.unrepeated.length === 0 ? [] : [`Steps that run could not repeat${(s.also ?? []).length === 0 ? "" : ` on ${project}`} as the walk had recorded them, and asked a model for:`, ...run.unrepeated]),
       ...(d.kind === "api" ? [] : [`Recorded steps (${relative(cwd, recordingPath(testDir, d.file))}):`, ...(await recordedLines(s.case, d))]),
       ...(await ownLines(s, d)),
+      // A reviewer is asked anew in every round and knew nothing of the rounds before: one sent back two clicks that changed nothing,
+      // the next sent back the checks the writer had made of them and asked for those clicks, and the third round was the first again.
+      // ponytail: the reviewer of a new test alone; the fixer's, the planner's and the knowledge's rounds hand on their last feedback only, and take these lines where one of them is seen sending a draft back and forth.
+      ...(sentBack.length === 0 ? [] : ["What the reviewer sent back in this case's earlier rounds (the test above is the writer's answer to the last of them):", ...sentBack]),
     ].join("\n");
     // By the run's budget and not the round's cap: a draft whose first run passed is always judged.
     return budget.models.complete<ReviewVerdict>("reviewer", { system: system(reviewSkill), prompt: facts, schema: REVIEW_SCHEMA });
@@ -1756,6 +1762,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       current = s;
       draft = undefined;
       walks = [];
+      sentBack = [];
       helpersWritten = [];
       providerStop = undefined;
       round = 0;
@@ -1840,6 +1847,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
             const used0 = budget.used;
             const verdict = await review(s, d, run);
             by.reviewer += budget.used - used0;
+            // A first run that failed is the round's feedback by itself: no reviewer said it.
+            if (run.passed && verdict.verdict === "revise") sentBack.push(`round ${round}: ${verdict.feedback}`);
             judged = { draft: d, feedback: verdict.feedback || "the reviewer did not approve", test: await readFile(own, "utf8").catch(() => undefined), recording: await readFile(sidecar, "utf8").catch(() => undefined) };
             out(`  ${c.id} round ${round}: ${roundLine}; first run ${run.passed ? "passed" : "failed"}${run.where} (${plural(run.calls, "model call")}${run.passed ? "" : `: ${run.error}`}); reviewer ${verdict.needsHuman === true ? "needs a human" : verdict.verdict} — ${firstLine(verdict.feedback || verdict.evidence)}`);
             return verdict;

@@ -756,6 +756,33 @@ test("a revise verdict sends the feedback and the previous test into the next wr
   assert.equal((await planOnDisk()).suites[0]!.cases[1]!.status, "written");
 });
 
+test("a test's reviewer is told what the case's earlier rounds sent back, round by round, and so does not ask for it again; a round whose first run failed sent nothing back", async () => {
+  const files = [join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), join(project, "tests", "plan.md"), join(project, ".omniqa", "state.json")];
+  const kept = await Promise.all(files.map((f) => readFile(f, "utf8")));
+  const link = [{ kind: "goto", value: "/" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "about us is shown" }];
+  const [walk, withUrl] = [SESSION('click "About"', "about us is shown"), [...link, { kind: "expectUrl", value: "/about" }]];
+  try {
+    // As on a real product: round 1 sent back two clicks that changed nothing, round 2 the checks the writer made of them, asking for those clicks, and round 3 went back to round 1's test.
+    models.script("write-tests", [...walk, decide("write_test", { steps: link }), done("w1"), ...walk, decide("write_test", { steps: withUrl }), done("w2"), ...walk, decide("write_test", { steps: withUrl }), done("w3")]);
+    models.script("review-tests", [{ verdict: "revise", feedback: "assert the url too", evidence: "no url check" }, { verdict: "revise", feedback: "name the page in the assert\n\nStep 1 is fine.", evidence: "about us" }, approve]);
+    const r = await runCli(["write", "--case", "shop-2"], project);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /\n  shop-2 round 3: [^\n]*reviewer approve — fine\nshop-2: written /);
+    assert.match(models.lastPrompt("review-tests"), /\nRecorded steps \([^\n]*\n1\. [^\n]*\n2\. [^\n]*\nWhat the reviewer sent back in this case's earlier rounds \(the test above is the writer's answer to the last of them\):\nround 1: assert the url too\nround 2: name the page in the assert\n\nStep 1 is fine\.$/);
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+
+    // A first run that failed is its round's feedback, and no reviewer was asked: the one of round 2 is the case's first.
+    models.script("write-tests", [...walk, decide("write_test", { steps: [...link, { kind: "expectTitle", value: "Nope" }] }), done("w1"), ...walk, decide("write_test", { steps: link }), done("w2")]);
+    models.script("review-tests", [approve]);
+    const failed = await runCli(["write", "--case", "shop-2"], project);
+    assert.equal(failed.code, 0, failed.stdout + failed.stderr);
+    assert.match(failed.stdout, /\n  shop-2 round 1: [^\n]*; first run failed [^\n]*\n  shop-2 round 2: [^\n]*reviewer approve — fine\n/);
+    assert.doesNotMatch(models.lastPrompt("review-tests"), /sent back/);
+  } finally {
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+  }
+});
+
 test("a prod case on a read-only production is walked there, where the executor touches no button, and write_test refuses the step the session could not walk; a title that already exists in another test file is refused too", async () => {
   // shop-3 as a prod case for this test, on a production environment that explores and takes no change.
   const yaml = join(project, ".omniqa", "product.yaml");
