@@ -368,6 +368,29 @@ test("a model that declines a step is an outcome of that step: it is recorded, t
   await assert.rejects(runAgent({ role: "chat", skill: "s", tools: [echo], input: "go", models: broken.models, transcript: (await transcript()).t }), /HTTP 402/);
 });
 
+test("a done while the caller's work is still open is said back once: the next prompt says what is open and the run goes on; a done repeated right after it is the agent's answer", async () => {
+  // As a writer's model answered after the ninth step of a walk: done, and in the answer's place a request for its next turn.
+  let open = true;
+  const close: AgentTool = { name: "close", description: "Closes", schema: { type: "object", properties: {}, additionalProperties: false }, run: async () => { open = false; return "closed"; } };
+  const unfinished = () => (open ? "the session is still open" : undefined);
+  const { models, calls } = fakeModels([decide("echo", { text: "a" }), done("I need continue walking. Please provide the next tool turn."), decide("close", {}), done("walked")]);
+  const { t } = await transcript();
+  const said: string[] = [];
+  const run = await runAgent({ role: "chat", skill: "s", tools: [echo, close], input: "go", models, transcript: t, unfinished, log: (line) => said.push(line) });
+  assert.deepEqual([run.status, run.output, run.calls, run.tools], ["done", "walked", 4, ["echo", "close"]]);
+  assert.ok(calls[2]!.request.prompt.includes('1. echo {"text":"a"}\necho: a\n2. done\ndone was not taken: the session is still open\nModel calls left: 18, this one included.\n\nDecide: '), calls[2]!.request.prompt);
+  assert.deepEqual((await lines(t.file)).filter((e) => e.kind === "step").map((e) => e.error), [undefined, "done was not taken: the session is still open", undefined, undefined]);
+  assert.equal(said[1], "done was not taken: the session is still open");
+  // An agent that means it says done once more, and that is its answer: with the work still open, as it was.
+  const twice = fakeModels([done("it cannot be done"), done("it cannot be done"), done("never")]);
+  const ended = await runAgent({ role: "chat", skill: "s", tools: [echo], input: "go", models: twice.models, transcript: (await transcript()).t, unfinished: () => "the session is still open" });
+  assert.deepEqual([ended.status, ended.output, ended.calls], ["done", "it cannot be done", 2]);
+  // Said back once in a row, not once a run: after a tool call, a done in the middle is said back again.
+  const again = fakeModels([done("next turn, please"), decide("echo", { text: "a" }), done("next turn, please"), decide("echo", { text: "b" }), done("still open")]);
+  const stopped = await runAgent({ role: "chat", skill: "s", tools: [echo], input: "go", models: again.models, transcript: (await transcript()).t, unfinished: () => "the session is still open", budget: 4 });
+  assert.deepEqual([stopped.status, stopped.calls], ["budget", 4]);
+});
+
 /** The transcript of the cap's test that was written `i` seconds in: a chat's name does not start with its time, and the others' count down, so a name says nothing of the age. */
 const agedName = (i: number): string => (i % 2 === 0 ? `chat-${i}.jsonl` : `${99 - i}-write.jsonl`);
 

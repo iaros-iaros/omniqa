@@ -207,6 +207,13 @@ export interface RunAgentOptions {
    */
   recent?: number;
   log?: (line: string) => void;
+  /**
+   * What of the caller's work is still open, asked when the agent sets done. Where it names something, the done is not taken: the
+   * step's error says what is open, and the run goes on. Once in a row, so a done repeated right after it is the agent's answer.
+   * A model set done in the middle of a walk, with a request for its next turn in the answer's place (once in 3,700 steps of a
+   * writer on a real product), and the case ended there with its round paid for.
+   */
+  unfinished?: () => string | undefined;
   /** Called as each model call starts, with its number: what a long run shows of itself while it waits for an answer. */
   onCall?: (n: number) => void;
 }
@@ -273,7 +280,8 @@ function stepPrompt(o: RunAgentOptions, steps: AgentStep[], callsLeft: number): 
   const frozen = o.recent === undefined ? 0 : Math.max(0, Math.floor((steps.length - o.recent) / block) * block);
   const shown = (text: string, i: number): string => (i >= frozen || text.length <= OLD_RESULT ? text : `${text.slice(0, OLD_RESULT)}\n… cut: ${text.length - OLD_RESULT} more characters of an older result`);
   const head = `${[...(history.length === 0 ? [] : ["Conversation so far:", ...history, ""]), `Task: ${o.input}`, "Tool calls so far:"].join("\n")}\n`;
-  const taken = steps.map((s, i) => `${s.declined === true || s.unusable === true ? `${i + 1}. (no decision)` : `${i + 1}. ${s.tool ?? s.decision.tool} ${JSON.stringify(s.args ?? s.decision.args)}`}\n${s.error ?? shown(s.result as string, i)}\n`);
+  // A done among the steps is one that was not taken (`unfinished`): its error says why.
+  const taken = steps.map((s, i) => `${s.declined === true || s.unusable === true ? `${i + 1}. (no decision)` : s.decision.done ? `${i + 1}. done` : `${i + 1}. ${s.tool ?? s.decision.tool} ${JSON.stringify(s.args ?? s.decision.args)}`}\n${s.error ?? shown(s.result as string, i)}\n`);
   const rest = [
     ...(taken.length === 0 ? ["none"] : []),
     // An agent that does not know its budget reads until the budget ends the run, with nothing written.
@@ -327,6 +335,8 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentRun> {
     return run;
   };
   let failedBefore = false;
+  /** The step before was a done that was not taken. */
+  let undone = false;
   for (let n = 1; n <= budget; n++) {
     const t0 = Date.now();
     const metered: { tokens?: Usage; model?: string; provider?: string } = {};
@@ -361,10 +371,17 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentRun> {
     /** The step's error is a call the agent got wrong (a tool that is not there, arguments it does not take, a tool's refusal), not a failure of what a tool worked on. */
     let wrong = true;
     if (decision.done) {
+      const open = undone ? undefined : o.unfinished?.();
+      if (open !== undefined) step.error = `done was not taken: ${open}`;
       steps.push(step);
       await o.transcript.append({ kind: "step", ...step });
-      return finish("done", decision.output);
+      if (step.error === undefined) return finish("done", decision.output);
+      // Neither a call the agent got wrong, of the two in a row that end a run, nor one that ran.
+      o.log?.(firstLine(step.error));
+      undone = true;
+      continue;
     }
+    undone = false;
     const tool = o.tools.find((t) => t.name === decision.tool);
     if (tool === undefined) {
       step.error = `unknown tool ${JSON.stringify(decision.tool)}; call one of ${o.tools.map((t) => t.name).join(", ")} or set done`;

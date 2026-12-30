@@ -808,6 +808,28 @@ test("a written case named again by --case whose writer ends without a test keep
   assert.equal(await readFile(file, "utf8"), source);
 });
 
+test("a writer that sets done in the middle of its walk, its session open and no test written, is told so once and goes on with the walk; a done it repeats is its answer", async () => {
+  const files = [join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), join(project, "tests", "plan.md"), join(project, ".omniqa", "state.json")];
+  const kept = await Promise.all(files.map((f) => readFile(f, "utf8")));
+  try {
+    // As a model answered in the middle of a wizard on a real product: done, and in the answer's place a request for its next turn. The case ended there, its round paid for.
+    models.script("write-tests", [decide("open_session", {}), decide("do", { intent: 'click "Add to cart"' }), done("I need continue walking the remaining steps. Please provide the next tool turn."), decide("assert", { claim: "the cart shows one item" }), decide("close", {}), decide("write_test", { steps: STEPS }), done("written")]);
+    models.script("review-tests", [approve]);
+    const r = await runCli(["write", "--case", "shop-1"], project);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /\n  shop-1 round 1: writer 7 calls, session 3 calls → tests\/dev\/e2e\/shop\.e2e\.ts \(4 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve — fine\nshop-1: written tests\/dev\/e2e\/shop\.e2e\.ts \(/);
+    const said = "done was not taken: the session is still open and no test is written. Go on with the walk's next tool call; where the case cannot be written, close the session and set done with the reason";
+    assert.deepEqual((await transcriptLines()).filter((l) => l.kind === "step").map((l) => l.error), [undefined, undefined, said, undefined, undefined, undefined, undefined]);
+    // A writer that means it says done once more: its answer about the case, as it was before.
+    models.script("write-tests", [decide("open_session", {}), done("the cart cannot be reached"), done("the cart cannot be reached")]);
+    const gaveUp = await runCli(["write", "--case", "shop-1"], project);
+    assert.equal(gaveUp.code, 1, gaveUp.stdout + gaveUp.stderr);
+    assert.match(gaveUp.stdout, /\n  shop-1 round 1: writer 3 calls, session 0 calls, no test written: the writer finished without writing a test \(done\): the cart cannot be reached\nshop-1: failed: /);
+  } finally {
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+  }
+});
+
 test("three revise verdicts leave the test as a test.fixme with the last feedback and mark the case needs-human, and the coverage says that feedback as why", async () => {
   const steps = [{ kind: "goto", value: "/" }, { kind: "expectTitle", value: "Shop" }];
   models.script("write-tests", [decide("write_test", { steps }), done("w1"), decide("write_test", { steps }), done("w2"), decide("write_test", { steps }), done("w3")]);
@@ -1473,7 +1495,7 @@ test("a case whose block already exists is rewritten, not treated as covered: th
 test("the writer's session bounds a looping executor at 8 actions per step, so one bad step costs 8 calls, not 25", async () => {
   const click = { verb: "click", ref: "e2", value: "", reason: "again" };
   models.script("executor", Array.from({ length: 12 }, () => click));
-  models.script("write-tests", [decide("open_session", {}), decide("do", { intent: "add a widget twelve times" }), done("gave up")]);
+  models.script("write-tests", [decide("open_session", {}), decide("do", { intent: "add a widget twelve times" }), decide("close", {}), done("gave up")]);
   const from = models.calls.length;
   const r = await writeGivingUp(["--case", "shop-3"]);
   // The second of the same click is held back once, so seven of the eight answers were clicks the page took.
@@ -2053,7 +2075,7 @@ test("the writer's progress lines redact the account values: a verifier that quo
   await writePlan(join(project, "tests", "plan.md"), next);
   const id = added[0]!.id;
   models.script("verifier", [{ holds: false, evidence: "", reasoning: "the Email field still shows a@b.test" }]);
-  models.script("write-tests", [decide("open_session", {}), decide("assert", { claim: "an error is shown" }), done("could not prove it with a@b.test")]);
+  models.script("write-tests", [decide("open_session", {}), decide("assert", { claim: "an error is shown" }), decide("close", {}), done("could not prove it with a@b.test")]);
   const r = await writeGivingUp(["--case", id]);
   assert.match(r.stderr, /assert failed: assertion failed at step 1 \("an error is shown"\) on desktop: the Email field still shows \[redacted\]/);
   assert.match(r.stdout, /could not prove it with \[redacted\]/);

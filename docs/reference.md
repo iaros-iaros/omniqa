@@ -574,7 +574,10 @@ changed (a written case named again by `--case` keeps its test and its row when 
 session that the product does not take (a `do`, an `assert`, a mail or an admin step, a sign-in, a session that does not open)
 does not end the writer's run: the writer reads why it failed, and after a `do` what the step did on the page before it failed
 and where that left the page, and goes on; nothing of a failed step is recorded. A writer that then ends without a test has the
-last such step beside its own words in the reason (`…; its last failed step: …`). A round in which no session opened is no
+last such step beside its own words in the reason (`…; its last failed step: …`). A writer that says it is done while its
+session is still open and no test is written is told so, once, and goes on with its walk: a model had ended a case in the
+middle of a walk with a request for its next turn. One that says so again has given the case up, as one that had closed
+its session. A round in which no session opened is no
 answer about the case, as a product that is not running leaves it: the case failed and stays planned
 (`the writer opened no session and wrote no test; the last: …`). So it does where two calls in a row that the writer got wrong
 (a `write_test` that was refused, arguments a tool does not take) end its run, and the reason quotes the last of them
@@ -2112,8 +2115,11 @@ page is still doing (`blocked`).
 A recorded `wait` says that the page was working there, and a replay goes by it. The wait itself is over once the network
 is idle, five seconds at most, so a page that has become fast is not waited for. Then, on the web, the element of the next
 action, in that step or in a later one, has three minutes to be there and enabled, and an assert that comes before it has
-as long for its recorded evidence. Where the recording has no wait, an element has `missTimeout`: a broken flow fails as
-fast as it did. On a test's first run on [a further device](#the-devices-of-a-test) an element has `missTimeout` after a
+as long for its recorded evidence. Where the recording has no wait, an element has `missTimeout` to be there: a broken flow
+fails as fast as it did. One that is there and disabled by then has the three minutes to be enabled all the same: the run
+that recorded the click had a model's seconds before it, and a replay has none (a wizard's Create button, disabled until
+its picture is made). What the driver says of a recorded action it could not do is said with its step
+(`not done at step 12 ("click Create and chat"): recorded action 1 click button "Create and chat": … element is not enabled`). On a test's first run on [a further device](#the-devices-of-a-test) an element has `missTimeout` after a
 wait too, as one which that device keeps behind its menu would never come: the step is then planned there, and the executor
 waits where the page is still working.
 
@@ -2309,6 +2315,14 @@ recorded anew.
 
   ```
   note  nothing recorded for step 4 ("two new pictures are shown"): the page showed "Today" while the result was still awaited, …
+  ```
+
+  Nor is a quote recorded that the page says nowhere, in its text or in its table: the verifier read it off the picture (a
+  field's hint, the words in an image), and no replay would find it. The run says so at once, `omniqa write` to its writer
+  at the step:
+
+  ```
+  note  nothing recorded for step 15 ("the message box shows the hint Chat with me..."): the page says "Chat with me..." neither in its text nor in its table …
   ```
 
   A recording an earlier version made of such a quote is replayed as it is: delete the step's entry in the recording file

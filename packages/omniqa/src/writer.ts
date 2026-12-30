@@ -1784,7 +1784,9 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
             const s0 = sessionCalls;
             let run: AgentRun | undefined;
             try {
-              run = await runAgent({ role: "writer", skill, tools: c.type === "api" ? apiTools : e2eTools, input: casePrompt(s, existing, feedback, previous), models: caseModels, transcript, budget: WRITER_BUDGET, maxTokens: WRITER_MAX_TOKENS, product, projects: config.projects, state: await readState(cwd), instructions, log: progress });
+              // A done in the middle of the walk is no answer about the case: a writer that gave a case up had closed its session first, every time.
+              const unfinished = () => (session !== undefined && draft === undefined ? "the session is still open and no test is written. Go on with the walk's next tool call; where the case cannot be written, close the session and set done with the reason" : undefined);
+              run = await runAgent({ role: "writer", skill, tools: c.type === "api" ? apiTools : e2eTools, input: casePrompt(s, existing, feedback, previous), models: caseModels, transcript, budget: WRITER_BUDGET, maxTokens: WRITER_MAX_TOKENS, product, projects: config.projects, state: await readState(cwd), instructions, log: progress, unfinished });
             } finally {
               await closeSession();
               by.session += sessionCalls - s0;

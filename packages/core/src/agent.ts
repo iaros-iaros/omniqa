@@ -249,11 +249,13 @@ export interface Engine {
    */
   replay(action: Action, before?: (rowIn?: RowIn) => Promise<unknown>, step?: string): Promise<Action | void>;
   /**
-   * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action whose
-   * recording waited for the page. Throws ReplayMiss when the element has not come by then; one that is still disabled is left
-   * to `replay`, which says so. An engine without it is not asked, and finds the element in the time it gives any other.
+   * Waits until the element of a recorded action is there and enabled, `ms` at most: asked before the replay of an action on an
+   * element, with the time an element has to come, and with a working page's time where the recording waited for the page or the
+   * element is there and disabled. Throws ReplayMiss when the element has not come by then; one that is still disabled is answered
+   * with false and left to `replay`, which says so. An engine without it is not asked, and finds the element in the time it gives
+   * any other.
    */
-  ready?(action: Action, ms: number): Promise<void>;
+  ready?(action: Action, ms: number): Promise<boolean | void>;
   /**
    * For each recorded action, in order, the `ref` of the row of `snapshot` its element is on the page as it is, as a replay would
    * find it: undefined for an action without an element, where the lookup finds none, and where that element is no row of this
@@ -1582,7 +1584,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
           await comeUp();
           over = await quiet(action.gone?.includes(MOVING) === true ? at : undefined);
         }
-        if (patient && onElement(action) && engine.ready !== undefined) await waiting(ms, async () => engine.ready?.(action, ms));
+        // After a recorded wait the element has the page's time to come. Any other has the miss timeout, as ever, and the page's
+        // time only where it is there and disabled by then: the walk had clicked it enabled, a model's seconds later. A wizard's
+        // Create button is disabled until its picture is made, and a replay's click ended on the driver's "element is not enabled".
+        if (onElement(action) && engine.ready !== undefined && (patient || (await engine.ready(action, missTimeout)) === false)) await waiting(ms, async () => engine.ready?.(action, ms));
         before = PASSIVE.has(action.verb) || action.reaction === "none" ? undefined : await engine.snapshot();
         const placed = action.seen?.by === "place" && (before !== undefined || deny.length > 0);
         const counted = starting && !PASSIVE.has(action.verb);
@@ -1619,6 +1624,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         // The engine says what stopped its action in words of its own; what was refused here is said as it was.
         const err = refused ?? thrown;
         if (err instanceof ReplayMiss || borrowed) return { seen, recorded, miss: { missAt: i, message: (err as Error).message.split("\n")[0] as string } };
+        // What the driver says of an action it could not do names no step, and a test has twenty.
+        if (refused === undefined && thrown instanceof Error) thrown.message = redact(`not done at ${at}: recorded action ${i + 1} ${describeAction(action)}: ${thrown.message}`);
         throw err;
       }
       if (over) busy = false;
@@ -1909,6 +1916,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         snapshot = await engine.snapshot();
         if (counted !== undefined && samePage(seen.page, { seen: (await count()) ?? { counts: {} }, snapshot })) unproven.push(seen.page);
       }
+      /** The page the verifier's answer is of: its quote is one of that page, whatever is seen again below. */
+      const judged = seen.page.snapshot;
       let proof: Appeared | undefined;
       /** What the pages said that stood still between the step and the result, where the verifier showed where the result is. */
       let meanwhile: string[] = [];
@@ -1961,7 +1970,6 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
       if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is gone`} and the claim no longer holds: ${early}${v.reasoning}`));
       if (!v.holds) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}`));
-      // ponytail: evidence the model misquoted is stored as is; the next run re-verifies instead of replaying. Validate against snapshot.text if that costs too much.
       const evidence = redact(v.evidence);
       // Replay off: the recording keeps what its first walk quoted. A result that is another one on every run was written back on every run, and omniqa test --persist committed it or opened a pull request each time.
       // A proof that stands (`shown`) is not written again either, with replay on or off.
@@ -1974,9 +1982,14 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // before the result on a test's first run (`arrived`) stays, for a later run to pass on: the line says which. An entry that
       // says "no proof" and is not waited for, if such an assert is kept as it is.
       const waited = writes && proof === undefined && [...denied.map(({ page }) => saidOn(page.snapshot)), ...meanwhile].some(quoted(evidence));
-      if (writes && !waited) await store.set(title, key, { claim, evidence });
+      // A quote the page the verifier judged says nowhere, in its text or its table, was read off the picture (a field's hint,
+      // the words in an image) or misquoted: no replay finds it. A test's first run asked the verifier again, and its reviewer
+      // sent the test back for that a round of the writer later. It is not recorded, and the run says so at once.
+      const unsaid = writes && !waited && proof === undefined && !quoted(evidence)(saidOn(judged));
+      if (writes && !waited && !unsaid) await store.set(title, key, { claim, evidence });
+      if (unsaid) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page says ${JSON.stringify(evidence)} neither in its text nor in its table (a picture's words, a field's hint), so no replay finds it and every run asks the model: word the claim for what the page says in words`));
       if (waited) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page showed ${JSON.stringify(evidence)} while the result was still awaited, and a replay would pass on those words without it; ${arrived === undefined ? "every run asks the model, until the claim names" : "what is recorded came before the result on this run and stays, so a later run passes on it: word the claim for"} what the page shows only once the result is there`));
-      if (recorded !== undefined && replayOn && !shown && !waited) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
+      if (recorded !== undefined && replayOn && !shown && !waited && !unsaid) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
       else report(`omniqa: verified ${where(n, claim)}: ${describeEvidence(evidence)} (${cost()})`);
       onProduction(n, claim);
     },
