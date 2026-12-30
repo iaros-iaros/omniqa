@@ -385,7 +385,7 @@ For each P0 case the writer walks the flow once in a browser session (so the ste
 `tests/<tier>/e2e/<suite>.e2e.ts` (an API case into `tests/<tier>/api/<suite>.api.ts`), the folder of its tier (`dev` or `prod`) and its kind, with the tags of its row, runs it once, and the reviewer judges it. An API test
 asserts the status, the content type and the top-level keys the request returned (for an error answer also the error's text),
 never a whole body. When the budget is reached the run stops cleanly: the cases it finished stay written, the one it was on
-stays `planned`, and the next `omniqa write` picks up where it stopped.
+stays `planned`, and the next `omniqa write` picks up where it stopped (from the draft the reviewer had judged by then, kept as a `test.fixme`, where there is one).
 
 On the last run, in 315 seconds:
 

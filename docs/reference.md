@@ -585,8 +585,11 @@ are counted in the run's budget and not in this cap: a draft whose first run pas
 calls the budget has left and no more: at the call past them it ends, and the run stops as it does in a round. A round that reaches the
 cap ends the case, `needs-human` with the last draft the reviewer judged, or, before any review, with none
 (`needs a human: round 1 reached its cap of 160 model calls (no test, …)`), and the run goes on to the next case. When the budget is reached the run stops cleanly with the summary of what was
-written (exit 1) and the next run picks up the remaining cases: the case it stopped in keeps its plan row `planned`, its
-unapproved draft block and recording are restored to what they were, and `state.json` notes the stop (`tests.lastStop`). The
+written (exit 1) and the next run picks up the remaining cases: the case it stopped in keeps its plan row `planned`,
+and `state.json` notes the stop (`tests.lastStop`). A draft of it the reviewer had judged by then stays for that run to go on from, a `test.fixme` under the stop and the reviewer's
+feedback, with its recording (`shop-9: the draft the reviewer judged stays in tests/dev/e2e/shop.e2e.ts as a test.fixme under its feedback, with its recording (the budget stopped the case in round 2)`;
+a row that said `needs-human` names that draft, and `omniqa status` its reason). A draft no review had judged is taken back, its block and recording restored to what they
+were, and so is the judged draft of a written case named again by `--case`: that case keeps the test that was approved. The
 summary's model calls are said by who asked (`writer`, `sessions`, `first runs`, `reviewer`), those of the case the run stopped in too. A
 provider answering HTTP 402 (no credit left) stops the run the same way at the first occurrence, naming the provider. So
 does a provider that cannot be reached: a model call whose connection fails is tried three times (2 s and 4 s apart, as
