@@ -539,8 +539,9 @@ as the case states it, typed as `do` steps when no password is involved: a seede
 error the page shows; for an account that signs in with a one-time code it types a wrong code of the code's shape; a `signUp` step creates a throwaway account through the `signUp` fixture from the sign-up spec
 `write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on; an `admin` step runs an action of `.omniqa/admin.ts` on that account, and a `loginAgain` or `loginRefused` step signs it in again: [admin actions](#admin-actions)), no selectors and no sleeps (an assert on a result the product makes carries the `timeout` the session's assert was given: [an assert that waits](#what-the-executor-sees)); the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
 test repeats verbatim, so the first run replays them for free. A walk's steps stay recorded where the writer opened a session again after it, to try
-a step once more or to write the test in: a step is taken from the last session that recorded it at its place in its words, and `close` says which
-earlier ones are kept. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
+a step once more or to write the test in: a step of the test is taken from the last session that walked it in the same words, a session's steps in
+the order it walked them and whatever the step's place in the test (a test leaves out a step its walk made, an assert tried in other words first,
+or has one more, which only a later session walked), and `close` says which earlier ones are kept. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
 a title that already exists in another test file, a second `goto`, a `do` the session walked as a navigation to an address
 (the session's `do` says so as soon as it has walked one, before the rest of the flow is walked) and an `expectUrl` that is not a path or a path prefix (`/` renders as `toHaveURL((url) => url.pathname === "/")`), a step
 that quotes an account value or an env value the config names (the evidence the session, the first run and heals record has
@@ -565,7 +566,7 @@ can say (the e2e step kinds; for an API test the status, the content type, the t
 answer, `values`) and every revise must fit it; a case whose title promises more (no console errors, network timing, the
 body of a successful HTML answer) gets a revise verdict with `needsHuman`, which ends the rounds at once. `withReview` runs
 up to three rounds, each revise round letting the writer edit the test (the feedback and the previous test in its prompt)
-and rerun; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
+and rerun, and the reviewer of a new test is told from the second round on what the rounds before sent back, none of which it asks for again; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
 in the plan and wraps the test in `test.fixme` with the reviewer's last feedback as a comment. A later round that ends
 without a test (the writer wrote none, or the round reached its cap) keeps the last draft the reviewer judged the same way,
 its comment saying why the rounds ended and what the reviewer asked (the file and its recording as that draft's first run left
