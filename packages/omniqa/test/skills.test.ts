@@ -129,6 +129,13 @@ test("a result that is another one on every run is claimed as having come, never
   assert.match(review, /a rewrite cannot help: [^\n]*Nor can it help where, in a test that later runs replay, an assert with a `timeout` on a generated result has only a quote of that result for evidence: [^\n]*`needsHuman` is true[^\n]*into `noReplay` in `\.omniqa\/product\.yaml`[^\n]*on every run\. [^\n]*Otherwise `needsHuman` is false\.\n/);
 });
 
+test("the writer and the reviewer know a claim that counts its results: the number is said in the claim, the proof is that so many came, and a proof of one under such a claim proves the first alone", async () => {
+  const anew = /\n- A result the product makes anew on every run [^\n]*/.exec(await loadSkill("write-tests"))?.[0] ?? "";
+  assert.match(anew, /Where the case counts its results \(a batch of four pictures\), say the number in the claim \(`four new pictures appeared in the gallery`\): the answer is then `appeared: 4 × img picture`, and a later run waits for all four\./);
+  const assertions = /\n- Assertions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
+  assert.match(assertions, /A claim that counts its results \(`four new pictures appeared`\) is proven by as many, `appeared: 4 × img picture`; `appeared: 1 ×` under such a claim proves the first of them alone: ask for a claim that says the number plainly\./);
+});
+
 test("a login step is asked only for an account product.yaml has; a sign-in the case states for any other actor is typed, and a step is phrased so the next run can repeat it (a product signing in by phone and one-time code lost five passing tests to the reviewer, a sixth to a booked time slot)", async () => {
   const preconditions = /\n- Preconditions: [^\n]*/.exec(await loadSkill("review-tests"))?.[0] ?? "";
   assert.match(preconditions, /an account of product\.yaml \(the facts list them\) is honoured by a `login` step/);
