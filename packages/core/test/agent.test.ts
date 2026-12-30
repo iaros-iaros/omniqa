@@ -535,6 +535,23 @@ test("assert records the evidence the model quoted", async () => {
   assert.match(a.calls[0]!.request.prompt, /Claim: the cart shows one item/);
 });
 
+test("an assert whose evidence the page says nowhere records nothing and says so at once: the verifier read it off the picture, and no replay would find it", async () => {
+  // A chat's message box showed its hint in the picture alone. The quote was recorded, the test's first run found it on no page
+  // and asked the verifier again, and the test's reviewer sent the test back for it a round of the writer later.
+  const HINT = "the message box shows the hint Chat with me...";
+  const a = agentWith({ pages: [page([el("e1", "textbox", "")], "Ada\nHello there")], script: { executor: [{ holds: true, evidence: "Chat with me...", reasoning: "the box shows its hint" }] } });
+  await a.agent.assert(HINT);
+  assert.equal(a.data.t, undefined);
+  assert.deepEqual(a.reports, [
+    `omniqa: nothing recorded for step 1 ("${HINT}"): the page says "Chat with me..." neither in its text nor in its table (a picture's words, a field's hint), so no replay finds it and every run asks the model: word the claim for what the page says in words`,
+    `omniqa: verified step 1 ("${HINT}"): "Chat with me..." (1 model call)`,
+  ]);
+  // What a row of the table says is on the page.
+  const named = agentWith({ pages: [page([el("e1", "textbox", "Chat with me...")], "Ada\nHello there")], script: { executor: [{ holds: true, evidence: "Chat with me...", reasoning: "the box shows its hint" }] } });
+  await named.agent.assert(HINT);
+  assert.deepEqual(named.data.t![stepKey(0, HINT)], { claim: HINT, evidence: "Chat with me..." });
+});
+
 test("assert fails with the model's reasoning when the claim does not hold", async () => {
   const a = agentWith({ pages: [page([], "Cart: 0 items")], script: { executor: [{ holds: false, evidence: "", reasoning: "the cart is empty" }] } });
   await assert.rejects(a.agent.assert(CLAIM), /assertion failed at step 1.*the cart is empty/);

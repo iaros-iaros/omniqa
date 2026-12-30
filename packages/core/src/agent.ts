@@ -1916,6 +1916,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         snapshot = await engine.snapshot();
         if (counted !== undefined && samePage(seen.page, { seen: (await count()) ?? { counts: {} }, snapshot })) unproven.push(seen.page);
       }
+      /** The page the verifier's answer is of: its quote is one of that page, whatever is seen again below. */
+      const judged = seen.page.snapshot;
       let proof: Appeared | undefined;
       /** What the pages said that stood still between the step and the result, where the verifier showed where the result is. */
       let meanwhile: string[] = [];
@@ -1968,7 +1970,6 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
       if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is gone`} and the claim no longer holds: ${early}${v.reasoning}`));
       if (!v.holds) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}`));
-      // ponytail: evidence the model misquoted is stored as is; the next run re-verifies instead of replaying. Validate against snapshot.text if that costs too much.
       const evidence = redact(v.evidence);
       // Replay off: the recording keeps what its first walk quoted. A result that is another one on every run was written back on every run, and omniqa test --persist committed it or opened a pull request each time.
       // A proof that stands (`shown`) is not written again either, with replay on or off.
@@ -1981,9 +1982,14 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // before the result on a test's first run (`arrived`) stays, for a later run to pass on: the line says which. An entry that
       // says "no proof" and is not waited for, if such an assert is kept as it is.
       const waited = writes && proof === undefined && [...denied.map(({ page }) => saidOn(page.snapshot)), ...meanwhile].some(quoted(evidence));
-      if (writes && !waited) await store.set(title, key, { claim, evidence });
+      // A quote the page the verifier judged says nowhere, in its text or its table, was read off the picture (a field's hint,
+      // the words in an image) or misquoted: no replay finds it. A test's first run asked the verifier again, and its reviewer
+      // sent the test back for that a round of the writer later. It is not recorded, and the run says so at once.
+      const unsaid = writes && !waited && proof === undefined && !quoted(evidence)(saidOn(judged));
+      if (writes && !waited && !unsaid) await store.set(title, key, { claim, evidence });
+      if (unsaid) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page says ${JSON.stringify(evidence)} neither in its text nor in its table (a picture's words, a field's hint), so no replay finds it and every run asks the model: word the claim for what the page says in words`));
       if (waited) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page showed ${JSON.stringify(evidence)} while the result was still awaited, and a replay would pass on those words without it; ${arrived === undefined ? "every run asks the model, until the claim names" : "what is recorded came before the result on this run and stays, so a later run passes on it: word the claim for"} what the page shows only once the result is there`));
-      if (recorded !== undefined && replayOn && !shown && !waited) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
+      if (recorded !== undefined && replayOn && !shown && !waited && !unsaid) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
       else report(`omniqa: verified ${where(n, claim)}: ${describeEvidence(evidence)} (${cost()})`);
       onProduction(n, claim);
     },
