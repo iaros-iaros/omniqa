@@ -1,5 +1,18 @@
 # omniqa
 
+## 0.45.13
+
+### Patch Changes
+
+- 32f8545: Five faults a real product's chat and checkout showed in `omniqa write`: an assert with a `timeout` records that a picture appeared also where the page shows it inside a control (a thumbnail in a button that opens it) and it was there by the time the assert first looked; a walk's steps stay recorded for `write_test` where the writer opened a session again after it (the test was written with no step recorded, and its first run asked the model at every one); a screenshot taken while the page goes elsewhere is taken again, where the driver's word for it ended the test; a quote the verifier put together from several places of the page is recorded as its parts, where nothing was recorded and every run asked the model; and what a failed step quotes of an element that lies over another is cut before an address's query, where a frame's address with its session's token was kept in `.omniqa/state.json`.
+- 60cf632: Three more faults of `omniqa write` from the same real product: a walked step keeps its recording where the test has it at another place than the walk (after an assert the walk tried in other words first, or after a step only a later round walked; every step from there on was written unrecorded, and its first run asked the model at each), and the reviewer of a new test is told what the case's earlier rounds sent back (one round sent back two clicks that changed nothing, the next asked for those clicks, and the case's calls were spent). A reviewer that sends a test back names every step that must change in that one answer (one named the same fault at one step in round 1 and at another in round 2, and the third round ran out).
+- @omniqa/browser@0.45.13
+  - @omniqa/core@0.45.13
+  - @omniqa/device@0.45.13
+  - @omniqa/github@0.45.13
+  - @omniqa/gitlab@0.45.13
+  - @omniqa/web@0.45.13
+
 ## 0.45.12
 
 ### Patch Changes
