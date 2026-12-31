@@ -456,6 +456,42 @@ test("a recording an earlier version made by locators is converted by the run th
   await gitIn(dir, "push", "-q", "origin", "feature");
 });
 
+test("a step taken out of a test by hand, and put back, costs no model call and needs no exploring: the step after it finds its recording a place away, the run says so, and a run that persists commits the file with that line", async () => {
+  const spec = join(dir, "tests", "shop.e2e.ts");
+  const [asked, kept] = [(await calls()).length, await recording()];
+  const edited = async (source: string, why: string): Promise<void> => {
+    await writeFile(spec, source);
+    await gitIn(dir, "commit", "-q", "-m", why, "tests/shop.e2e.ts");
+    await gitIn(dir, "push", "-q", "origin", "feature");
+  };
+  // The check of the cart is taken out: the click on Checkout is the test's second step now, and was recorded as its third.
+  await edited(SPEC.replace('  await agent.assert("the cart shows one item");\n', ""), "test: the cart is not checked");
+  const out = await run("--env", "staging", "--persist");
+  assert.equal(out.code, 0, out.stdout + out.stderr);
+  assert.equal((await calls()).length, asked, "a model may be asked on staging, and none was");
+  assert.match(out.stdout, /\n {9}note {2}moved step 2 \("click \\"Checkout\\""\) on desktop: it was recorded as step 3; no model\n {15}was asked\n/);
+  const steps = Object.entries((JSON.parse(await recording()) as Record<string, Record<string, { claim?: string }>>)["buyer can check out"]!);
+  assert.deepEqual(steps.map(([key, step]) => `${key.slice(0, 2)}${step.claim ?? " a step"}`), ["0: a step", "1:the cart shows one item", "1: a step"], "the recording of the step that is gone stays");
+  assert.match(await gitIn(dir, "log", "-1", "--format=%B"), /^test: record 1 recording\n\nomniqa test: 1 passed, 0 failed, 0 flaky, 0 skipped in [\d.]+ s\n\nomniqa: moved step 2 \("click \\"Checkout\\""\) on desktop: it was recorded as step 3; no model was asked\n?$/);
+  // Put back, the check finds its recording where it stayed, and the click moves on again: the file is as it was. On production, where nothing is explored.
+  await edited(SPEC, "test: the cart is checked again");
+  const back = await run("--env", "production");
+  assert.equal(back.code, 0, back.stdout + back.stderr);
+  assert.equal((await calls()).length, asked);
+  assert.match(back.stdout, /\n {9}note {2}moved step 3 \("click \\"Checkout\\""\) on desktop: it was recorded as step 2; no model\n {15}was asked\n/);
+  assert.equal(await recording(), kept);
+  // Moved once: the next run has nothing to say, and commits the file the run before it left.
+  const again = await run("--env", "staging", "--persist");
+  assert.equal(again.code, 0, again.stdout + again.stderr);
+  assert.doesNotMatch(again.stdout, /moved/);
+  assert.match(again.stdout + again.stderr, /omniqa persist: committed [0-9a-f]{7} on feature/);
+  // The tests below find a committed coverage of an earlier day, as the test above left it.
+  const coverage = join(dir, "tests", "coverage.md");
+  await writeFile(coverage, (await readFile(coverage, "utf8")).replace(/^- date: .*$/m, "- date: 2000-01-01"));
+  await gitIn(dir, "commit", "-q", "-m", "chore: the coverage of an earlier run", "tests/coverage.md");
+  await gitIn(dir, "push", "-q", "origin", "feature");
+});
+
 test("a group's run (omniqa test --group) commits what it healed with the refreshed coverage, under a title that names the group; in CI, where another group's job pushed first, its commit is made again on that one with the coverage written again", async () => {
   const [head, kept] = [await gitIn(dir, "rev-parse", "HEAD"), await recording()];
   const remote = await gitIn(dir, "remote", "get-url", "origin");
