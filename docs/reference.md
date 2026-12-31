@@ -1990,7 +1990,15 @@ behaviour change, and it is a regression unless the deploy's commits explain it.
 checked: `address` against `screen` is not compared, and a reaction where `none` was recorded changes nothing.
 
 On an agentic run the executor is told after each action what it changed (`Last action: nothing on the page changed`),
-and never reaches a step's goal another way when the control the step names did nothing.
+and never reaches a step's goal another way when the control the step names did nothing. Where the address stayed and the
+screen changed, it is also told what the action took off the screen and put on it: the rows of its table that went and
+that came, each kind once with how many of it, and the lines of the visible text no such row says, eight a side at most;
+and whether the element the action was done on went with them
+(`Gone from it, with the element the action was done on: button "Close", 12 × clickable "00:05 Reel"; and the words "Choose media". New on it: clickable "00:05".`).
+The model reads the page only as it is when it is asked: told no more than that the screen had changed, it took a list
+of the page behind a picker its click had closed for the picker's own, and clicked that one's first item too. A row
+whose state alone changed (a box ticked, a field filled) is in neither list, and nothing of this is said after a scroll
+or a wait.
 
 A recording written before reactions were kept is filled in by the first run in which its step passes
 (`recorded  the reactions of step 1` under the test), and a persisting run commits it as it commits a first recording. The
