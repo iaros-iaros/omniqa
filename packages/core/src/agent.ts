@@ -665,6 +665,47 @@ function quoted(evidence: string): (said: string) => boolean {
 }
 
 /**
+ * A verifier's quote as a replay finds it. One it put together from several places of the page (a dialog's heading, its buttons
+ * and its note: joined by a dash or by nothing at all, a part in quote marks) is on no page as it stands: nothing was recorded
+ * of such an assert, its writer was told to word the claim for what the page says, which it did, and every run asked the model.
+ * It is kept as its parts, one a line, each found as a quote is. A part ends where the quote marks it, and elsewhere after two
+ * words at least, so that words which stand apart on the page are no quote of it. A quote the page says as it stands stays as it
+ * is, and so does one with a part the page does not say, which is then on no page.
+ */
+function parted(evidence: string, said: string): string {
+  const says = (quote: string): boolean => quoted(quote)(said);
+  if (says(evidence)) return evidence;
+  const parts: string[] = [];
+  for (const line of evidence.split(/\n|; /).filter((one) => one.trim() !== "")) {
+    if (says(line)) parts.push(line.trim());
+    else {
+      for (const part of line.split(/ [—–-] |\[?(?:…|\.{3,})\]?/).map((one) => normalizeText(one).replace(/^["“”]+|["“”]+$/g, "")).filter((one) => one !== "")) {
+        const found = says(part) ? [part] : runs(part, said);
+        if (found === undefined) return evidence;
+        parts.push(...found);
+      }
+    }
+  }
+  return parts.join("\n");
+}
+
+/** `quote` cut into runs of two words at least that `said` holds, the last of them as long as it can be; none where it cannot be cut so. */
+function runs(quote: string, said: string): string[] | undefined {
+  const words = quote.split(" ");
+  // Where a run can end, with where the longest run that ends there starts.
+  const from = new Map([[0, 0]]);
+  for (let i = 0; i < words.length; i++) {
+    if (!from.has(i)) continue;
+    // A run the page does not say is not said with a word more either.
+    for (let j = i + 2; j <= words.length && said.includes(words.slice(i, j).join(" ")); j++) if (!from.has(j)) from.set(j, i);
+  }
+  if (!from.has(words.length)) return undefined;
+  const cut: string[] = [];
+  for (let end = words.length; end > 0; end = from.get(end) as number) cut.unshift(words.slice(from.get(end) as number, end).join(" "));
+  return cut;
+}
+
+/**
  * The words in what a verifier quoted of a page that is still working: its lines without their numbers (a percentage, the seconds
  * left: another at every look) and without the dots around them, and none of fewer than four letters, which any page says somewhere.
  */
@@ -1970,7 +2011,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // Redacted like a step's failure: the verifier's words quote what the page shows, and the error reaches state.json, a CI annotation and a sync's commit text.
       if (!v.holds && recorded !== undefined && !shown) throw new Error(redact(`behavior changed at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is gone`} and the claim no longer holds: ${early}${v.reasoning}`));
       if (!v.holds) throw new Error(redact(`assertion failed at ${where(n, claim)}: ${early}${v.reasoning}`));
-      const evidence = redact(v.evidence);
+      const evidence = proof === undefined ? parted(redact(v.evidence), saidOn(judged)) : redact(v.evidence);
       // Replay off: the recording keeps what its first walk quoted. A result that is another one on every run was written back on every run, and omniqa test --persist committed it or opened a pull request each time.
       // A proof that stands (`shown`) is not written again either, with replay on or off.
       const writes = recorded === undefined || (replayOn && !shown);

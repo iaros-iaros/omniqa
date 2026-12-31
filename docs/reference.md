@@ -538,7 +538,10 @@ as the case states it, typed as `do` steps when no password is involved: a seede
 (a `wrongPassword` step signs in with a wrong one through `logIn(account, { password, expect: "failure" })`, which returns the
 error the page shows; for an account that signs in with a one-time code it types a wrong code of the code's shape; a `signUp` step creates a throwaway account through the `signUp` fixture from the sign-up spec
 `write_signup` puts into `tests/<tier>/api/_auth.ts`, where mutations are on; an `admin` step runs an action of `.omniqa/admin.ts` on that account, and a `loginAgain` or `loginRefused` step signs it in again: [admin actions](#admin-actions)), no selectors and no sleeps (an assert on a result the product makes carries the `timeout` the session's assert was given: [an assert that waits](#what-the-executor-sees)); the session's recording is carried into `tests/__recordings__/<tier>/e2e/<suite>.json` for the steps the
-test repeats verbatim, so the first run replays them for free. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
+test repeats verbatim, so the first run replays them for free. A walk's steps stay recorded where the writer opened a session again after it, to try
+a step once more or to write the test in: a step of the test is taken from the last session that walked it in the same words, a session's steps in
+the order it walked them and whatever the step's place in the test (a test leaves out a step its walk made, an assert tried in other words first,
+or has one more, which only a later session walked), and `close` says which earlier ones are kept. `write_test` checks the file parses (as Bun reads TypeScript, never running it), refuses
 a title that already exists in another test file, a second `goto`, a `do` the session walked as a navigation to an address
 (the session's `do` says so as soon as it has walked one, before the rest of the flow is walked) and an `expectUrl` that is not a path or a path prefix (`/` renders as `toHaveURL((url) => url.pathname === "/")`), a step
 that quotes an account value or an env value the config names (the evidence the session, the first run and heals record has
@@ -563,7 +566,7 @@ can say (the e2e step kinds; for an API test the status, the content type, the t
 answer, `values`) and every revise must fit it; a case whose title promises more (no console errors, network timing, the
 body of a successful HTML answer) gets a revise verdict with `needsHuman`, which ends the rounds at once. `withReview` runs
 up to three rounds, each revise round letting the writer edit the test (the feedback and the previous test in its prompt)
-and rerun; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
+and rerun, and the reviewer of a new test is told from the second round on what the rounds before sent back, none of which it asks for again; a revise verdict names every step that must change in its one answer, a fault that holds for several steps for each of them; exhaustion, or a `needsHuman` verdict (every reviewer of the loop may answer it), marks the case `needs-human`
 in the plan and wraps the test in `test.fixme` with the reviewer's last feedback as a comment. A later round that ends
 without a test (the writer wrote none, or the round reached its cap) keeps the last draft the reviewer judged the same way,
 its comment saying why the rounds ended and what the reviewer asked (the file and its recording as that draft's first run left
@@ -2018,7 +2021,8 @@ executor reads tells the thumbs-up from the speaker beside it. A row that reads 
 
 On the web the screenshot is taken again until two in a row are the same picture, for a second and a half at
 most, and the table is read again where it moved: a page in the middle of a transition (one step of a form sliding out for the next) is painted as it
-was while its elements are the new ones already, and a model shown that picture answers for the old page. An action on an element (`click`, `fill`, `select`, `check`, `upload`, and `press` with a ref) also names the point
+was while its elements are the new ones already, and a model shown that picture answers for the old page. A screenshot taken at the
+moment the page goes elsewhere by itself (a checkout sends it back) is taken again on the next document. An action on an element (`click`, `fill`, `select`, `check`, `upload`, and `press` with a ref) also names the point
 where the model sees the element in the screenshot, and the engine confirms on the live page that a click there lands on that
 element before anything runs. A `check` leaves a box that is checked as it is, else clicks it, and reads its state again only
 where the element is still on the page: a form that swaps a chosen option for its summary has taken the radio away. On the web the table and the text hold what the page's iframes show too, those of another site
@@ -2071,7 +2075,9 @@ the screenshot does not show (behind a dialog, covered, cut off) proves no claim
 attributes (a field's value, a checkbox's state, a link's target, a label) still count. The evidence it records is still
 a text quote, so a replayed assert matches text without a model (an assert with a `timeout` records that its result came,
 as below). A quote the verifier left words out of (`Order 1042 … is on its way`, `[...]`) is matched by the words on both
-sides of the ellipsis, which no page writes there. A confirmed action records [what a user sees of its element](#how-a-recording-names-an-element), and a replay
+sides of the ellipsis, which no page writes there. One it put together from several places of the page (a dialog's heading, its buttons and its
+note: joined by a dash or by nothing at all, a part in quote marks) is recorded as its parts, one a line, each of two words at least where
+nothing marks its end; a replay looks for a recorded quote as it stands. A confirmed action records [what a user sees of its element](#how-a-recording-names-an-element), and a replay
 takes no screenshot. Where an element's words hold an account's
 value or a secret (a link that reads `Sign out demo@…`), the recording keeps a gap there, `[redacted]`, in its words and in
 the words kept around it (its heading, its neighbours, the words beside it): a replay matches the words around the gap,
@@ -2119,7 +2125,9 @@ as long for its recorded evidence. Where the recording has no wait, an element h
 fails as fast as it did. One that is there and disabled by then has the three minutes to be enabled all the same: the run
 that recorded the click had a model's seconds before it, and a replay has none (a wizard's Create button, disabled until
 its picture is made). What the driver says of a recorded action it could not do is said with its step
-(`not done at step 12 ("click Create and chat"): recorded action 1 click button "Create and chat": … element is not enabled`). On a test's first run on [a further device](#the-devices-of-a-test) an element has `missTimeout` after a
+(`not done at step 12 ("click Create and chat"): recorded action 1 click button "Create and chat": … element is not enabled`). Of an element the driver quotes there (what lies over the action's own) an
+attribute is kept for 60 characters and an address up to its query: a frame's address is one visit's parameters, a session's token among them, and
+the line is kept with the failure in `.omniqa/state.json`. On a test's first run on [a further device](#the-devices-of-a-test) an element has `missTimeout` after a
 wait too, as one which that device keeps behind its menu would never come: the step is then planned there, and the executor
 waits where the page is still working.
 
@@ -2297,6 +2305,9 @@ recorded anew.
   (`appeared: 2 × div words left`).
 - A block on a side counts as one `across` as well, and one `across` as one on either side: a bubble is as wide as its row
   on a narrow screen and for a long reply, and a proof recorded on a wide screen holds there.
+- A picture is one that came wherever the page shows it, inside a control as well: a thumbnail in a button that opens the
+  picture is the result, and is recorded as one also where it was there by the time the assert first looked. What a control
+  reads is its label, and says nothing of a result.
 - What keeps moving is what the browser animates without end (a CSS animation, the Web Animations API). A loader that a
   script moves, or an animated image, is not seen moving, and nothing of it is recorded.
 - A recording an earlier version made names the block by its markup (`appeared: 1 × div.reply; gone: div.typing`). It is

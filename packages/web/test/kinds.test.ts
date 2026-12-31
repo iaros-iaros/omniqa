@@ -28,6 +28,10 @@ async function shown(html: string, testIdAttribute = "data-testid"): Promise<{ p
 
 /** A picture of one pixel, which loads with its page. */
 const GIF = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+/** Another picture of one pixel, from another address. */
+const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+/** A list's row with a thumbnail in a button that opens its picture. */
+const thumb = (id: string, src: string) => `<div class="row" id="${id}"><button><img width="64" height="64" src="${src}"></button></div>`;
 /** How the pages of these tests look: a row a message, its words in a filled bubble at the row's left or, of one's own, at its right; dots that pulse while a reply is on its way. */
 const STYLE = `<style>
 body { margin: 0; width: 800px; font: 16px/1.5 sans-serif }
@@ -181,6 +185,30 @@ test("what came since a look is an element the page did not render then, or one 
   assert.deepEqual(await at("#list .row:nth-child(2) .bubble"), [], "nothing at the row that was there came");
 });
 
+test("a picture a control shows (a thumbnail in a button that opens it) is told since when it is shown, as a picture is anywhere: a point on it names it with that look; the control drawn again with the picture it showed has not come, and a control's words say nothing of a result, as ever", async () => {
+  const { page, kinds } = await shown(`${STYLE}<div id="list">${thumb("old", GIF)}</div>`);
+  const loaded = (css: string) => page.locator(css).evaluate((img: HTMLImageElement) => img.decode());
+  await loaded("#old img");
+  const first = await kinds();
+  await page.evaluate((html: string) => (document.querySelector("#list") as Element).insertAdjacentHTML("beforeend", html), `${thumb("new", PNG)}<div class="row" id="label"><button>Open it</button></div>`);
+  await loaded("#new img");
+  const then = await kinds(undefined, { since: first.look });
+  assert.equal(then.came?.["img picture"], 1);
+  // A look later the picture has been there since the look that found it: the pages before that one waited for it.
+  await kinds(undefined, { since: first.look });
+  const on = await kinds(await middleOf(page, "#new img"), { since: first.look });
+  assert.deepEqual([on.at?.slice(0, 2), on.changed], [[{ kind: "img picture", from: then.look }, { kind: "button picture filled", from: then.look }], then.look]);
+  const label = await kinds(await middleOf(page, "#label button"), { since: first.look });
+  assert.deepEqual([label.at?.[0], label.changed], [{ kind: "button words filled", from: 0 }, 0], "what a button reads is its label");
+  // The row made anew, as a page does that draws its list again: its button is another element and shows the picture the page showed.
+  await page.evaluate(() => {
+    const row = document.querySelector("#old") as Element;
+    row.innerHTML = `${row.innerHTML}`;
+  });
+  await loaded("#old img");
+  assert.equal((await kinds(undefined, { since: first.look })).came?.["img picture"], 1, "the one that came, and not the one drawn again");
+});
+
 test("a point in a shadow root names the blocks of the root, its host and the ones around the host, and a slotted element where it is shown; a slot has no box, and is no block", async () => {
   const { page, kinds } = await shown('<style>body { margin: 0 }</style><section class="feed"><x-card><b class="words" style="display:block;height:40px">Hello</b></x-card></section>');
   await page.evaluate(() => {
@@ -258,6 +286,53 @@ test("a reply is recorded as having come, by no word of it and by nothing of its
   assert.deepEqual(await run("Sorry, we are closed today and tomorrow", 60_000), []);
   await assert.rejects(run(undefined, 5_000), /^Error: recording stale at step 2 \("a reply to the message appeared"\): no new div words left came within 5 s; run with --heal or --allow-explore staging$/);
   assert.deepEqual(data.t![stepKey(1, REPLY)], { claim: REPLY, evidence });
+});
+
+const ASK = "ask for a picture";
+const CAME = "one new picture appeared in the chat";
+/** The chat with an earlier picture in it and a button that asks for one: the sent message and the dots at once, and `ms` later a picture in their place, in a button that opens it, as the earlier one is. */
+const picturing = (ms?: number) => `<!doctype html><title>Chat</title>${CHAT.replace("</div></div></div></main>", `</div></div><div class="row"><div class="bubble"><button class="thumb"><img width="120" height="120" src="${GIF}"></button></div></div></div></main>`)}<button id="ask">Ask</button>
+<script>
+document.querySelector("#ask").onclick = () => { send(); ${ms === undefined ? "" : `setTimeout(() => reply('<button class="thumb"><img width="120" height="120" src="${PNG}"></button>'), ${ms});`} };
+</script>`;
+
+test("a picture that a control shows and that is there when its assert first looks (the step before it took as long as the picture) is recorded as having come, by nothing of its markup and with no quote, and a later run passes by that with no model call; a run without a picture fails and says what did not come", async () => {
+  const data: Record<string, Record<string, Entry>> = { t: { [stepKey(0, ASK)]: { intent: ASK, actions: [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Ask" }], fingerprint: { tag: "button", text: "Ask" }, reaction: "screen" }] } } };
+  const store: RecordingStore = { get: (t, k) => data[t]?.[k], at: (t, i) => Object.entries(data[t] ?? {}).flatMap(([k, entry]) => (k.startsWith(`${i}:`) ? [entry] : [])), async set(t, k, e) { (data[t] ??= {})[k] = e; } };
+  /** One run of the two steps on a chat whose picture takes `ms`, the assert `gap` ms after its step; without a verifier a model that is asked fails the run. */
+  const run = async (ms: number | undefined, gap: number, timeout: number, verifier?: (page: PageLike, request: ModelRequest) => Promise<unknown>) => {
+    const page = await browser.newPage();
+    await page.setContent(picturing(ms));
+    await page.locator(".thumb img").evaluate((img: HTMLImageElement) => img.decode());
+    const reports: string[] = [];
+    const agent = createAgent({
+      engine: createWebEngine(page, { testIdAttribute: "data-testid", rootDir: "/" }),
+      models: { complete: async <T>(_role: string, request: ModelRequest) => (verifier === undefined ? Promise.reject(new Error("a cached run asks no model")) : ((await verifier(page, request)) as T)) },
+      store,
+      title: "t",
+      environment: "staging",
+      explore: verifier !== undefined,
+      stillTime: 600,
+      report: (m) => reports.push(m),
+    });
+    await agent.do(ASK);
+    await new Promise((resolve) => setTimeout(resolve, gap));
+    await agent.assert(CAME, { timeout });
+    return reports;
+  };
+  let asked = 0;
+  // A picture has no words to quote: the verifier says that it is there, and where.
+  const reports = await run(500, 2_000, 60_000, async (page, { prompt }) => {
+    asked++;
+    const scale = Number(/^Screenshot: (\d+) × \d+ pixels$/m.exec(prompt)?.[1]) / (await page.evaluate(() => window.innerWidth));
+    const { x, y } = await middleOf(page, ".answer img");
+    return { holds: true, pending: false, evidence: "", reasoning: "a new picture is there", x: Math.round(x * scale), y: Math.round(y * scale), count: 1 };
+  });
+  const evidence = "appeared: 1 × img picture, 1 before; gone: moving";
+  assert.deepEqual([data.t![stepKey(1, CAME)], asked], [{ claim: CAME, evidence }, 1]);
+  assert.equal(reports.at(-1), `omniqa: verified step 2 ("${CAME}"): ${evidence} (1 model call)`);
+  assert.deepEqual(await run(500, 0, 60_000), []);
+  await assert.rejects(run(undefined, 0, 5_000), /^Error: recording stale at step 2 \("one new picture appeared in the chat"\): no new img picture came within 5 s; run with --heal or --allow-explore staging$/);
 });
 
 const SAME = "We do, every Sunday until six.";

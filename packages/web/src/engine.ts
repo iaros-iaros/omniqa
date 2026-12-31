@@ -42,12 +42,18 @@ export function jpegWidth(jpeg: Buffer): number {
 
 const ELEMENT_VERBS = new Set<Verb>(["click", "fill", "select", "check", "press", "upload"]);
 
+/**
+ * An element as the driver's log quotes it, with an attribute cut after 60 characters and an address before its query: a frame's
+ * address is hundreds of characters of one visit's parameters, a session's token among them, and the line that quotes it is kept
+ * with the failure in a project's files (its state, a test's note).
+ */
+const brief = (log: string): string => log.replace(/(="[^"?…\n]*\?)[^"…\n]+…?/g, "$1…").replace(/(="[^"…\n]{60})[^"…\n]*…?/g, "$1…");
+
 /** The driver buries why an action kept waiting (an overlay, a hidden or disabled element) in its call log, as Playwright did; the executor only reads the first line. */
 export function explained(err: Error): Error {
-  const [first, ...log] = err.message.split("\n");
+  const [first, ...log] = brief(err.message).split("\n");
   const why = log.map((l) => l.trim().replace(/^- /, "")).filter((l) => /intercepts pointer events|not visible|not enabled|not editable|not attached|not stable|outside of the viewport/.test(l)).pop();
-  if (why === undefined) return err;
-  err.message = [`${first} ${why}`, ...log].join("\n");
+  err.message = [why === undefined ? first : `${first} ${why}`, ...log].join("\n");
   return err;
 }
 
@@ -123,6 +129,20 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
   async function pixelsOf(width: number): Promise<number> {
     const { zoom, device, inner } = await page.evaluate(() => ({ zoom: window.visualViewport?.scale ?? 1, device: window.devicePixelRatio, inner: window.innerWidth }));
     return zoom * (Math.abs(width - inner * zoom * device) < Math.abs(width - inner * zoom) ? device : 1);
+  }
+
+  /**
+   * A question to the page that went elsewhere under it is asked again there, as its snapshot is: a page goes on by itself too (a
+   * checkout sends it back, a result is another page's), at any moment of a step, and the driver's word for that ended the test.
+   */
+  async function again<T>(ask: () => Promise<T>): Promise<T> {
+    for (const until = Date.now() + missTimeout; ; await settle()) {
+      try {
+        return await ask();
+      } catch (err) {
+        if (!/Execution context was destroyed/.test((err as Error).message) || Date.now() >= until) throw err;
+      }
+    }
   }
 
   /** The visual viewport as a PNG whose long edge is at most `maxEdge`, and its image pixels per CSS pixel. */
@@ -349,7 +369,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     },
 
     async screenshot(maxEdge: number): Promise<Screenshot> {
-      const screenshot = await capture(maxEdge);
+      const screenshot = await again(() => capture(maxEdge));
       shot = screenshot.scale;
       return screenshot;
     },
@@ -436,14 +456,7 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
     async kinds(at?: { x: number; y: number }, ask?: { since?: number; earlier?: boolean }): Promise<Kinds> {
       // One number for the look, also where the page it is asked on is another one by the time it answers.
       const look = ++looks;
-      for (const until = Date.now() + missTimeout; ; await settle()) {
-        try {
-          return await page.evaluate(kindsOf, { at, look, since: ask?.since, earlier: ask?.earlier === true ? { testIdAttribute: opts.testIdAttribute } : undefined });
-        } catch (err) {
-          // The page went elsewhere under the question: it is asked again there, as its snapshot is.
-          if (!/Execution context was destroyed/.test((err as Error).message) || Date.now() >= until) throw err;
-        }
-      }
+      return again(() => page.evaluate(kindsOf, { at, look, since: ask?.since, earlier: ask?.earlier === true ? { testIdAttribute: opts.testIdAttribute } : undefined }));
     },
   };
 }

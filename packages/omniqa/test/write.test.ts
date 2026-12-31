@@ -756,6 +756,33 @@ test("a revise verdict sends the feedback and the previous test into the next wr
   assert.equal((await planOnDisk()).suites[0]!.cases[1]!.status, "written");
 });
 
+test("a test's reviewer is told what the case's earlier rounds sent back, round by round, and so does not ask for it again; a round whose first run failed sent nothing back", async () => {
+  const files = [join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), join(project, "tests", "plan.md"), join(project, ".omniqa", "state.json")];
+  const kept = await Promise.all(files.map((f) => readFile(f, "utf8")));
+  const link = [{ kind: "goto", value: "/" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "about us is shown" }];
+  const [walk, withUrl] = [SESSION('click "About"', "about us is shown"), [...link, { kind: "expectUrl", value: "/about" }]];
+  try {
+    // As on a real product: round 1 sent back two clicks that changed nothing, round 2 the checks the writer made of them, asking for those clicks, and round 3 went back to round 1's test.
+    models.script("write-tests", [...walk, decide("write_test", { steps: link }), done("w1"), ...walk, decide("write_test", { steps: withUrl }), done("w2"), ...walk, decide("write_test", { steps: withUrl }), done("w3")]);
+    models.script("review-tests", [{ verdict: "revise", feedback: "assert the url too", evidence: "no url check" }, { verdict: "revise", feedback: "name the page in the assert\n\nStep 1 is fine.", evidence: "about us" }, approve]);
+    const r = await runCli(["write", "--case", "shop-2"], project);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /\n  shop-2 round 3: [^\n]*reviewer approve — fine\nshop-2: written /);
+    assert.match(models.lastPrompt("review-tests"), /\nRecorded steps \([^\n]*\n1\. [^\n]*\n2\. [^\n]*\nWhat the reviewer sent back in this case's earlier rounds \(the test above is the writer's answer to the last of them\):\nround 1: assert the url too\nround 2: name the page in the assert\n\nStep 1 is fine\.$/);
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+
+    // A first run that failed is its round's feedback, and no reviewer was asked: the one of round 2 is the case's first.
+    models.script("write-tests", [...walk, decide("write_test", { steps: [...link, { kind: "expectTitle", value: "Nope" }] }), done("w1"), ...walk, decide("write_test", { steps: link }), done("w2")]);
+    models.script("review-tests", [approve]);
+    const failed = await runCli(["write", "--case", "shop-2"], project);
+    assert.equal(failed.code, 0, failed.stdout + failed.stderr);
+    assert.match(failed.stdout, /\n  shop-2 round 1: [^\n]*; first run failed [^\n]*\n  shop-2 round 2: [^\n]*reviewer approve — fine\n/);
+    assert.doesNotMatch(models.lastPrompt("review-tests"), /sent back/);
+  } finally {
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+  }
+});
+
 test("a prod case on a read-only production is walked there, where the executor touches no button, and write_test refuses the step the session could not walk; a title that already exists in another test file is refused too", async () => {
   // shop-3 as a prod case for this test, on a production environment that explores and takes no change.
   const yaml = join(project, ".omniqa", "product.yaml");
@@ -825,6 +852,58 @@ test("a writer that sets done in the middle of its walk, its session open and no
     const gaveUp = await runCli(["write", "--case", "shop-1"], project);
     assert.equal(gaveUp.code, 1, gaveUp.stdout + gaveUp.stderr);
     assert.match(gaveUp.stdout, /\n  shop-1 round 1: writer 3 calls, session 0 calls, no test written: the writer finished without writing a test \(done\): the cart cannot be reached\nshop-1: failed: /);
+  } finally {
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+  }
+});
+
+test("a walk's steps stay recorded for write_test until a later session records the same step: a writer that closes its walk and opens a session again, and writes the test there, or closes that one first, or tries another step in it, has the walked steps recorded, and close says so", async () => {
+  const files = [join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), join(project, "tests", "plan.md"), join(project, ".omniqa", "state.json")];
+  const kept = await Promise.all(files.map((f) => readFile(f, "utf8")));
+  const walked = '1. do "click \\"Add to cart\\""\n2. assert "the cart shows one item"';
+  const earlier = `recorded by the sessions before it, and kept for the steps write_test has in their words:\n${walked}`;
+  try {
+    // As a writer did at the end of its round's calls on a real product: the walk closed, a session opened once more and the test written with nothing walked in it, or with one step tried again. The walk's steps were not recorded, and the first run asked a model at every one of them.
+    for (const [again, closed] of [
+      [[decide("open_session", {})], undefined],
+      [[decide("open_session", {}), decide("close", {})], `session closed; recorded steps:\nnone\n${earlier}`],
+      [[decide("open_session", {}), decide("do", { intent: 'click "About"' }), decide("close", {})], `session closed; recorded steps:\n1. do "click \\"About\\""\n${earlier}`],
+    ] as const) {
+      models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), ...again, decide("write_test", { steps: STEPS }), done("written")]);
+      models.script("review-tests", [approve]);
+      const r = await runCli(["write", "--case", "shop-1"], project);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /\(4 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve — fine\nshop-1: written tests\/dev\/e2e\/shop\.e2e\.ts \(/);
+      const said = (await transcriptLines()).filter((l) => l.tool === "close").map((l) => String(l.result));
+      assert.deepEqual(said, [`session closed; recorded steps:\n${walked}`, ...(closed === undefined ? [] : [closed])]);
+    }
+  } finally {
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+  }
+});
+
+test("a walked step keeps its recording where the test has it at another place than the walk: after a step the test leaves out (an assert the walk tried in other words first), and after a step only a later session walked", async () => {
+  const files = [join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), join(project, "tests", "plan.md"), join(project, ".omniqa", "state.json")];
+  const kept = await Promise.all(files.map((f) => readFile(f, "utf8")));
+  const [add, cart, first, stock] = ['click "Add to cart"', "the cart shows one item", "the cart has one item in it", "the page says how many items are in stock"];
+  try {
+    // As on a real product: the writer asserted, asserted again in other words (the first had recorded nothing) and wrote the test with the second alone. Every step from there on stood one place earlier in the test than in the walk, so none of them was recorded and the first run asked a model at each.
+    models.script("write-tests", [decide("open_session", {}), decide("do", { intent: add }), decide("assert", { claim: first }), decide("assert", { claim: cart }), decide("close", {}), decide("write_test", { steps: STEPS }), done("written")]);
+    models.script("review-tests", [approve]);
+    const left = await runCli(["write", "--case", "shop-1"], project);
+    assert.equal(left.code, 0, left.stdout + left.stderr);
+    assert.match(left.stdout, /\(4 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve — fine\nshop-1: written tests\/dev\/e2e\/shop\.e2e\.ts \(/);
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+
+    // And in a later round of that case: the writer walked only the step it added and left the rest to the walk before. That step stood first, so the walk's steps stood one place later in the test.
+    const walked = `1. do ${JSON.stringify(add)}\n2. assert ${JSON.stringify(cart)}`;
+    models.script("write-tests", [...SESSION(add, cart), decide("open_session", {}), decide("assert", { claim: stock }), decide("close", {}), decide("write_test", { steps: [STEPS[0], { kind: "assert", value: stock }, ...STEPS.slice(1)] }), done("written")]);
+    models.script("review-tests", [approve]);
+    const more = await runCli(["write", "--case", "shop-1"], project);
+    assert.equal(more.code, 0, more.stdout + more.stderr);
+    assert.match(more.stdout, /\(5 steps, 3 recorded\); first run passed \(0 model calls\); reviewer approve — fine\nshop-1: written tests\/dev\/e2e\/shop\.e2e\.ts \(/);
+    const said = (await transcriptLines()).filter((l) => l.tool === "close").map((l) => String(l.result));
+    assert.deepEqual(said, [`session closed; recorded steps:\n${walked}`, `session closed; recorded steps:\n1. assert ${JSON.stringify(stock)}\nrecorded by the sessions before it, and kept for the steps write_test has in their words:\n${walked}`]);
   } finally {
     await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
   }

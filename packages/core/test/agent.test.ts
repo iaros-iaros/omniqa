@@ -614,6 +614,39 @@ test("a quote the verifier left words out of is read as the page's words around 
   assert.equal(bare.calls.length, 1, "nothing but a gap proves nothing on a replay: the verifier looks again");
 });
 
+test("a quote the verifier put together from several places of the page is recorded as its parts, one a line, and a later run finds them with no model: parts joined by a dash or by nothing at all, one in quote marks, one behind an ellipsis, as verifiers wrote of a dialog's heading, its buttons and its note; one whose parts the page does not say is not recorded, and a recorded quote is looked for as it stands", async () => {
+  const DIALOG = ["Choose payment method", "Continue with card", "Pay with", "Pay with", "Pay with Crypto", "You will be charged USD 359.88 today. Your subscription renews automatically every 12 months at USD 359.88. Cancel anytime.", "Pay with card", "Shop Pro -70% OFF", "$359.88 / 12 months", "Total", "$ 359.88", "Card Number", "Pay $359.88"].join("\n");
+  const NOTE = "You will be charged USD 359.88 today. Your subscription renews automatically every 12 months at USD 359.88.";
+  const verified = (evidence: string) => agentWith({ pages: [page([], DIALOG)], script: { executor: [{ holds: true, evidence, reasoning: "shown" }] } });
+  for (const [evidence, parts] of [
+    [`Choose payment method Continue with card Pay with Crypto ${NOTE}`, ["Choose payment method Continue with card", `Pay with Crypto ${NOTE}`]],
+    ["Choose payment method — Continue with card — Pay with Crypto — You will be charged USD 359.88 today.", ["Choose payment method", "Continue with card", "Pay with Crypto", "You will be charged USD 359.88 today."]],
+    ["Pay with card - Shop Pro -70% OFF - Total – $ 359.88", ["Pay with card", "Shop Pro -70% OFF", "Total", "$ 359.88"]],
+    ["$359.88 / 12 months Total $ 359.88 Pay $359.88", ["$359.88 / 12 months Total $ 359.88", "Pay $359.88"]],
+    [`Choose payment method; "${NOTE}"`, ["Choose payment method", NOTE]],
+    ["Pay with card ... Shop Pro -70% OFF $359.88 / 12 months Pay $359.88", ["Pay with card", "Shop Pro -70% OFF $359.88 / 12 months", "Pay $359.88"]],
+    // What the page says as it stands is kept as it stands, a line's own dash and several lines one after another among it.
+    ["Shop Pro -70% OFF $359.88 / 12 months", ["Shop Pro -70% OFF $359.88 / 12 months"]],
+    ["Total; $ 359.88", ["Total; $ 359.88"]],
+  ] as const) {
+    const a = verified(evidence);
+    await a.agent.assert(CLAIM);
+    assert.deepEqual([a.data.t?.[CKEY], a.reports], [{ claim: CLAIM, evidence: parts.join("\n") }, [`omniqa: verified step 1 ("${CLAIM}"): ${JSON.stringify(parts.join("\n"))} (1 model call)`]], evidence);
+    const replay = agentWith({ pages: [page([], DIALOG)], data: a.data, explore: false });
+    await replay.agent.assert(CLAIM);
+    assert.equal(replay.calls.length, 0, evidence);
+  }
+  // Words the page says, each somewhere else, are no quote of it, and neither is one with a part of another price.
+  for (const evidence of ["Total Card Pay", "Pay with card — Total $ 400"]) {
+    const a = verified(evidence);
+    await a.agent.assert(CLAIM);
+    assert.deepEqual([a.data.t, a.reports[0]], [undefined, `omniqa: nothing recorded for step 1 ("${CLAIM}"): the page says ${JSON.stringify(evidence)} neither in its text nor in its table (a picture's words, a field's hint), so no replay finds it and every run asks the model: word the claim for what the page says in words`], evidence);
+  }
+  // A replay is as strict as it was: a recorded quote that the page says only in parts is stale.
+  const strict = agentWith({ pages: [page([], DIALOG)], data: { t: { [CKEY]: { claim: CLAIM, evidence: "$359.88 / 12 months Total $ 359.88 Pay $359.88" } } }, explore: false });
+  await assert.rejects(strict.agent.assert(CLAIM), /recording stale at step 1/);
+});
+
 test("assert replay waits for late evidence before judging it stale", async () => {
   let snapshots = 0;
   const late: Engine = { async snapshot() { return page([], ++snapshots < 3 ? "Loading" : "Cart: 1 item"); }, screenshot: async () => ({ png: SHOT, scale: 1 }), perform: () => Promise.reject(new Error("unused")), replay: () => Promise.reject(new Error("unused")) };
