@@ -195,6 +195,12 @@ export function stepKey(index: number, english: string): string {
   return `${index}:${createHash("sha256").update(english).digest("hex").slice(0, 8)}`;
 }
 
+/** A step's place in its test, as its key says it (`stepKey`): the first step is 0. Not a number for a key written by hand that names none. */
+export const placeOf = (key: string): number => (/^\d+:/.test(key) ? Number.parseInt(key, 10) : Number.NaN);
+
+/** What a step's key says of its words: the key without the place before them (`stepKey`). */
+export const hashOf = (key: string): string => key.slice(key.indexOf(":") + 1);
+
 export function normalizeText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -497,6 +503,60 @@ export function readAppeared(evidence: string): Appeared | undefined {
 /** An assert's evidence as a line prints it: the page's words in quotes, what appeared as it is. */
 export const describeEvidence = (evidence: string): string => (readAppeared(evidence) === undefined ? JSON.stringify(evidence) : evidence);
 
+/** What the default project recorded for a step: its actions, or its evidence. */
+const firstOf = (stored: StoredEntry): Action[] | string | undefined => ("intent" in stored ? stored.actions : stored.evidence);
+
+/** A recording that moves to a place where one stands: its own, and of the one there what that alone has, a device's own actions among them (it ran the changed test first). A layer that says what the first project's does is not kept, as a write keeps none. */
+function onto(there: StoredEntry | undefined, moving: StoredEntry): StoredEntry {
+  if (there === undefined || "intent" in there !== "intent" in moving) return moving;
+  const { projects: _projects, ...whole } = { ...there, ...moving };
+  const first = JSON.stringify(firstOf(whole));
+  const projects = Object.fromEntries(Object.entries({ ...moving.projects, ...there.projects }).filter(([, own]) => JSON.stringify(own) !== first));
+  return { ...whole, ...(Object.keys(projects).length === 0 ? {} : { projects }) } as StoredEntry;
+}
+
+/**
+ * A test's recordings with the one of the step at `key` found where it stands at another place, or undefined where the step's
+ * words are recorded nowhere else. A key is a step's place in its test and its words, so a step put into a test by hand, taken
+ * out of it or moved left every step after it without its recording: with exploring off the test failed there, and with it on
+ * a model planned each of them again. The step's is the nearest recording of its words and its kind that no step of this run has
+ * taken (`taken`: the keys the run has been at), the earlier of two as near. One further on is the step's only where the test
+ * has another recording at the step's own place, that of a step taken out there: a step with nothing recorded at its place is a
+ * new one, or an assert whose proof no run may keep, and takes no later step's.
+ * The recordings behind it move as far, since they stood behind it when they were made: all of them where the step moved back,
+ * and where it moved on those that follow it place by place (what comes after a place none of them stands at was not put off
+ * with them: a step moved alone leaves the ones around it where they are). So the steps after it find theirs under their
+ * keys, and so does a step that reads what comes next by its place (`RecordingStore.at`). Nothing is deleted: the recording of a
+ * step that is gone stays, as that of a reworded one does. The file then reads in the test's order.
+ * The first project moves what it recorded, with the other projects' layers; another project (`layer`) moves what it alone
+ * recorded, a test that runs on it only: a recording it replays from the first project is that project's run to move, which
+ * comes first, and a test whose steps are other ones on that device keeps its two numberings.
+ * ponytail: a step goes by its words alone. A step put in before one that reads the same takes that one's recording (the later
+ * one is planned in its place), two that read the same may swap theirs, and the step behind one that was taken out while it
+ * had no recording is planned once more (the ones after it are found). What a test's steps are before it runs, read from its
+ * file, would tell each of these. And a test whose steps are other ones from run to run on one device (a step under an `if`)
+ * has its recordings moved at each change, where it kept both numberings before: a mark of the test's file with its
+ * recordings would tell a changed test from such a one.
+ */
+export function renumbered(steps: Record<string, StoredEntry>, key: string, kind: "do" | "assert", taken: ReadonlySet<string>, layer?: string): { steps: Record<string, StoredEntry>; from: number; moved: number } | undefined {
+  const [to, words] = [placeOf(key), hashOf(key)];
+  const free = Object.entries(steps).filter(([k, stored]) => k !== key && !taken.has(k) && !Number.isNaN(placeOf(k)) && (firstOf(stored) === undefined) === (layer !== undefined));
+  const gone = Object.keys(steps).some((k) => k !== key && placeOf(k) === to);
+  const [from] = free.filter(([k, stored]) => hashOf(k) === words && "intent" in stored === (kind === "do") && (layer === undefined || stored.projects?.[layer] !== undefined) && (placeOf(k) < to || gone)).map(([k]) => placeOf(k)).toSorted((a, b) => Math.abs(a - to) - Math.abs(b - to) || a - b);
+  if (from === undefined) return undefined;
+  const places = new Set(free.map(([k]) => placeOf(k)));
+  let last = from > to ? Infinity : from;
+  while (places.has(last + 1)) last++;
+  const moving = new Map(free.filter(([k]) => placeOf(k) >= from && placeOf(k) <= last));
+  const next = Object.fromEntries(Object.entries(steps).filter(([k]) => !moving.has(k)));
+  for (const [k, stored] of moving) {
+    const at = `${placeOf(k) + to - from}:${hashOf(k)}`;
+    next[at] = onto(next[at], stored);
+  }
+  const place = (k: string): number => (Number.isNaN(placeOf(k)) ? Infinity : placeOf(k));
+  return { steps: Object.fromEntries(Object.entries(next).toSorted(([a], [b]) => (place(a) === place(b) ? 0 : place(a) - place(b)))), from, moved: moving.size };
+}
+
 /** `tests/auth/login.e2e.ts` -> `tests/__recordings__/auth/login.json`. */
 export function recordingPath(testDir: string, testFile: string): string {
   const rel = relative(testDir, testFile).replace(/(\.e2e|\.spec|\.test)?\.[cm]?[jt]sx?$/, "");
@@ -516,6 +576,12 @@ export interface RecordingStore {
   owns?(title: string, key: string): boolean;
   /** What is recorded at a step's place in the test, whatever the step's words were: a step that runs is not told the words of the next. A store without it does not say what comes next. */
   at?(title: string, index: number): Entry[];
+  /**
+   * Moves the recording of the step at `key` there from the place its words are recorded at, with the recordings after it
+   * (`renumbered`), where the step has none under its key: the place it stood at and how many moved, or undefined where there
+   * was nothing to move. A store without it leaves a step whose place changed without its recording.
+   */
+  renumber?(title: string, key: string, kind: "do" | "assert", taken: ReadonlySet<string>): Promise<{ from: number; moved: number } | undefined>;
 }
 
 async function readRecording(file: string): Promise<Recording> {
@@ -606,6 +672,17 @@ export async function openRecording(file: string, project?: RecordingProject): P
       steps[key] = merged(steps[key], entry, layer);
       await mkdir(dirname(file), { recursive: true });
       await writeFile(file, `${JSON.stringify(data, null, 2)}\n`);
+    },
+    async renumber(title, key, kind, taken) {
+      // The file as it is now: another project's run, or another worker's, may have moved them since this one read it.
+      data = await readRecording(file);
+      const here = view(data[title]?.[key], layer);
+      if (here !== undefined && "actions" in here === (kind === "do")) return undefined;
+      const found = renumbered(data[title] ?? {}, key, kind, taken, layer);
+      if (found === undefined) return undefined;
+      data[title] = found.steps;
+      await writeFile(file, `${JSON.stringify(data, null, 2)}\n`);
+      return { from: found.from, moved: found.moved };
     },
   };
 }
