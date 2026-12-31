@@ -1,5 +1,9 @@
 # @omniqa/core
 
+## 0.45.15
+
+No changes in this release.
+
 ## 0.45.14
 
 No changes in this release.
