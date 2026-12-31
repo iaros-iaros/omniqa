@@ -52,7 +52,8 @@ export const models = {
     }
     const [, verb, label, value] = /^Step: (\\w+) "([^"]+)"(?: with "([^"]*)")?/.exec(p) ?? [];
     const want = words(label ?? "");
-    const taken = p.slice(p.indexOf("Actions taken so far in this step:"), p.indexOf("\\nPage: "));
+    // The line of the last action names what it took off the screen and put on it: none of that was acted on.
+    const taken = p.slice(p.indexOf("Actions taken so far in this step:"), p.indexOf("\\nPage: ")).replace(/^Last action: .*$/m, "");
     const acted = [...taken.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     if (acted.some((n) => words(n).some((w) => want.includes(w)))) return pointed(request, { verb: "done", ref: "", value: "", reason: "did it" });
     const rows = [...p.matchAll(/^(e\\d+) \\| \\w+ \\| ([^|\\n]+)(.*)/gm)].map((m) => ({ ref: m[1], name: m[2].trim(), disabled: m[3].includes("| disabled") }));

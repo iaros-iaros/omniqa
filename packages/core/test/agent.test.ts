@@ -1784,8 +1784,39 @@ test("executorPrompt tells the model where its last action took the page", () =>
   const taken: Action[] = [{ verb: "click", targets: [{ kind: "text", value: "Next" }] }];
   assert.match(executorPrompt("go on", taken, after, undefined, before), /\n1\. click text "Next"\nLast action: the page went from http:\/\/app\/type to http:\/\/app\/origin\nPage:/);
   assert.match(executorPrompt("go on", taken, before, undefined, before), /\nLast action: nothing on the page changed\nPage:/);
-  assert.match(executorPrompt("go on", taken, { ...before, text: "Saved" }, undefined, before), /\nLast action: the address stayed and what is on screen changed\nPage:/);
+  assert.match(executorPrompt("go on", taken, { ...before, text: "Saved" }, undefined, before), /\nLast action: the address stayed and what is on screen changed\. New on it: the words "Saved"\.\nPage:/);
   assert.doesNotMatch(executorPrompt("go on", [], after), /Last action/);
+});
+
+/** What an executor is told of its last action, the last of `taken`, done on the page `was` and leaving the page `now`. */
+const lastSaid = (taken: Action[], now: Snapshot, was: Snapshot): string => /^Last action: .*$/m.exec(executorPrompt("click the first clip in the Choose media dialog", taken, now, undefined, was))![0];
+
+test("executorPrompt tells the model what its last action took off the screen and put on it: a picker its click closed is said to be gone, with the element the click was on, so a list of the page behind it is not taken for the picker's", () => {
+  // A picker over a page that has a gallery of its own. Asked after its click with "what is on screen changed" alone, a real
+  // executor no longer knew that a picker had been open: it took the page's gallery for the picker's and clicked that one's
+  // first clip too, in twenty steps of twenty. Told what went and what came, it did so in one step of twenty.
+  const own = [el("e2", "clickable", "00:05 Maya"), el("e3", "clickable", "00:05 Maya")];
+  const picker = [el("e4", "button", "Close"), el("e5", "clickable", "00:05 Reel"), el("e6", "clickable", "00:05 Reel"), el("e7", "clickable", "00:10 Reel"), el("e8", "clickable", "All media")];
+  const open = page([el("e1", "clickable", "CHOOSE CLIP"), ...own, ...picker], "Extend a clip\nCHOOSE CLIP\n00:05\nMaya\n00:05\nMaya\nChoose media\nGALLERY\n00:05\nReel\n00:05\nReel\n00:10\nReel\nAll media");
+  const chosen = page([el("e1", "clickable", "00:05"), ...own], "Extend a clip\n00:05\n00:05\nMaya\n00:05\nMaya");
+  const click = (name: string): Action => ({ verb: "click", seen: { role: "clickable", name } });
+  // Rows as the table names them, each kind once with how many went; of the page's text, the lines no such row says.
+  assert.equal(lastSaid([click("00:05 Reel")], chosen, open), 'Last action: the address stayed and what is on screen changed. Gone from it, with the element the action was done on: clickable "CHOOSE CLIP", button "Close", 2 × clickable "00:05 Reel", clickable "00:10 Reel", clickable "All media"; and the words "Choose media", "GALLERY". New on it: clickable "00:05".');
+  // The element is named only where it went: a tab that stays, one of several alike of which some stay, and an action that keeps no such description say nothing of it.
+  assert.equal(lastSaid([click("All media")], { ...open, text: `${open.text}\nNo uploads yet` }, open), 'Last action: the address stayed and what is on screen changed. New on it: the words "No uploads yet".');
+  assert.equal(lastSaid([click("00:05 Reel")], page(open.elements.filter((e) => e.ref !== "e5"), open.text), open), 'Last action: the address stayed and what is on screen changed. Gone from it: clickable "00:05 Reel".');
+  assert.match(lastSaid([{ verb: "click", targets: [{ kind: "text", value: "00:05 Reel" }] }], chosen, open), /changed\. Gone from it: clickable "CHOOSE CLIP", /);
+  // A control without words is named as everywhere, and a row whose state alone changed is in neither list: the table shows it.
+  // (A web page's row of such a control says its kind twice, a native app's says no word, and a recording keeps no word of either.)
+  const ticked = page([el("e1", "checkbox", "Loop", { checked: true }), el("e2", "button", "button")]);
+  assert.equal(lastSaid([click("Loop")], ticked, page([el("e1", "checkbox", "Loop", { checked: false }), el("e2", "button", "button")])), "Last action: the address stayed and what is on screen changed");
+  assert.equal(lastSaid([click("Loop")], page([ticked.elements[0]!]), ticked), "Last action: the address stayed and what is on screen changed. Gone from it: button without words.");
+  assert.equal(lastSaid([{ verb: "click", seen: { role: "button", name: "" } }], page([ticked.elements[0]!]), page([ticked.elements[0]!, el("e2", "button", "")])), "Last action: the address stayed and what is on screen changed. Gone from it, with the element the action was done on: button without words.");
+  // A scroll moves the screen over the page, and a wait is the page's own doing: what a screen shows more or less after one is said as before.
+  for (const verb of ["scroll", "wait"] as const) assert.equal(lastSaid([{ verb, value: "down" }], chosen, open), "Last action: the address stayed and what is on screen changed");
+  // A page that changed whole is not listed whole: eight kinds a side, and a long line cut.
+  const many = page(Array.from({ length: 11 }, (_, i) => el(`e${i + 1}`, "link", `Topic ${i + 1}`)), `${"word ".repeat(30).trim()}\n${Array.from({ length: 10 }, (_, i) => `Line ${i + 1}`).join("\n")}`);
+  assert.equal(lastSaid([click("Open")], many, page([])), `Last action: the address stayed and what is on screen changed. New on it: ${Array.from({ length: 8 }, (_, i) => `link "Topic ${i + 1}"`).join(", ")} and 3 more; and the words "${"word ".repeat(16)}…", ${Array.from({ length: 7 }, (_, i) => `"Line ${i + 1}"`).join(", ")} and 3 more.`);
 });
 
 test("plan shows the executor the page before and after its last action", async () => {
@@ -1861,7 +1892,7 @@ test("what a step has done of its recording is marked in each of the executor's 
   await missed.agent.do(INTENT);
   const was = ['1. click text "Next" | done already', "2. wait", '3. click text "Continue"', "Actions taken so far in this step:", '1. click text "Next"', "2. wait"];
   assert.deepEqual(how(missed, 0), was, "the wait was replayed too, and is none of what counts as done");
-  assert.deepEqual(how(missed, 1), [...was, '3. click text "Go on"', "Last action: the address stayed and what is on screen changed"]);
+  assert.deepEqual(how(missed, 1), [...was, '3. click text "Go on"', 'Last action: the address stayed and what is on screen changed. Gone from it: button "Go on"; and the words "Your picture is ready". New on it: the words "Your gallery".']);
   const planned = agentWith({ pages, data: data(press("Next"), press("Continue")), replay: false, script: { executor: [d("click", "e1"), d("click", "e1")] } });
   await planned.agent.do(INTENT);
   assert.deepEqual([how(planned, 0), how(planned, 1)?.slice(0, 2)], [['1. click text "Next"', '2. click text "Continue"', "Actions taken so far in this step:", "none"], ['1. click text "Next" | done already', '2. click text "Continue"']]);
@@ -3004,7 +3035,7 @@ test("an answer the page is still waiting for is waited for past the miss timeou
   assert.deepEqual(lifted, [180_000]);
   const planned = agentWith({ pages: [], engine: askingEngine(3), waiting, script: { executor: [d("click", "e1"), d("done")] } });
   await planned.agent.do(INTENT);
-  assert.match(planned.calls[1]!.request.prompt, /^Last action: the address stayed and what is on screen changed$/m);
+  assert.match(planned.calls[1]!.request.prompt, /^Last action: the address stayed and what is on screen changed\. Gone from it: button "Add to cart", link "Checkout"\. New on it: the words "Cart: 1 item"\.$/m);
   assert.deepEqual(planned.data, recorded("Add to cart"), "the reaction is recorded");
   lifted.length = 0;
   await agentWith({ pages: [], engine: askingEngine(2), data: recorded("Add to cart"), missTimeout: 5_000, waiting }).agent.do(INTENT);

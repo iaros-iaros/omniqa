@@ -728,11 +728,61 @@ function lacking(proof: Appeared, now: Kinds, base: Kinds): string | undefined {
   return left === undefined ? undefined : `${left} did not go`;
 }
 
-/** What the executor is told its last action did, from the page before it and the page now. */
-function lastAction(previous: Snapshot, now: Snapshot): string {
+/** What `a` has more of than `b`, each as often as it has more: two of three alike where `b` has one. */
+function moreOf<T>(a: T[], b: T[], read: (one: T) => string): T[] {
+  const left = b.map(read);
+  return a.filter((one) => {
+    const at = left.indexOf(read(one));
+    if (at !== -1) left.splice(at, 1);
+    return at === -1;
+  });
+}
+
+/** A row in a sentence, by its kind and its words as a recording keeps them: `button "Close"`, and `button without words` of a row that says its kind twice or no word. */
+const rowRead = (e: { role: string; name: string }): string => (e.name === "" || e.name === e.role ? `${e.role} without words` : `${e.role} ${JSON.stringify(e.name.slice(0, 80).trim())}`);
+
+/** The first eight of a list, and how many more it has. */
+const firstOf = (items: string[]): string => (items.length <= 8 ? items.join(", ") : `${items.slice(0, 8).join(", ")} and ${items.length - 8} more`);
+
+/**
+ * What an action took off the screen and put on it, where the address stayed: the rows, each kind once with how many of it, and
+ * of the visible text the lines no such row says; and whether the action's own element went. An executor is asked for each
+ * action with the page as it is then, and of the page before only this is left. Told "what is on screen changed" alone after
+ * its click on the first item of a picker, it no longer knew that a picker had been open: it took a list of the page behind
+ * for the picker's and clicked that one's first item too, in twenty steps of twenty, and in one of twenty once it read what
+ * went and what came.
+ * ponytail: the action's element is told by its kind and its words as its recording keeps them, eighty characters, so a control
+ * that reads more is never said to have gone; hand the row over from `plan` if that bites. A row whose state alone changed
+ * (a box ticked, a field filled) is in neither list: the table shows it.
+ */
+function changeOf(previous: Snapshot, now: Snapshot, action: Action): string {
+  const lines = (snapshot: Snapshot): string[] => snapshot.text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const side = (head: string, from: Snapshot, to: Snapshot): string => {
+    const rows = moreOf(from.elements, to.elements, rowRead);
+    const kinds = new Map<string, number>();
+    for (const row of rows) kinds.set(rowRead(row), (kinds.get(rowRead(row)) ?? 0) + 1);
+    const words = [...new Set(moreOf(lines(from), lines(to), (line) => line))].filter((line) => !rows.some((row) => row.name.includes(line)));
+    const parts = [
+      rows.length === 0 ? "" : firstOf([...kinds].map(([row, n]) => (n === 1 ? row : `${n} × ${row}`))),
+      words.length === 0 ? "" : `the words ${firstOf(words.map((line) => JSON.stringify(line.length > 80 ? `${line.slice(0, 80)}…` : line)))}`,
+    ].filter(Boolean);
+    return parts.length === 0 ? "" : ` ${head}: ${parts.join("; and ")}.`;
+  };
+  const on = action.seen === undefined ? undefined : rowRead(action.seen);
+  const went = on !== undefined && previous.elements.some((e) => rowRead(e) === on) && !now.elements.some((e) => rowRead(e) === on);
+  const change = `${side(`Gone from it${went ? ", with the element the action was done on" : ""}`, previous, now)}${side("New on it", now, previous)}`;
+  return change === "" ? "" : `.${change}`;
+}
+
+/**
+ * What the executor is told its last action did, from the page before it and the page now. A scroll moves the screen over the
+ * page and a wait is the page's own doing: what a screen shows more or less after one of them is not said.
+ */
+function lastAction(previous: Snapshot, now: Snapshot, action?: Action): string {
   const reaction = reactionOf(previous, now);
   if (reaction === "address") return `Last action: the page went from ${previous.url} to ${now.url}`;
-  return reaction === "screen" ? "Last action: the address stayed and what is on screen changed" : "Last action: nothing on the page changed";
+  if (reaction === "none") return "Last action: nothing on the page changed";
+  return `Last action: the address stayed and what is on screen changed${action === undefined || PASSIVE.has(action.verb) ? "" : changeOf(previous, now, action)}`;
 }
 
 function numbered(actions: Action[], describe: (action: Action, index: number) => string = describeAction): string[] {
@@ -846,7 +896,7 @@ export function executorPrompt(intent: string, taken: Action[], snapshot: Snapsh
     ...(recorded.length === 0 ? [] : recordedLines(recorded, taken, snapshot, rows)),
     "Actions taken so far in this step:",
     ...numbered(taken),
-    ...(previous === undefined ? [] : [lastAction(previous, snapshot)]),
+    ...(previous === undefined ? [] : [lastAction(previous, snapshot, taken.at(-1))]),
     ...(lastError === undefined ? [] : [`Last attempt failed: ${lastError}`]),
     ...(knowledge ?? []),
     ...pageSection(snapshot, screenshot?.scale),
