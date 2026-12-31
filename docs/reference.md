@@ -2340,13 +2340,15 @@ recorded anew.
   to have it proven again. So is a proof that came before the result on a test's first run where nothing else proves the
   result: it stays, a later run passes on it, and the line says that in place of `every run asks the model`.
 - Words that were on the page before the step, and are there still when the assert begins, prove no result: a chat that
-  keeps the reply of the run before shows them at once, whether it answers or not. On such a run the verifier looks where a
-  model may (`explore`, `--heal`), and where none may the test fails as stale (`evidence "…" was on the page before the step,
-  which proves no result`). A verifier that is asked on such a run is told which words stood there, so that it does not take
-  the result of the run before for the new one; a test's first run has no recorded words yet and is told nothing. Words that
-  go with the step and come back with its result (a line that says `Saved` again once the saving is over) are waited for as
-  ever, and so is a quote of which one line is new. So a product that answers in the words of the run before costs a look of
-  the model on every run: claim what the page says only once the result is there.
+  keeps the reply of the run before shows them at once, whether it answers or not. On such a run the verifier looks
+  where a model may (`explore`, `--heal`), and where none may the test fails as stale (`evidence "…" was on the page
+  before the step, which proves no result`). A verifier that is asked on such a run is told which words stood there, so
+  that it does not take the result of the run before for the new one. A run that has no such words recorded (a test's
+  first) holds each look of the verifier against the page before the step: one that quotes only words which stood there,
+  with no new block where it points, found no result, and the looks after it are told which words they were. Words that
+  go with the step and come back with its result (a line that says `Saved` again once the saving is over) are waited for
+  as ever, and so is a quote of which one line is new. So a product that answers in the words of the run before costs a
+  look of the model on every run: claim what the page says only once the result is there.
   What counts as shown is what was in view: an earlier result that the step scrolls into view still passes for the new one.
   A native app, where nothing is counted, and an assert that follows a fixture go by the words alone.
 - A result can be a new block on the desktop and be drawn in place on the phone. Where a test's first run on
