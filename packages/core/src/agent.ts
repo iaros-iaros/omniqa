@@ -1889,25 +1889,28 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       } else if (!o.explore) {
         throw new Error(`no recording for ${where(n, claim)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
       }
-      /** One look of the verifier's: what it says, when, of which page, and where on that page it sees the result. */
+      /** The words a look of this run quoted for the result, which the page had shown before the step (`weighed`): the looks after it are told so. */
+      let wereThere: string | undefined;
+      /** One look of the verifier's: what it says, when, of which page, where on that page it sees the result, and whether it was told of words that stood there before the step. */
       const look = async () => {
         // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
         const shot = await screenshot();
         if (shot.moved) snapshot = await engine.snapshot();
         const page: Look = { seen: (counted === undefined ? undefined : await count()) ?? { counts: {} }, snapshot };
         const at = Date.now();
+        const earlier = wasThere ? recorded?.evidence : wereThere;
         const said = await models.complete<Verification>("executor", {
           system: withProduct(`${VERIFIER_SYSTEM}${counted === undefined ? "" : `\n${VERIFIER_POINT}\n${VERIFIER_WORKING}`}${platformLine}`),
           // Words that stood there before the step are named to the verifier, which sees the page as it is and nothing of what it was:
           // asked whether "the assistant answered the question", a model took the reply of the run before for the answer (in 12 looks
           // of 13 on a made-up chat, and in none of 33 once it was told).
-          // ponytail: a first run has no recorded words and is told nothing; its own quote held against the page before the step is the upgrade.
-          prompt: verifierPrompt(claim, snapshot, counted === undefined ? undefined : pngSize(shot.png), wasThere ? recorded?.evidence : undefined),
+          // A run without such recorded words (a test's first) is told of the ones its own look quoted, from the look after that one.
+          prompt: verifierPrompt(claim, snapshot, counted === undefined ? undefined : pngSize(shot.png), earlier),
           schema: counted === undefined ? VERIFICATION_SCHEMA : POINTED_SCHEMA,
           images: [shot.png],
         });
         const { x = -1, y = -1 } = said;
-        return { said, at, page, point: said.holds && x >= 0 && y >= 0 ? { x: x / shot.scale, y: y / shot.scale } : undefined };
+        return { said, at, page, told: earlier !== undefined, point: said.holds && x >= 0 && y >= 0 ? { x: x / shot.scale, y: y / shot.scale } : undefined };
       };
       // A claim with a timeout is looked at again until it holds or its time is up: about ten looks whatever the time, close
       // together at first (a result that is nearly there) and a sixth of the time apart at most. A model call each: a replay,
@@ -1925,6 +1928,31 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const unproven: Look[] = [];
       /** The looks that found the claim not to hold: what the verifier said of the page each was of. */
       const denied: Awaited<ReturnType<typeof look>>[] = [];
+      /**
+       * A look that found the claim to hold by words the page had shown before the step and has shown since, with no block come
+       * where the verifier points: it took what stood there for the result. A gallery keeps the clip of the run before, and a
+       * test's first run on a phone passed on that clip while its own was 5% made, with its quote of it recorded as the proof.
+       * Such a look found nothing: the result is still awaited, and the looks after it are told which words those were
+       * (`wereThere`), as a run is that has them recorded. A block that came at the point is the proof itself, and words that a
+       * page of this run did not say came back with the step (a line that says "Saved" again once the saving is over): neither
+       * is held against the verifier, nor is anything where the page is not counted. One that is told and says so again is taken
+       * at its word, as on a later run, and its words are not recorded: a page said them while the result was awaited.
+       * ponytail: the whole quote must have stood there, as for recorded words: one with a line that came with the step (the
+       * message that was sent) passes for the result. How often the page says each line, before the step and now, is the upgrade.
+       */
+      const weighed = async (one: Awaited<ReturnType<typeof look>>): Promise<Awaited<ReturnType<typeof look>>> => {
+        if (!one.said.holds || one.told || counted?.page === undefined) return one;
+        const quote = redact(one.said.evidence);
+        const says = quoted(quote);
+        if (!says(saidOn(counted.page)) || [...denied.map(({ page }) => saidOn(page.snapshot)), ...counted.looks.flatMap(({ said }) => said ?? [])].some((said) => !says(said))) return one;
+        if (one.point !== undefined) {
+          const here = await engine.kinds?.(one.point, { since: counted.base.look }).catch(() => undefined);
+          // A page that cannot be counted now says nothing against the look.
+          if (here === undefined || (here.at ?? []).some(({ kind }) => showsOf(kind) !== undefined && cameOf(kind, here, counted.base) > 0)) return one;
+        }
+        wereThere = quote;
+        return { ...one, point: undefined, said: { ...one.said, holds: false, pending: true, evidence: "", reasoning: `${JSON.stringify(quote)} was on the page before the step, which proves no result` } };
+      };
       // A replay is faster than the walk that recorded its proof, and sees a page that walk never saw: a row that says who answers,
       // of the reply's kind, before the reply. So on a test's first run the verifier is asked once whether the page on which the
       // recorded proof came proves the claim. It does: the proof stands, for one model call. It does not: the proof is none, and
@@ -1932,7 +1960,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       let first: Awaited<ReturnType<typeof look>> | undefined;
       if (recorded !== undefined && arrived !== undefined && shown && replayOn) {
         snapshot = arrived.snapshot;
-        first = await look();
+        first = await weighed(await look());
         if (first.said.holds) {
           report(`omniqa: verified ${where(n, claim)}: ${describeEvidence(recorded.evidence)} (${cost()})`);
           return onProduction(n, claim);
@@ -1941,7 +1969,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         shown = false;
       }
       for (let gap = wait / 90; ; gap = Math.min(gap * 2, wait / 6)) {
-        seen = first ?? (await look());
+        seen = first ?? (await weighed(await look()));
         first = undefined;
         v = seen.said;
         if (!v.holds) denied.push(seen);
