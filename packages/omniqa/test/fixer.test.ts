@@ -84,6 +84,8 @@ test("parseSteps reads back the writer's own lines, a fixme block included, and 
   assert.deepEqual(listed(slow), ['- goto "/"', '- assert "the image is shown" timeout 180000', '- assert "the hint says \\"x\\", { timeout: 5 }"'], "and the fixer's model reads it with the step, to keep it in a rewrite");
   assert.equal(parseSteps('test("s-1: x", async ({ page }) => {\n  await page.goto("/");\n  await page.click("button");\n});'), undefined);
   assert.equal(parseSteps(""), undefined);
+  // A line of a person's that only looks like the writer's is a person's line, and no error: two strings added, a second value, an escape JSON has not.
+  for (const line of ['await agent.do("a" + "b");', 'await agent.assert("a", "b");', 'await agent.assert("it\\x27s", { timeout: 5 });', 'await mail.expect(/x/i, "a" + "b");']) assert.equal(parseSteps(`test("s-1: x", async ({ agent, mail }) => {\n  ${line}\n});`), undefined, line);
   assert.deepEqual(parseSteps('test("s-1: x", async ({ page }) => {\n  await page.goto("/");\n  await expect(page).toHaveURL(/^https?:\\/\\/[^/]+\\/?([?#]|$)/);\n});'), [{ kind: "goto", value: "/" }, { kind: "expectUrl", value: "/" }], "the root regex of earlier tests reads back as the root, so a rewrite renders it as a path check");
 });
 

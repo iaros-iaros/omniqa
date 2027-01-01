@@ -34,8 +34,21 @@ const ROOT_URL = 'await expect(page).toHaveURL((url) => url.pathname === "/");';
 /** The root check of tests written before the path form; read back as the root so a rewrite renders it as a path. */
 const OLD_ROOT_URL = "await expect(page).toHaveURL(/^https?:\\/\\/[^/]+\\/?([?#]|$)/);";
 
-/** The writer's own lines of a test block back into steps; undefined when a line is anything else (a hand-edited test is not the fixer's to rewrite). */
+/**
+ * The writer's own lines of a test block back into steps; undefined when a line is anything else (a hand-edited test is not the
+ * fixer's to rewrite). A line that has the writer's shape around what is no one string, two added (`agent.do("a" + "b")`), a
+ * second value, an escape JSON has not, is a person's too.
+ */
 export function parseSteps(block: string): TestStep[] | undefined {
+  try {
+    return writersSteps(block);
+  } catch (err) {
+    if (err instanceof SyntaxError) return undefined;
+    throw err;
+  }
+}
+
+function writersSteps(block: string): TestStep[] | undefined {
   const lines = block.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("// needs a human: "));
   if (lines.length < 2 || !/^test(?:\.fixme)?\(/.test(lines[0] as string) || lines.at(-1) !== "});") return undefined;
   const steps: TestStep[] = [];
