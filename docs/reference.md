@@ -608,6 +608,16 @@ provider answering HTTP 402 (no credit left) stops the run the same way at the f
 does a provider that cannot be reached: a model call whose connection fails is tried three times (2 s and 4 s apart, as
 after a 429), and when the third fails the run stops with the reason (`could not be reached in 3 tries (…)`); no case is
 marked failed for it.
+A case with a tag is written with the approved tests of its group before the writer: every other e2e case of the plan
+with that tag that is `written` and whose test stands in its file as a `test` (no `test.fixme`), each by its file and
+title with its steps as the file has them (whole tests in the plan's order while they fit in 6000 characters, the first
+always; the rest are named without their steps, and `read_test` shows their files). The writer words a step that does what one of theirs does
+as they word it, letter for letter, and walks it so: two tests of one flow that were worded apart had each recorded the
+flow's steps its own way, and one passed where the other did not. The reviewer of the new test is shown the same tests.
+It sends no `do` back for the words an approved test says it in, names the steps worded otherwise only with a revise it
+answers for another reason, and judges what the test proves by this test alone. A case without a tag is shown none, and
+neither is an API case. A wording approved once is so the pattern of the tests after it: a step worth other words gets
+them in the approved test first.
 Every case's last outcome stays in `state.json` (`tests.cases`: written with its file, needs a human with the reviewer's
 feedback or the writer's reason, failed with the reason: its test file holds another case's test under its id, or an error
 that says nothing of the case, and its row stays `planned`); `omniqa status` lists the ones that failed or need a human under `Writer:`, which is what
