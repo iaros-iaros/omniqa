@@ -266,6 +266,25 @@ test("a project owns the actions and the evidence it wrote: the default project 
   assert.equal(mobile.owns?.("t", "4:678"), false, "nothing is recorded");
 });
 
+test("the call of a steps function is an entry at its place in its test, every project's: another project reads and writes it whole and owns none of it, a place says it as any entry, and it moves with the recordings after it, by the first project's run", async () => {
+  const call = { steps: "addToCart" };
+  const file = await sidecar({ t: { "0:abc": { intent: "open", actions: [click("Shop")] } } });
+  const projects = async () => [await openRecording(file, { project: "desktop", defaultProject: "desktop" }), await openRecording(file, { project: "mobile", defaultProject: "desktop" })] as const;
+  const [desktop, mobile] = await projects();
+  await mobile.set("t", "1:ca11", call);
+  assert.deepEqual((await read(file)).t!["1:ca11"], call, "no layer: the function's own recording has the devices' layers");
+  assert.deepEqual([(await openRecording(file)).get("t", "1:ca11"), mobile.get("t", "1:ca11"), mobile.at?.("t", 1), mobile.owns?.("t", "1:ca11")], [call, call, [call], false]);
+  await desktop.set("t", "2:def", { intent: "pay", actions: [click("Pay")] });
+  // A step was put before the call by hand: the call is the test's third step now, and the first project's run moves it with what follows.
+  assert.deepEqual(await mobile.renumber?.("t", "2:ca11", "steps", new Set(["0:abc"])), { from: 1, moved: 0, by: "desktop" });
+  const [first] = await projects();
+  // A call's words are no assert's and no do's: a step of another kind that finds nothing at its place takes no call for its recording.
+  assert.deepEqual([await first.renumber?.("t", "2:ca11", "assert", new Set(["0:abc"])), await first.renumber?.("t", "2:ca11", "do", new Set(["0:abc"]))], [undefined, undefined]);
+  assert.deepEqual(await first.renumber?.("t", "2:ca11", "steps", new Set(["0:abc"])), { from: 1, moved: 2 });
+  assert.deepEqual((await read(file)).t, { "0:abc": { intent: "open", actions: [click("Shop")] }, "2:ca11": call, "3:def": { intent: "pay", actions: [click("Pay")] } });
+  assert.equal(await first.renumber?.("t", "2:ca11", "steps", new Set(["0:abc"])), undefined, "it is at its place");
+});
+
 test("a store says what is recorded at a step's place, whatever the step's words were: a step that runs does not know the words of the next", async () => {
   const add = { intent: "add", actions: [click("Add")] };
   const file = await sidecar({ t: { "0:abc": add, "1:def": { claim: "it came", evidence: "Hello", projects: { mobile: "Hi" } }, "1:fed": { claim: "it is here", evidence: "Hey" }, "10:abc": { claim: "it stayed", evidence: "Bye" } } });
