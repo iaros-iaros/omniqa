@@ -1,5 +1,11 @@
 # @omniqa/device
 
+## 0.46.0
+
+### Patch Changes
+
+- @omniqa/core@0.46.0
+
 ## 0.45.17
 
 ### Patch Changes

@@ -1,5 +1,25 @@
 # omniqa
 
+## 0.46.0
+
+### Minor Changes
+
+- 783bd30: `omniqa test <file> --grep <test> --rerecord <step>` plans one step of one test from its words and records what it did, with no reviewer asked: the answer to a failure that says `needs human review`, which now prints the command under the test.
+- cd465d5: `omniqa write` calls a steps function where a case's flow goes through its steps: the writer is shown the functions of `tests/steps/`, its session runs one in a single call, replayed from the function's recording with no model asked, and the test has `await agent.steps.<name>();` as one step. The fixer reads a test that has such a call and keeps it.
+- 0ee34ea: Steps files: steps that several tests share are written once, as a function in a file of `tests/steps/`, and a test calls it as `await agent.steps.addToCart();`, with nothing imported. A function's steps are recorded once for every test that calls it, so the first test plans them and the others replay them, and a heal of one is the heal of all. A run names such a step by its function (`step 2 of addToCart`), and `--rerecord addToCart:2` records it anew.
+
+### Patch Changes
+
+- afc039c: `omniqa write` shows the writer and the reviewer of a case the approved tests of the case's group (the written tests of its tag), each with its steps: the writer words a step that does what one of theirs does as they word it, and the reviewer sends no step back for those words.
+- 430399f: A case that needs a human is marked written by the `omniqa test` run on your machine in which its test passes, no longer a `test.fixme`: `tests/plan.md` and `omniqa status` say so, and the run's summary has a line for it.
+- daf46e7: On a test's first run, a result of the run before that stands below the screen proves no new one. An assert that waits holds each look of the verifier against the words the page showed before the step, and a page's table and text are its screen's: on a phone, a gallery with the clip of the run before begins below the screen when the step's button is pressed and stands on it a moment later, so the look that took that clip for the new one passed, and its quote was recorded as the proof. What the page showed before the step is now all it said, scrolled away or not, when the step acts and at each look since; a block that came where the verifier points is still the result, whatever the page says elsewhere. A replay of recorded words goes by the screen, as before.
+- @omniqa/browser@0.46.0
+  - @omniqa/core@0.46.0
+  - @omniqa/device@0.46.0
+  - @omniqa/github@0.46.0
+  - @omniqa/gitlab@0.46.0
+  - @omniqa/web@0.46.0
+
 ## 0.45.17
 
 ### Patch Changes
