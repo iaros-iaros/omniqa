@@ -32,7 +32,8 @@
 // disabled control is listed too, with `enabled: false`, where the original left it out; the selector of a control is
 // kept beside the node cache (`controls`); a row says where its element is (`at`), and a hole where its frame's own
 // viewport starts; what is listed is what the screen shows (the visual viewport), told by its place on the screen; what
-// a wheel can move is no longer told here (wheel.ts tells it, of the page and of the pane in the middle of the screen).
+// a wheel can move is no longer told here (wheel.ts tells it, of the page and of the pane in the middle of the screen);
+// asked for all of the page (`all`), what is scrolled away is listed too, and more of it is held.
 
 /**
  * Numbered table of visible interactive elements plus the visible text of the page. Runs inside the page.
@@ -47,11 +48,12 @@
  * iframes by where each of them puts its own viewport (its box, its border and its padding, as the hit test goes down into one).
  * `holes` are the visible iframes of another origin, which this script cannot read: the host as a row's `frame` and
  * `node` name it, and where in `elements` and in `text` what the frame shows belongs (snapshot.ts takes it there).
+ * @param {boolean} [all] the whole page and not its screen alone: what is scrolled away is a row and is in the text too.
  */
-export function snapshot() {
+export function snapshot(all) {
   if (!document.body) return null;
-  // The table itself holds 250 rows: which of more it keeps is snapshot.ts's to say.
-  const MAX_ELEMENTS = 1000, MAX_TEXT = 6000;
+  // The table itself holds 250 rows: which of more it keeps is snapshot.ts's to say. All of a page is more than its screen.
+  const MAX_ELEMENTS = all ? 2000 : 1000, MAX_TEXT = all ? 60000 : 6000;
   // `controls` is what makes an element a control below (`selector`), for a question asked of the page after this script has run.
   const cacheOf = (win) => (win.__omniqa ||= { ids: new WeakMap(), nodes: new Map(), next: 1, controls: selector });
   const identity = (e) => {
@@ -80,7 +82,7 @@ export function snapshot() {
   const screenOf = (win) => (win === window && onScreen) || { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
   const inViewport = (rect, win) => {
     const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2, on = screenOf(win);
-    return rect.width > 0 && rect.height > 0 && x >= on.left && y >= on.top && x < on.right && y < on.bottom;
+    return rect.width > 0 && rect.height > 0 && (all || (x >= on.left && y >= on.top && x < on.right && y < on.bottom));
   };
   // Where the viewport of the frame being read starts on the screen: where the screen is not, until an iframe is entered.
   let left = onScreen ? -onScreen.left : 0, top = onScreen ? -onScreen.top : 0;
@@ -180,7 +182,7 @@ export function snapshot() {
     const range = node.ownerDocument.createRange();
     range.selectNodeContents(node);
     const r = range.getBoundingClientRect(), on = screenOf(node.ownerDocument.defaultView);
-    if (r.width > 0 && r.height > 0 && r.bottom > on.top && r.top < on.bottom && r.right > on.left && r.left < on.right) {
+    if (r.width > 0 && r.height > 0 && (all || (r.bottom > on.top && r.top < on.bottom && r.right > on.left && r.left < on.right))) {
       words.push(value);
       textLength += value.length;
     }

@@ -464,3 +464,56 @@ test("a greeting that comes while a replayed step waits for the message field is
     }
   }
 });
+
+const MAKE = "generate the clip";
+const MADE = "a new clip appeared in the gallery";
+/** A page that makes clips, as a phone shows it: the gallery with the clip of the run before begins below the screen, and stands on it once the button is pressed, under the line of the clip that is being made; that clip is there `ms` later. */
+const making = (ms: number) => `<!doctype html><title>Create</title><body style="margin:0">
+<main><h1>New clip</h1><button>Generate</button><div id="progress"></div></main>
+<div id="room" style="height:2000px"></div>
+<section><h2>Today</h2><div id="clips"><figure><img width="120" height="120" src="${GIF}"><figcaption>00:10</figcaption></figure></div></section>
+<script>
+document.querySelector("button").onclick = () => {
+  progress.innerHTML = "<p>Generating video... 5%</p>";
+  room.style.height = "0";
+  setTimeout(() => { progress.innerHTML = ""; clips.insertAdjacentHTML("afterbegin", '<figure><img width="120" height="120" src="${PNG}"><figcaption>00:05</figcaption></figure>'); }, ${ms});
+};
+</script>`;
+
+test("a clip of the run before that stood below the screen when the step's button was pressed is no result of the step: the verifier's look that takes it for one found nothing, the looks after it are told, and what is recorded is the clip that came", async () => {
+  const data: Record<string, Record<string, Entry>> = { t: { [stepKey(0, MAKE)]: { intent: MAKE, actions: [{ verb: "click", targets: [{ kind: "role", role: "button", name: "Generate" }], fingerprint: { tag: "button", text: "Generate" }, reaction: "screen" }] } } };
+  const store: RecordingStore = { get: (t, k) => data[t]?.[k], at: (t, i) => Object.entries(data[t] ?? {}).flatMap(([k, entry]) => (k.startsWith(`${i}:`) ? [entry] : [])), async set(t, k, e) { (data[t] ??= {})[k] = e; } };
+  const page = await browser.newPage();
+  await page.setContent(making(2_500));
+  await page.locator("figure img").evaluate((img: HTMLImageElement) => img.decode());
+  const engine = createWebEngine(page, { testIdAttribute: "data-testid", rootDir: "/" });
+  assert.doesNotMatch((await engine.snapshot()).text, /00:10/, "the gallery begins below the screen");
+  /** What each look of the verifier's took for the new clip, and whether it was told of the words that stood on the page before the step. */
+  const looks: { took: string; told: boolean }[] = [];
+  const agent = createAgent({
+    engine,
+    models: {
+      // A verifier that takes whichever clip it sees for the new one, until it is told which words the page showed before the step.
+      complete: async <T>(_role: string, { prompt }: ModelRequest) => {
+        const words = prompt.split("Visible text:\n")[1] as string;
+        const told = prompt.includes('\nBefore the step: the page already showed "00:10" before the step');
+        const took = words.includes("00:05") ? "00:05" : words.includes("00:10") && !told ? "00:10" : "";
+        looks.push({ took, told });
+        if (took === "") return { holds: false, pending: true, evidence: "Generating video", reasoning: "the clip is being made", x: -1, y: -1, count: 1 } as T;
+        const scale = Number(/^Screenshot: (\d+) × \d+ pixels$/m.exec(prompt)?.[1]) / (await page.evaluate(() => window.innerWidth));
+        const { x, y } = await middleOf(page, took === "00:05" ? "figure:first-child img" : "figure img");
+        return { holds: true, pending: false, evidence: took, reasoning: "a clip is there", x: Math.round(x * scale), y: Math.round(y * scale), count: 1 } as T;
+      },
+    },
+    store,
+    title: "t",
+    environment: "staging",
+    explore: true,
+    stillTime: 600,
+  });
+  await agent.do(MAKE);
+  await agent.assert(MADE, { timeout: 30_000 });
+  assert.deepEqual([looks[0], looks.at(-1)], [{ took: "00:10", told: false }, { took: "00:05", told: true }]);
+  assert.deepEqual(looks.map(({ told }) => told), looks.map((_, i) => i > 0), "told from its second look on");
+  assert.deepEqual(data.t![stepKey(1, MADE)], { claim: MADE, evidence: "appeared: 1 × img picture, 1 before" });
+});

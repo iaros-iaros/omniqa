@@ -280,6 +280,13 @@ export interface Engine {
    * for an earlier version's kinds as well, by which a proof that version recorded is waited for.
    */
   kinds?(at?: { x: number; y: number }, ask?: { since?: number; earlier?: boolean }): Promise<Kinds>;
+  /**
+   * The page as `snapshot` reads it, with what its screen does not show: the rows and the words that are scrolled away too. An
+   * assert with a timeout asks it of the page its step acts on and of the pages it looks at, on a test's first run: what stood
+   * anywhere on the page before the step is no result of it. An engine without it (a native app, whose screen is all that is
+   * read) is not asked, and such an assert goes by the screen.
+   */
+  whole?(): Promise<Snapshot>;
 }
 
 export interface AgentOptions {
@@ -1216,8 +1223,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * what came and went meanwhile. `page` is what the page showed at that count, where it could be read then: words that stood
    * there prove no result that is waited for. A look knows since when the page is what it found (`from`), and what a page said
    * that had been so for `stillTime` (`said`): a run would pass on such a page, so no proof may hold on one that waited.
+   * `all` is what the page said then beyond its screen as well (`allOf`), at that count and at each such look.
    */
-  let tally: { base: Kinds; looks: { at: number; still: string; seen: Kinds; from: number; said?: string }[]; moved: boolean; page: Snapshot | undefined } | undefined;
+  let tally: { base: Kinds; looks: { at: number; still: string; seen: Kinds; from: number; said?: string; all?: string }[]; moved: boolean; page: Snapshot | undefined; all?: string } | undefined;
   let older: typeof tally;
   let starting = false;
 
@@ -1237,6 +1245,17 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     }
   };
 
+  /**
+   * All a page says, on its screen (`screen`, as it was just read) and scrolled away: a snapshot is what the screen shows, and a
+   * phone's screen ends above a list that a desktop's shows. Undefined where the engine reads no more than its screen, or cannot
+   * read the page now: the screen's words are all that is known of it then. Read only on a run in which a model may look: a
+   * look of the verifier's is what it is held against (`weighed`), and a replay asks for none.
+   */
+  const allOf = async (screen: Snapshot): Promise<string | undefined> => {
+    const whole = healOnMiss ? await engine.whole?.().catch(() => undefined) : undefined;
+    return whole === undefined ? undefined : `${saidOn(screen)}\n${saidOn(whole)}`;
+  };
+
   /** The page's elements by kind, kept for the assert to come. Undefined where the engine does not count them or the page cannot be read now. */
   async function count(): Promise<Kinds | undefined> {
     old ??= earlierProofs();
@@ -1244,14 +1263,22 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     const seen = await engine.kinds?.(undefined, { since: since?.base.look, earlier: old }).catch(() => undefined);
     if (seen === undefined) return undefined;
     if (calm !== undefined && (seen.counts[MOVING] ?? 0) > calm) busy = true;
-    if (starting) tally = { base: seen, looks: [], moved: false, page: await engine.snapshot().catch(() => undefined) };
+    if (starting) {
+      const page = await engine.snapshot().catch(() => undefined);
+      const all = page === undefined ? undefined : await allOf(page);
+      tally = { base: seen, looks: [], moved: false, page, ...(all === undefined ? {} : { all }) };
+    }
     if (since !== undefined) {
       const still = `${seen.size} ${JSON.stringify(Object.entries(seen.counts).toSorted())}`;
       const last = since.looks.at(-1);
-      const [from, known] = last?.still === still ? [last.from, last.said] : [Date.now(), undefined];
+      const [from, known] = last?.still === still ? [last.from, last] : [Date.now(), undefined];
       // Read once for a page that stands: one that is being written (a reply, word by word) is another at every look, and is not read.
-      const said = known ?? (Date.now() - from >= stillTime ? await engine.snapshot().then(saidOn, () => undefined) : undefined);
-      since.looks.push({ at: Date.now(), still, seen, from, ...(said === undefined ? {} : { said }) });
+      let { said, all } = known ?? {};
+      if (said === undefined && Date.now() - from >= stillTime) {
+        const page = await engine.snapshot().catch(() => undefined);
+        if (page !== undefined) [said, all] = [saidOn(page), await allOf(page)];
+      }
+      since.looks.push({ at: Date.now(), still, seen, from, ...(said === undefined ? {} : { said }), ...(all === undefined ? {} : { all }) });
       since.moved ||= cameOf(MOVING, seen, since.base) > 0;
     }
     return seen;
@@ -1987,12 +2014,13 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       }
       /** The words a look of this run quoted for the result, which the page had shown before the step (`weighed`): the looks after it are told so. */
       let wereThere: string | undefined;
-      /** One look of the verifier's: what it says, when, of which page, where on that page it sees the result, and whether it was told of words that stood there before the step. */
+      /** One look of the verifier's: what it says, when, of which page and what that page said beyond its screen too (`all`, on a run that weighs its looks), where on that page it sees the result, and whether it was told of words that stood there before the step. */
       const look = async () => {
         // Taken right before the call, once the picture stands still: the evidence polling above reads the text snapshot only.
         const shot = await screenshot();
         if (shot.moved) snapshot = await engine.snapshot();
         const page: Look = { seen: (counted === undefined ? undefined : await count()) ?? { counts: {} }, snapshot };
+        const all = counted?.all === undefined ? undefined : await allOf(snapshot);
         const at = Date.now();
         const earlier = wasThere ? recorded?.evidence : wereThere;
         const said = await models.complete<Verification>("executor", {
@@ -2006,7 +2034,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
           images: [shot.png],
         });
         const { x = -1, y = -1 } = said;
-        return { said, at, page, told: earlier !== undefined, point: said.holds && x >= 0 && y >= 0 ? { x: x / shot.scale, y: y / shot.scale } : undefined };
+        return { said, at, page, all, told: earlier !== undefined, point: said.holds && x >= 0 && y >= 0 ? { x: x / shot.scale, y: y / shot.scale } : undefined };
       };
       // A claim with a timeout is looked at again until it holds or its time is up: about ten looks whatever the time, close
       // together at first (a result that is nearly there) and a sixth of the time apart at most. A model call each: a replay,
@@ -2033,6 +2061,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
        * page of this run did not say came back with the step (a line that says "Saved" again once the saving is over): neither
        * is held against the verifier, nor is anything where the page is not counted. One that is told and says so again is taken
        * at its word, as on a later run, and its words are not recorded: a page said them while the result was awaited.
+       * What a page showed is all it said, where the engine reads that (`allOf`), and not its screen's part: on that phone the
+       * gallery begins below the screen when the step's button is pressed, so its clip was not among the words of the page
+       * before the step, and the look passed as it had. The block at the point is what keeps a true result whose words the
+       * page says somewhere already (a clip as long as an older one).
        * ponytail: the whole quote must have stood there, as for recorded words: one with a line that came with the step (the
        * message that was sent) passes for the result. How often the page says each line, before the step and now, is the upgrade.
        */
@@ -2040,7 +2072,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         if (!one.said.holds || one.told || counted?.page === undefined) return one;
         const quote = redact(one.said.evidence);
         const says = quoted(quote);
-        if (!says(saidOn(counted.page)) || [...denied.map(({ page }) => saidOn(page.snapshot)), ...counted.looks.flatMap(({ said }) => said ?? [])].some((said) => !says(said))) return one;
+        if (!says(counted.all ?? saidOn(counted.page)) || [...denied.map(({ page, all }) => all ?? saidOn(page.snapshot)), ...counted.looks.flatMap(({ said, all }) => all ?? said ?? [])].some((said) => !says(said))) return one;
         if (one.point !== undefined) {
           const here = await engine.kinds?.(one.point, { since: counted.base.look }).catch(() => undefined);
           // A page that cannot be counted now says nothing against the look.

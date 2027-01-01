@@ -715,6 +715,34 @@ test("a row says where its element is: the middle of its box in the page's viewp
   assert.equal(new Set(snap.elements.map((e) => `${e.at?.x}, ${e.at?.y}`)).size, 5, "each at a place of its own");
 });
 
+test("the whole page is read as its screen is, with what is scrolled away: the rows and the words below the screen and in a frame of its own origin there, nothing a user would not see there, and no more than its limit of a page without end", async () => {
+  await page.setContent(`<!doctype html><title>Create</title><body style="margin:0">
+<h1>New clip</h1><button>Generate</button>
+<div style="height:3000px"></div>
+<h2>Today</h2><p>00:10</p><a href="/clips/1">Open the clip</a><input aria-label="Caption" value="at the sea">
+<p style="display:none">Hidden words</p><div aria-hidden="true"><button>Ghost</button></div>
+<iframe srcdoc="<p>Framed words</p><button>Framed button</button>"></iframe>
+<script>var inScript = "script words";</script>`);
+  const screen = await engine.snapshot();
+  assert.deepEqual([screen.elements.map((e) => e.name), screen.text], [["Generate"], "New clip\nGenerate"], "the screen ends above the list");
+  const whole = await engine.whole?.();
+  assert.ok(whole, "the web engine reads the whole page");
+  assert.deepEqual([whole.url, whole.title], [screen.url, "Create"]);
+  assert.deepEqual(whole.elements.map((e) => [e.role, e.name, e.value, e.href === undefined ? undefined : new URL(e.href).pathname]), [
+    ["button", "Generate", undefined, undefined],
+    ["link", "Open the clip", undefined, "/clips/1"],
+    ["textbox", "Caption", "at the sea", undefined],
+    ["button", "Framed button", undefined, undefined],
+  ]);
+  assert.equal(whole.text, "New clip\nGenerate\nToday\n00:10\nOpen the clip\nFramed words\nFramed button");
+  // Reading it moved nothing, and the screen's next read is what it was.
+  assert.deepEqual([await page.evaluate(() => window.scrollY), (await engine.snapshot()).text], [0, screen.text]);
+  // A page without end: the first 60 000 characters and 2000 rows of it.
+  await page.setContent(`<!doctype html><body>${"<p>twelve chars</p>".repeat(6000)}${"<button>More</button>".repeat(2100)}`);
+  const endless = await engine.whole?.();
+  assert.deepEqual([endless?.text.length, endless?.elements.length], [60_000, 2000]);
+});
+
 test("on a viewport wider than the cap, a point read off the scaled screenshot and divided by its scale lands; one off the element is refused with the model's own point", async () => {
   const wide = await browser.newPage({ viewport: { width: 2400, height: 1000 } });
   try {

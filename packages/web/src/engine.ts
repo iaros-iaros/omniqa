@@ -5,7 +5,7 @@ import { converted, elementName, onElement, refusePoint, ReplayMiss, type Act, t
 import { hostPatterns, linkedPatterns } from "./hosts.ts";
 import { describeElement, describeFrame, frameRoot, hitTest, hostLocator, idsAround, isDisabled, kindsOf, locatorFor, readNow, resolveSeen, resolveTarget, type Elsewhere } from "./locators.ts";
 import { shrinkPng } from "./png.ts";
-import { soon, takeSnapshot, type WebSnapshot } from "./snapshot.ts";
+import { soon, takeSnapshot, takeWhole, type WebSnapshot } from "./snapshot.ts";
 import { wheelable } from "./wheel.ts";
 
 export interface WebEngineOptions {
@@ -347,6 +347,8 @@ export function createWebEngine(page: PageLike, opts: WebEngineOptions): Engine 
 
   return {
     snapshot: () => takeSnapshot(page),
+
+    whole: () => takeWhole(page),
 
     async submits(ref: string, snapshot: Snapshot): Promise<string[]> {
       const element = (snapshot as WebSnapshot).elements.find((e) => e.ref === ref);

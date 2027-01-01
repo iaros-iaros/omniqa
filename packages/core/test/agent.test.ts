@@ -884,10 +884,12 @@ const TALK = moments([-1, HELLO], [0, HELLO, ASKED, DOTS], [9_000, HELLO, ASKED,
  * where no other `decisions` are given; the engine's own part of a `wait`, until the network is idle, takes `idle` ms, performed or replayed.
  * `unread`: while a model thinks about a step the page cannot be read, as one that is on its way to another address.
  * `opened`: so many ms after the message the page is another one, which knows nothing of the looks before.
+ * `below`: the blocks, by name, that stand below the screen so many ms after the message (-1 before): the page's table and text
+ * leave them out, as a snapshot is its screen's, and the engine's `whole` reads them, which it has unless `whole` is false.
  * The page is counted as the web engine counts one: by element, each look with its number, what came since a look, and at a point
  * the blocks that came, with the look since which each says what it says.
  */
-function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project" | "firstRun">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; count?: number; blind?: number; replies?: number; told?: number; quote?: string; unread?: boolean; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; opened?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
+function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<AgentOptions, "explore" | "replay" | "redact" | "project" | "firstRun">> & { data?: Record<string, Record<string, Entry>>; around?: string | null; count?: number; blind?: number; replies?: number; told?: number; quote?: string; unread?: boolean; below?: (since: number) => string[]; whole?: boolean; pending?: () => boolean; timeout?: number; counts?: boolean; opens?: number; opened?: number; decisions?: Decision[]; idle?: number; steps?: (agent: ReturnType<typeof createAgent>) => Promise<void> } = {}) {
   return onClock(async () => {
     let sent: number | undefined;
     const now = () => shown(sent === undefined ? -1 : Date.now() - sent, Date.now());
@@ -900,11 +902,18 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
     /** What the page keeps of a look: which elements showed something, how often it said each thing and since which look, and how much of it moved. */
     let kept = new Map<number, { showed: Set<string>; said: Map<string, [times: number, since: number]>; moving: number }>();
     let another = false;
+    /** How often the whole page was read. */
+    let wholes = 0;
+    /** The page as it is read: what its screen shows, or all of it. */
+    const pageOf = async (all: boolean): Promise<Snapshot> => {
+      if (all) wholes++;
+      if (planning && o.unread === true) throw new Error("omniqa: the page has no document body; is it still navigating?");
+      const under = all ? [] : (o.below?.(sent === undefined ? -1 : Date.now() - sent) ?? []);
+      return page([el("e1", "button", "Send")], wordsOf(now().filter(([kind]) => !under.some((name) => kind.startsWith(`#${name} `)))).join("\n"));
+    };
     const engine: Engine = {
-      async snapshot() {
-        if (planning && o.unread === true) throw new Error("omniqa: the page has no document body; is it still navigating?");
-        return page([el("e1", "button", "Send")], wordsOf(now()).join("\n"));
-      },
+      snapshot: () => pageOf(false),
+      ...(o.whole === false ? {} : { whole: () => pageOf(true) }),
       screenshot: async () => ({ png: SHOT, scale: 2 }),
       async perform(decision) {
         if (decision.verb === "scroll") return { verb: "scroll", value: "down" };
@@ -997,7 +1006,7 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
     const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: o.explore ?? true, replay: o.replay, redact: o.redact, project: o.project, firstRun: o.firstRun, report: (m) => reports.push(m) });
     const steps = o.steps ?? (async (a) => { await a.do(SEND); await a.assert(REPLY, { timeout: o.timeout ?? 180_000 }); });
     const ended = await steps(agent).then(() => "passed", (err: Error) => err.message);
-    return { ended, sent: (sent ?? 0) / 1000, at: (Date.now() - (sent ?? 0)) / 1000, looks: seen, points, asks, reports, data, evidence: (data.t?.[REPLIED] as { evidence: string } | undefined)?.evidence };
+    return { ended, sent: (sent ?? 0) / 1000, at: (Date.now() - (sent ?? 0)) / 1000, looks: seen, points, asks, wholes, reports, data, evidence: (data.t?.[REPLIED] as { evidence: string } | undefined)?.evidence };
   });
 }
 /** The recording of a chat whose reply was proven by `evidence`. */
@@ -1245,6 +1254,10 @@ test("the words of a recorded proof are held against a later run's pages like th
 
 /** A chat that keeps what it said: the reply of the run before stands there, and the reply to come says the same, `reply` ms after the message. One that is still loading shows the earlier reply only `loaded` ms after it was opened. */
 const SAID = "Reply: on Sundays";
+/** The reply of the run before stands below the screen until the message is sent. */
+const onceSent = (since: number): string[] => (since < 0 ? ["then"] : []);
+/** Whether a look of the verifier's was told that the page showed `SAID` before the step. */
+const toldSaid = (look: { prompt: string }): boolean => look.prompt.includes(`\nBefore the step: the page already showed ${JSON.stringify(SAID)} before the step`);
 const repeating = (reply: number, loaded = 0) => (since: number, now: number): Shown => {
   const before: Shown = now < loaded ? [HELLO] : [HELLO, ["#then div.left words left", SAID]];
   return since < 0 ? before : [...before, ASKED, ...(since < reply ? [] : [inReply(SAID)])];
@@ -1307,7 +1320,7 @@ test("a verifier's own words for a result that is waited for prove nothing where
   // Seen on a real product, on a test's first run on a phone: a gallery kept the clip of the run before, the verifier's first look
   // took it for the new one, which was 5% made, and the assert passed on it; its quote of that clip was recorded as the proof.
   const step = `step 2 (${JSON.stringify(REPLY)})`;
-  const told = (look: { prompt: string }): boolean => look.prompt.includes(`\nBefore the step: the page already showed ${JSON.stringify(SAID)} before the step`);
+  const told = toldSaid;
   // A verifier that takes the reply of the run before for the answer, and wants a second one once it is told (12 looks of 13, and none of 33).
   const first = await chat(repeating(9_000), { quote: SAID, told: 2 });
   assert.deepEqual([first.ended, first.at >= 9, first.evidence], ["passed", true, "appeared: 1 × div words left, 2 before"], `at ${first.at} s`);
@@ -1329,6 +1342,33 @@ test("a verifier's own words for a result that is waited for prove nothing where
   const native = await chat(repeating(Infinity), { quote: SAID, counts: false });
   for (const [name, run] of Object.entries({ sent, block, native })) assert.deepEqual([run.ended, run.looks.some(told), run.looks.some((look) => look.prompt.includes("Before the step"))], ["passed", false, false], name);
   assert.deepEqual([block.looks.length, block.evidence], [1, "appeared: 1 × div words left, 1 before"]);
+});
+
+test("the words a page showed before the step are all it said then, below its screen too: a look that quotes the result of the run before once a phone's screen shows it found nothing", async () => {
+  // Seen on a real product: on a phone the gallery with the clip of the run before begins below the screen when the step's button
+  // is pressed, and stands on it once the new clip's card has come. A page's table and text are its screen's, so that clip was
+  // not among the words the page showed before the step, and the look that took it for the new one passed as it had before.
+  const step = `step 2 (${JSON.stringify(REPLY)})`;
+  const proof = "appeared: 1 × div words left, 2 before";
+  const first = await chat(repeating(9_000), { below: onceSent, quote: SAID, told: 2 });
+  assert.deepEqual([first.ended, first.at >= 9, first.evidence], ["passed", true, proof], `at ${first.at} s`);
+  assert.deepEqual(first.looks.map(toldSaid), first.looks.map((_, i) => i > 0), "told from its second look on");
+  // No reply comes: the assert fails, where it passed two seconds after the message.
+  const never = await chat(repeating(Infinity), { below: onceSent, quote: SAID, told: 2, timeout: 20_000 });
+  assert.deepEqual([never.ended, never.evidence], [`assertion failed at ${step}: no reply yet`, undefined]);
+  // The screen shows it three seconds later: the pages in between said it all the while, below their screens, so it did not come back with the step.
+  const later = await chat(repeating(30_000), { below: (since) => (since < 3_000 ? ["then"] : []), quote: SAID, told: 2 });
+  assert.deepEqual([later.ended, later.at >= 30, later.evidence], ["passed", true, proof], `at ${later.at} s`);
+  assert.deepEqual([later.looks.some(toldSaid), later.looks.findIndex(toldSaid) > 1], [true, true], "told once a look had quoted it, and no look before");
+  // A block that came where the verifier points is the result, whatever the page says below its screen: the same words a second time.
+  const twice = await chat(repeating(1_000), { below: () => ["then"], quote: SAID });
+  assert.deepEqual([twice.ended, twice.at < 9, twice.evidence, twice.looks.some(toldSaid)], ["passed", true, proof, false], `at ${twice.at} s`);
+  // An engine that reads its screen alone goes by that, as before: such a look is taken at its word.
+  const screen = await chat(repeating(9_000), { below: onceSent, quote: SAID, told: 2, whole: false });
+  assert.deepEqual([screen.ended, screen.at < 9, screen.evidence, screen.looks.length], ["passed", true, SAID, 1], `at ${screen.at} s`);
+  // A run in which no model may look weighs none: a replay reads no page twice for it.
+  const replayed = await chat(TALK, { data: talked(CAME), explore: false });
+  assert.deepEqual([replayed.ended, replayed.looks.length, replayed.wholes, first.wholes > 0], ["passed", 0, 0, true]);
 });
 
 test("an assert without a timeout asks and answers what it always did, and a proof it cannot count is none", async () => {
