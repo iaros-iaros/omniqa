@@ -1,5 +1,9 @@
 # @omniqa/browser
 
+## 0.45.17
+
+No changes in this release.
+
 ## 0.45.16
 
 No changes in this release.
