@@ -656,6 +656,40 @@ test("a quote the verifier put together from several places of the page is recor
   await assert.rejects(strict.agent.assert(CLAIM), /recording stale at step 1/);
 });
 
+test("a quote that differs from the page only by white space is the page's: a price the page writes in two pieces is one to the verifier, whose quote is recorded, alone, as a part of several and in a run of words, and found by a later run with no model, also on a page that writes it in one piece; a quote with another character is on no page", async () => {
+  // Seen on a real product: a plan's price was two pieces of markup, which the page's text says with a space between them and the
+  // screenshot shows as one price. The verifier found the claim to hold and quoted the price as it reads, in three runs of three:
+  // nothing was recorded, the run said to word the claim for what the page says, and every later run would have asked the model.
+  const [PIECES, WHOLE] = [["$399", ".99"], ["$399.99"]].map((price) => ["Ultra for life", "Lifetime", "$999.99", ...price, "once", "Pay with card", "You will be charged a one-time fee of USD 399.99 today."].join("\n")) as [string, string];
+  const verified = (evidence: string, text = PIECES) => agentWith({ pages: [page([el("e1", "button", "Pay $399 .99")], text)], script: { executor: [{ holds: true, evidence, reasoning: "shown" }] } });
+  for (const [evidence, kept] of [
+    ["Lifetime $999.99 $399.99 once", "Lifetime $999.99 $399.99 once"],
+    ["Ultra for life — Lifetime $999.99 $399.99 once — You will be charged a one-time fee of USD 399.99 today.", "Ultra for life\nLifetime $999.99 $399.99 once\nYou will be charged a one-time fee of USD 399.99 today."],
+    ["Lifetime $999.99 $399.99 once You will be charged a one-time fee of USD 399.99 today.", "Lifetime $999.99 $399.99 once\nYou will be charged a one-time fee of USD 399.99 today."],
+    ["e1 | button | Pay $399.99", "e1 | button | Pay $399.99"],
+  ] as const) {
+    const a = verified(evidence);
+    await a.agent.assert(CLAIM);
+    assert.deepEqual([a.data.t?.[CKEY], a.reports], [{ claim: CLAIM, evidence: kept }, [`omniqa: verified step 1 ("${CLAIM}"): ${JSON.stringify(kept)} (1 model call)`]], evidence);
+    // Another device's page may write the price in one piece: the quote is the same words there.
+    for (const text of [PIECES, WHOLE]) {
+      const replay = agentWith({ pages: [page([el("e1", "button", "Pay $399.99")], text)], data: structuredClone(a.data), explore: false });
+      await replay.agent.assert(CLAIM);
+      assert.equal(replay.calls.length, 0, evidence);
+    }
+  }
+  // The other way round: a quote in the page's two pieces is found where the page writes one.
+  const pieces = agentWith({ pages: [page([], WHOLE)], data: { t: { [CKEY]: { claim: CLAIM, evidence: "Lifetime $999.99 $399 .99 once" } } }, explore: false });
+  await pieces.agent.assert(CLAIM);
+  assert.equal(pieces.calls.length, 0);
+  // Another price is another quote, on a first run and on a replay.
+  const other = verified("Lifetime $999.99 $398.99 once");
+  await other.agent.assert(CLAIM);
+  assert.deepEqual([other.data.t, other.reports[0]], [undefined, `omniqa: nothing recorded for step 1 ("${CLAIM}"): the page says "Lifetime $999.99 $398.99 once" neither in its text nor in its table (a picture's words, a field's hint), so no replay finds it and every run asks the model: word the claim for what the page says in words`]);
+  const stale = agentWith({ pages: [page([], PIECES)], data: { t: { [CKEY]: { claim: CLAIM, evidence: "Lifetime $999.99 $398.99 once" } } }, explore: false });
+  await assert.rejects(stale.agent.assert(CLAIM), /recording stale at step 1/);
+});
+
 test("assert replay waits for late evidence before judging it stale", async () => {
   let snapshots = 0;
   const late: Engine = { async snapshot() { return page([], ++snapshots < 3 ? "Loading" : "Cart: 1 item"); }, screenshot: async () => ({ png: SHOT, scale: 1 }), perform: () => Promise.reject(new Error("unused")), replay: () => Promise.reject(new Error("unused")) };
