@@ -661,7 +661,20 @@ const saidOn = (page: Snapshot): string => normalizeText(pageSection(page).join(
  */
 function quoted(evidence: string): (said: string) => boolean {
   const needles = evidence.split(/\n|; |\[redacted\]|\[?(?:…|\.{3,})\]?/).map((part) => normalizeText(part).replace(/^e\d+ \| /, "").replace(/ \| href=\S+/, "").trim()).filter((part) => part !== "");
-  return (said) => needles.length > 0 && needles.every((needle) => said.includes(needle));
+  return (said) => needles.length > 0 && needles.every(within(said));
+}
+
+/**
+ * Whether what a page says (`said`) holds some words: as they stand, or with other white space. A page's text has a space
+ * wherever two pieces of its markup meet, also inside what a user reads as one word: a price written as `$399` and `.99` is
+ * `$399 .99` there and `$399.99` in the screenshot, which is how a verifier quoted it, and nothing was recorded of a claim that
+ * held. Another device's page may write the same words in one piece, so it holds either way round.
+ * ponytail: all white space, so `no table` is found in `notable`; a page's text that joins what the screen shows as one word
+ * (the snapshot's, by where its text nodes meet) if two quotes are ever told apart by a space alone.
+ */
+function within(said: string): (words: string) => boolean {
+  let tight: string | undefined;
+  return (words) => said.includes(words) || (tight ??= said.replace(/\s/g, "")).includes(words.replace(/\s/g, ""));
 }
 
 /**
@@ -692,12 +705,13 @@ function parted(evidence: string, said: string): string {
 /** `quote` cut into runs of two words at least that `said` holds, the last of them as long as it can be; none where it cannot be cut so. */
 function runs(quote: string, said: string): string[] | undefined {
   const words = quote.split(" ");
+  const says = within(said);
   // Where a run can end, with where the longest run that ends there starts.
   const from = new Map([[0, 0]]);
   for (let i = 0; i < words.length; i++) {
     if (!from.has(i)) continue;
     // A run the page does not say is not said with a word more either.
-    for (let j = i + 2; j <= words.length && said.includes(words.slice(i, j).join(" ")); j++) if (!from.has(j)) from.set(j, i);
+    for (let j = i + 2; j <= words.length && says(words.slice(i, j).join(" ")); j++) if (!from.has(j)) from.set(j, i);
   }
   if (!from.has(words.length)) return undefined;
   const cut: string[] = [];
