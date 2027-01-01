@@ -1003,7 +1003,9 @@ tests/
     api/_auth.ts
   prod/
     e2e/landing.e2e.ts
+  steps/cart.ts
   __recordings__/dev/e2e/cart.json
+  __recordings__/dev/steps/cart.json
 ```
 
 `omniqa write` puts a case's test in `tests/<tier>/<kind>/<suite>.<suffix>`: `e2e` or `api`, with the suffix
@@ -1085,13 +1087,62 @@ to the executor), and what the step did is its recording: `re-recorded  step 15 
 (--rerecord: no reviewer was asked)`, with the recorded actions and the new ones under it. No reviewer is asked, and the
 environment's `explore` is not needed: naming the step is the judgement. An assert so named is verified as on the first
 run, and its evidence takes the old one's place. Every other step runs as on any run, so one that no longer fits after
-it fails or heals as ever. Several steps are `--rerecord 15,17`.
+it fails or heals as ever. Several steps are `--rerecord 15,17`, and a step of a [steps function](#steps-files) is
+named with its function, `--rerecord addToCart:2`.
 
 The flag is one test's: a run that takes more than one file, or more than one test of its file, is refused before
 anything runs (the step of every test it took would be recorded unjudged), which is why the printed command names the
 file, the device and the test. Without `--project` the step is recorded anew on every device the test runs on. A number
 the test has no step for records nothing, and the run says so under the test. Where the product is what changed, the
 test's words are what to change, by hand or by `omniqa sync`.
+
+#### Steps files
+
+Steps that several tests share are written once, as a function in a file of `tests/steps/`, and each test calls it by
+its name:
+
+```ts
+// tests/steps/cart.ts
+export async function addToCart({ agent }) {
+  await agent.do('click "Add to cart"');
+  await agent.assert("the cart shows one item");
+}
+```
+
+```ts
+test("cart-2: A guest pays for a widget", { tag: ["@cart"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.steps.addToCart();
+  await agent.do("go to the checkout");
+});
+```
+
+Nothing is imported and nothing is passed: `agent.steps` has every function the files of `tests/steps/` export, by its
+name, and a function is handed what a test is handed, by the names its first argument takes (`{ agent }`,
+`{ agent, mail }`). What a call is given comes after that, `agent.steps.generateImages(4)` for
+`export async function generateImages({ agent }, count)`, and what the function returns is what the call returns. A
+name is one function's: two files that each export it stop every test and name both files, since the call would be
+either, and a name no file exports fails its test with the names there are. A steps function calls no other steps
+function.
+
+A function's steps are recorded once, under its name, in the recording of its file: `tests/steps/cart.ts` in
+`tests/__recordings__/dev/steps/cart.json` on a dev environment and in `tests/__recordings__/prod/steps/cart.json` on
+production, each device with its own layer as in a test's recording. The test's recording keeps the call as one step at
+its place. So the first test that calls a function plans its steps, and every other test and every later run replays
+them; a heal of one of them is the heal of every test that calls the function, and two tests of one flow cannot come to
+do its steps differently. That is also the limit: a function is for steps that are done the same way wherever it is
+called. Called with other values its steps read otherwise, and each wording is recorded once beside the others.
+
+A run names a function's step by its number in the function, `healed step 2 of addToCart ("the cart shows one item")`,
+`recording stale at step 1 of addToCart (…)`, and the call counts as one step of its test: the step after
+`agent.steps.addToCart()` above is the test's step 2. The [report of a failed run](#the-report-of-a-failed-run) has a
+function's steps in the test's list, each with its number in the function and the function's name beside its words,
+and a heal's row in a pull request reads `2 of addToCart`. The command a failure prints for a step to
+[record anew](#a-step-recorded-anew) names it so, `--rerecord addToCart:2`, and says that the recording is every
+test's that calls the function.
+
+`omniqa write` writes no such call yet, and the fixer leaves a test that has one to a person, as it does any test
+changed by hand.
 
 #### The devices of a test
 
