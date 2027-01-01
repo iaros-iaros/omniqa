@@ -8,11 +8,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { ACCOUNTS_FILE, addCases, budgeted, buildPlan, createModels, loadConfig, loadProduct, MAILBOX_SHAPE, ModelUnreachable, openRecording, openTranscript, parsePlan, parseProduct, readState, recordingPath, recordOnboarding, recordPlan, stepKey, testTitle, transcriptName, writePlan, type Action, type Plan, type PlanCase, type RecordingProject } from "@omniqa/core";
+import { ACCOUNTS_FILE, addCases, budgeted, buildPlan, createModels, loadConfig, loadProduct, MAILBOX_SHAPE, ModelUnreachable, openRecording, openTranscript, parsePlan, parseProduct, readState, recordingPath, recordOnboarding, recordPlan, stepKey, testTitle, transcriptName, writePlan, type Action, type Plan, type PlanCase, type RecordingProject, type Entry } from "@omniqa/core";
 import { requestApi } from "@omniqa/browser";
 import { parseSignUp, signUpWith, tearDown, type SignUpSpec } from "../src/auth.ts";
 import { accountsOwed } from "../src/accounts.ts";
 import { loadSkill } from "../src/skills.ts";
+import type { StepsFunction } from "../src/steps.ts";
 import { accountsLine, captureApi, caseFacts, caseGrep, createWriter, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, groupTests, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, recordedStepLines, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, type TestStep, writingEnvironment } from "../src/writer.ts";
 import { runEnv } from "../src/commands/test.ts";
 import { grepPattern } from "../src/devices.ts";
@@ -255,6 +256,34 @@ test("renderE2eTest renders the mail steps on the mail fixture; checkSteps takes
   assert.equal(readOnlyViolation([goto, { kind: "mailCode", value: "" }] as TestStep[], new Map()), `step 2 ("type the letter's code") types into a form: ${rule}`);
   assert.equal(readOnlyViolation([goto, { kind: "mailOpen", value: "Confirm email" }] as TestStep[], new Map()), `step 2 ("open the letter's link Confirm email") reads a letter, which only a change on the product sends: ${rule}`);
   assert.equal(readOnlyViolation([goto, welcome] as TestStep[], new Map()), `step 2 ("read the letter Welcome") reads a letter, which only a change on the product sends: ${rule}`);
+});
+
+test("renderE2eTest renders the call of a steps function as one line and asks for the agent; checkSteps takes the call of a function the project has and the writer can call; readOnlyViolation reads what the function has recorded", () => {
+  const guest = makePlan().suites[0]!.cases[0]!;
+  const [goto, title] = [{ kind: "goto", value: "/" }, { kind: "expectTitle", value: "Shop" }];
+  const steps = [goto, { kind: "steps", value: "addToCart" }, title] as TestStep[];
+  const [head, ...body] = renderE2eTest(guest, steps).split("\n");
+  assert.match(head!, /async \(\{ page, agent \}\) => \{$/);
+  assert.deepEqual(body, ['  await page.goto("/");', "  await agent.steps.addToCart();", "  await expect(page).toHaveTitle(/Shop/);", "});"]);
+  const functions = new Map<string, StepsFunction>([
+    ["addToCart", { name: "addToCart", file: "/p/tests/steps/cart.ts", run: async ({ agent }) => agent }],
+    ["addSome", { name: "addSome", file: "/p/tests/steps/cart.ts", run: async ({ agent }, count) => [agent, count] }],
+  ]);
+  assert.deepEqual(checkSteps(steps, [], [], false, undefined, functions), steps);
+  assert.throws(() => checkSteps(steps, []), /^Error: refused: step 2: a steps step calls a steps function, and the project has none$/);
+  assert.throws(() => checkSteps([goto, { kind: "steps", value: "addToCard" }, title], [], [], false, undefined, functions), /^Error: refused: step 2: no steps function "addToCard"; the project's steps functions: addToCart, addSome$/);
+  assert.throws(() => checkSteps([goto, { kind: "steps", value: "addSome" }, title], [], [], false, undefined, functions), /^Error: refused: step 2: the steps function "addSome" is a person's to call \(its call takes values\): walk its steps with do and assert$/);
+  // On a read-only production the call is judged by what its function has recorded, and it stands at one place among the test's own steps.
+  const click = { verb: "click" as const, targets: [{ kind: "role" as const, role: "button", name: "Add to cart" }], fingerprint: { tag: "button", text: "Add to cart" } };
+  const link = { verb: "click" as const, targets: [{ kind: "role" as const, role: "link", name: "About" }], fingerprint: { tag: "a", text: "About" } };
+  const flow = [goto, { kind: "steps", value: "addToCart" }, { kind: "do", value: "open about" }] as TestStep[];
+  const walked = new Map<number, Entry>([[0, { steps: "addToCart" }], [1, { intent: "open about", actions: [link] }]]);
+  assert.equal(readOnlyViolation(flow, walked, () => [{ intent: "open the menu", actions: [link] }, { claim: "the menu is open", evidence: "Menu" }]), undefined);
+  assert.equal(readOnlyViolation(flow, walked, () => []), 'step 2 ("agent.steps.addToCart") has no recorded actions: run it in a session first (the steps tool) so its actions are known to be read-only');
+  assert.equal(readOnlyViolation(flow, walked), 'step 2 ("agent.steps.addToCart") has no recorded actions: run it in a session first (the steps tool) so its actions are known to be read-only');
+  assert.equal(readOnlyViolation(flow, walked, () => [{ intent: "add it", actions: [click] }]), 'step 2 ("agent.steps.addToCart") would click role button "Add to cart": a case on the read-only production tier may only follow links and read');
+  // A step the session walked as a navigation is found at its place behind the call.
+  assert.equal(navigatedStep(flow, new Map<number, Entry>([[0, { steps: "addToCart" }], [1, { intent: "open about", actions: [{ verb: "navigate", value: "/about" }] }]])), 'step 3 ("open about") was walked as navigate to /about, not a click: reach that page the way a user does (click the link or button that leads there, opening the menu that hides it first), or start the test there with its one goto');
 });
 
 test("a written test's tag is renamed in its file: its other tags, its body and the file's other tests are left alone, and two tags given one name are said once", () => {
@@ -651,20 +680,20 @@ async function writeGivingUp(args: string[]): Promise<Awaited<ReturnType<typeof 
   assert.match(r.stdout, /\nwritten 0, needs a human 1, failed 0; /);
   return r;
 }
-const transcriptLines = async (): Promise<Record<string, unknown>[]> => {
-  const runs = join(project, ".omniqa", "runs");
+const transcriptLines = async (dir = project): Promise<Record<string, unknown>[]> => {
+  const runs = join(dir, ".omniqa", "runs");
   const newest = (await readdir(runs)).filter((f) => f.endsWith("-write.jsonl")).toSorted().at(-1) as string;
   return (await readFile(join(runs, newest), "utf8")).trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
 };
 
-before(async () => {
-  models = await fakeModelServer();
-  project = await fakeProject(site.url, models);
-  await writeFile(join(project, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: true }\n  prod: { url: ${site.url}, tier: production, explore: false, mutations: false }\naccounts:\n  free: { email: $OMNIQA_FREE_EMAIL, password: $OMNIQA_FREE_PASSWORD }\nroles: [member]\n`);
-  await writeFile(join(project, ".env"), "OPENAI_API_KEY=fake\nOMNIQA_FREE_EMAIL=a@b.test\nOMNIQA_FREE_PASSWORD=pw\n");
-  await mkdir(join(project, ".omniqa", "knowledge", "crawl"), { recursive: true });
-  await writeFile(join(project, ".omniqa", "knowledge", "crawl", "home.md"), `# / — Shop\n<!-- knowledge: no-repo 2026-10-22T00:00:00.000Z -->\n\n### Page\n\n- route: /\n- url: ${site.url}/\n- title: Shop\n\n### Elements\n\ne1 | link | About\ne2 | button | Add to cart\n`);
-  await writePlan(join(project, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [
+/** A project on the sample shop as the writer's tests find it: a stage that explores and a read-only production, one account, the home page's knowledge, a plan of six cases, and a test of somebody's own. */
+async function shopProject(): Promise<string> {
+  const dir = await fakeProject(site.url, models);
+  await writeFile(join(dir, ".omniqa", "product.yaml"), `name: Shop\nenvironments:\n  staging: { url: ${site.url}, explore: true, replay: true }\n  prod: { url: ${site.url}, tier: production, explore: false, mutations: false }\naccounts:\n  free: { email: $OMNIQA_FREE_EMAIL, password: $OMNIQA_FREE_PASSWORD }\nroles: [member]\n`);
+  await writeFile(join(dir, ".env"), "OPENAI_API_KEY=fake\nOMNIQA_FREE_EMAIL=a@b.test\nOMNIQA_FREE_PASSWORD=pw\n");
+  await mkdir(join(dir, ".omniqa", "knowledge", "crawl"), { recursive: true });
+  await writeFile(join(dir, ".omniqa", "knowledge", "crawl", "home.md"), `# / — Shop\n<!-- knowledge: no-repo 2026-10-22T00:00:00.000Z -->\n\n### Page\n\n- route: /\n- url: ${site.url}/\n- title: Shop\n\n### Elements\n\ne1 | link | About\ne2 | button | Add to cart\n`);
+  await writePlan(join(dir, "tests", "plan.md"), buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [
     pc("A guest adds a widget to the cart", "P0", ["dev"], true),
     pc("A guest reaches the about page", "P1", ["dev"]),
     pc("A guest sees the cart after adding", "P1", ["dev"]),
@@ -672,7 +701,13 @@ before(async () => {
     pc("A guest sees the shop title", "P2", ["dev"]),
     pc("A guest opens about", "P2", ["dev"]),
   ].map((one) => drafted(one)) }] }, { product: "Shop", date: "2026-10-22" }));
-  await writeFile(join(project, "tests", "other.e2e.ts"), 'import { test, expect } from "omniqa/test";\n\ntest("A guest reads the footer", async ({ page }) => {\n  await page.goto("/");\n  await expect(page).toHaveTitle(/Shop/);\n});\n');
+  await writeFile(join(dir, "tests", "other.e2e.ts"), 'import { test, expect } from "omniqa/test";\n\ntest("A guest reads the footer", async ({ page }) => {\n  await page.goto("/");\n  await expect(page).toHaveTitle(/Shop/);\n});\n');
+  return dir;
+}
+
+before(async () => {
+  models = await fakeModelServer();
+  project = await shopProject();
 });
 after(async () => {
   await models.close();
@@ -818,6 +853,55 @@ test("the writer and the reviewer of a case are shown the approved tests of its 
     assert.match(models.lastPrompt("review-tests"), /\nApproved tests of this case's group \(@shop\)[\s\S]*\nWhat the reviewer sent back in this case's earlier rounds [^\n]*\nround 1: assert the url too$/);
   } finally {
     await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+  }
+});
+
+test("a case whose flow goes through a steps function of the project: the writer is shown the function with its steps, its session runs it in one call, write_test writes the call as one step of the test, and the reviewer reads what it calls; the next case that calls it walks it with no model", async () => {
+  // A project of its own: what the test finds is what it made.
+  const own = await shopProject();
+  const files = [join(own, "tests", "dev", "e2e", "shop.e2e.ts"), join(own, "tests", "__recordings__", "dev", "e2e", "shop.json")];
+  await mkdir(join(own, "tests", "steps"), { recursive: true });
+  await writeFile(join(own, "tests", "steps", "cart.ts"), 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n\nexport async function addSome({ agent }, count) {\n  await agent.do("add " + count);\n}\n');
+  const FUNCTION = 'tests/steps/cart.ts › addToCart\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n';
+  const flow = [{ kind: "goto", value: "/" }, { kind: "steps", value: "addToCart" }, { kind: "assert", value: "the cart shows one item" }];
+  const walk = [decide("open_session", {}), decide("steps", { name: "addToCart" }), decide("assert", { claim: "the cart shows one item" }), decide("close", {}), decide("write_test", { steps: flow }), done("written")];
+  try {
+    models.script("write-tests", walk);
+    models.script("review-tests", [approve]);
+    const from = models.calls.length;
+    const r = await runCli(["write", "--case", "shop-3"], own);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    // The function's two steps are planned once, by the session that runs it first, and the call and the test's own assert are what the test records.
+    assert.match(r.stdout, /\n  shop-3 round 1: writer 6 calls, session 4 calls → tests\/dev\/e2e\/shop\.e2e\.ts \(3 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve — fine\n/);
+    assert.deepEqual([count("executor", from), count("verifier", from)], [2, 2]);
+    const task = models.lastPrompt("write-tests");
+    assert.ok(task.includes(`\nSteps functions of this project, each the steps that several tests share, recorded once for all of them: where the flow goes through what one does, all of it and in its order, run it in the session with the steps tool in place of walking those steps, and write it as one step (kind steps, value its name).\n${FUNCTION}`), task);
+    assert.doesNotMatch(task, /addSome/, "a function that is a person's to call is not offered");
+    const facts = models.lastPrompt("review-tests");
+    assert.ok(facts.includes(`\nSteps functions the test calls, each as one step (agent.steps.<name>()); their steps are other tests' too, and are not this test's to word:\n${FUNCTION.trimEnd()}`), facts);
+    assert.ok(facts.includes('\nRecorded steps (tests/__recordings__/dev/e2e/shop.json):\n1. steps "addToCart": do "click \\"Add to cart\\"": click button "Add to cart"; assert "the cart shows one item": evidence "Cart: 1 item"\n2. assert "the cart shows one item": evidence "Cart: 1 item"\n'), facts);
+    assert.match(await readFile(files[0] as string, "utf8"), /\ntest\("shop-3: A guest sees the cart after adding", async \(\{ page, agent \}\) => \{\n  await page\.goto\("\/"\);\n  await agent\.steps\.addToCart\(\);\n  await agent\.assert\("the cart shows one item"\);\n\}\);\n/);
+    const recording = JSON.parse(await readFile(files[1] as string, "utf8")) as Record<string, Record<string, { steps?: string; claim?: string }>>;
+    assert.deepEqual(Object.entries(recording["shop-3: A guest sees the cart after adding"] ?? {}).map(([key, entry]) => [key, entry.steps ?? entry.claim]), [[stepKey(0, "agent.steps.addToCart"), "addToCart"], [stepKey(1, "the cart shows one item"), "the cart shows one item"]]);
+    const shared = JSON.parse(await readFile(join(own, "tests", "__recordings__", "dev", "steps", "cart.json"), "utf8")) as Record<string, Record<string, unknown>>;
+    assert.deepEqual(Object.keys(shared.addToCart ?? {}), [stepKey(0, 'click "Add to cart"'), stepKey(1, "the cart shows one item")]);
+    const calls = models.calls.length;
+    const replay = await runCli(["test", "--grep", "shop-3", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.match(replay.stdout, /1 passed/);
+    assert.equal(models.calls.length, calls, "the written test replays with zero model calls");
+    // The next case that goes through the function: its session replays the function's steps, and asks a model for its own assert alone.
+    models.script("write-tests", walk);
+    models.script("review-tests", [approve]);
+    const next = await runCli(["write", "--case", "shop-5"], own);
+    assert.equal(next.code, 0, next.stdout + next.stderr);
+    assert.match(next.stdout, /\n  shop-5 round 1: writer 6 calls, session 1 call → tests\/dev\/e2e\/shop\.e2e\.ts \(3 steps, 2 recorded\); first run passed \(0 model calls\); reviewer approve — fine\n/);
+    // A call the writer makes of a function the project has not, or of one that is a person's to call, is refused at write_test.
+    models.script("write-tests", [decide("write_test", { steps: [flow[0], { kind: "steps", value: "addSome" }, flow[2]] }), done("given up")]);
+    assert.match((await runCli(["write", "--case", "shop-6"], own)).stdout, /\nwritten 0, needs a human 1, failed 0; /);
+    assert.equal((await transcriptLines(own)).find((l) => l.tool === "write_test")?.error, 'write_test failed: refused: step 2: the steps function "addSome" is a person\'s to call (its call takes values): walk its steps with do and assert');
+  } finally {
+    await rm(own, { recursive: true, force: true });
   }
 });
 

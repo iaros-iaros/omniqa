@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { accountOn, createAgent, createMemory, createModels, describeAction, describeEvidence, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PointRefused, PRODUCT_FILE, providerStops, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
+import { accountOn, callWords, createAgent, createMemory, createModels, describeAction, describeEvidence, onlyOn, elementLine, INDEX_FILE, KNOWLEDGE_DIR, loadConfig, modelFor, openIndex, openRecording, parseProduct, PointRefused, PRODUCT_FILE, providerStops, readHosts, readProduct, readInstructions, redactor, renderFile, resolveEnvironmentUrl, runnerFor, secretValues, selectEnvironment, stepKey, switchedOn, type DevicePlatform, type Engine, type Entry, type Environment, type GeneratedStep, type Models, type OmniqaConfig, type Product, type Project, type Recording, type StoredEntry, type Verb, productSecrets } from "@omniqa/core";
 import { createBrowserSession, hostPatterns, linkedPatterns, LoginCovered, type SessionPage } from "@omniqa/web";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient } from "@omniqa/device";
 import { createAdmin } from "../admin.ts";
@@ -10,6 +10,7 @@ import { createMail, newAddress, pattern, type MailPage } from "../mail.ts";
 import { hasKnowledge, indexProject } from "../commands/reindex.ts";
 import { dotenv } from "../commands/test.ts";
 import { browserFor, resolveDevice, webContextOptions, type DeviceDescriptor } from "../devices.ts";
+import { notTheWriters, openSteps } from "../steps.ts";
 
 export interface SessionOptions {
   cwd: string;
@@ -56,13 +57,24 @@ export interface Session {
   signUp(): Promise<string>;
   /** Signs the account the session signed up in again, as a loginAgain step does; `refused`: expecting the product to refuse it, as a loginRefused step does, and the answer carries the error the page showed. */
   logInAgain(refused?: boolean): Promise<string>;
-  /** The recording entries of the successful do and assert calls so far, renumbered from 0 as a test would key them. */
+  /**
+   * Runs a steps function of the project's steps files, as `agent.steps.<name>()` does in a test: every step of it, in the
+   * function's own recording of the tier, which is the project's. The call is one step of the session's. One that fails at a step
+   * has done the steps before it.
+   */
+  steps(name: string): Promise<string>;
+  /** The recording entries of the successful do, assert and steps calls so far, renumbered from 0 as a test would key them. */
   recording(): Record<string, Entry>;
   /** Closes the browser or the app; resolves to the spec, the recording entries and the teardown lines. */
   close(): Promise<string>;
 }
 
 export const DEFAULT_TITLE = "authored with omniqa mcp";
+
+/** The steps of a session that have a place in its recording: the agent's own, and the call of a steps function. */
+const placed = (s: GeneratedStep): boolean => s.kind === "do" || s.kind === "assert" || s.kind === "steps";
+/** The words such a step is recorded under: its own, and for a call the call's. */
+const placedWords = (s: GeneratedStep): string => (s.kind === "steps" ? callWords(s.value) : s.value);
 
 /** What a session drives: a browser page on the environment's url, or a native app through agent-device. */
 interface Target {
@@ -241,10 +253,12 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         return action;
       },
     };
+    const own = await openSteps(join(o.cwd, config.testDir), environment.tier, { project, defaultProject: names[0] as string });
     const agent = createAgent({
       engine,
       models: o.models ?? createModels(config.models, { env }),
       store,
+      steps: own.store,
       title,
       project,
       environment: name,
@@ -338,6 +352,26 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         const entry = store.get(title, key);
         return [...lines, `holds: ${entry !== undefined && "evidence" in entry ? describeEvidence(entry.evidence) : "yes"}`].join("\n");
       },
+      async steps(called) {
+        const fn = own.functions.get(called);
+        if (fn === undefined) throw new Error(own.functions.size === 0 ? "the project has no steps function" : `no steps function ${JSON.stringify(called)}; the project's steps functions: ${[...own.functions.keys()].join(", ")}`);
+        const why = notTheWriters(fn);
+        if (why !== undefined) throw new Error(`the steps function ${JSON.stringify(called)} is a person's to call (${why}): walk its steps with do and assert`);
+        const key = stepKey(calls++, callWords(called));
+        lines.length = 0;
+        try {
+          // A function that calls another is refused by the agent, in the words a test's run says it in.
+          const inner = new Proxy({}, { get: (_, other) => () => agent.within(String(other), async () => undefined) });
+          await agent.within(called, async () => fn.run({ agent: { ...agent, steps: inner } }));
+        } catch (err) {
+          // The failure names the step. Whoever walks the flow goes on from the page the steps before it left: a replayed one is no action this session saw, so none is listed.
+          if (err instanceof Error && !providerStops(err)) err.message = [err.message, "The function's steps before that one stay done on the page, and so does what that step did before it failed: read the page before the next step.", await where().catch(() => "Page: not read")].join("\n");
+          throw err;
+        }
+        steps.push({ kind: "steps", value: called });
+        keys.push(key);
+        return [...lines, await where()].join("\n");
+      },
       async mail(step) {
         if (mail === undefined) throw new Error(mailbox === undefined ? `no mailbox in ${PRODUCT_FILE}` : `mail is not available on device project ${JSON.stringify(project)}: a letter's link opens in a page`);
         // As the test's fixtures do, here and in the two steps below: the test's first run looks for what the session recorded.
@@ -385,9 +419,9 @@ export async function openSession(o: SessionOptions): Promise<Session> {
       },
       recording() {
         const entries: Record<string, Entry> = {};
-        steps.filter((s) => s.kind === "do" || s.kind === "assert").forEach((s, i) => {
+        steps.filter(placed).forEach((s, i) => {
           const entry = store.get(title, keys[i] as string);
-          if (entry !== undefined) entries[stepKey(i, s.value)] = entry;
+          if (entry !== undefined) entries[stepKey(i, placedWords(s))] = entry;
         });
         return entries;
       },
@@ -401,9 +435,9 @@ export async function openSession(o: SessionOptions): Promise<Session> {
         }
         const recorded = JSON.parse(await readFile(recordingFile, "utf8").catch(() => "{}")) as Recording;
         const entries: Record<string, StoredEntry> = {};
-        steps.filter((s) => s.kind === "do" || s.kind === "assert").forEach((s, i) => {
+        steps.filter(placed).forEach((s, i) => {
           const old = recorded[title]?.[keys[i] as string];
-          if (old !== undefined) entries[stepKey(i, s.value)] = old;
+          if (old !== undefined) entries[stepKey(i, placedWords(s))] = old;
         });
         const spec = renderFile([{ file: "mcp", title, steps }], `${name} session`, new Date(), "omniqa mcp");
         return [spec, `Recording, to save as tests/__recordings__/${environment.tier}/e2e/<file>.json for the spec saved as tests/${environment.tier}/e2e/<file>.e2e.ts (the folder of the tier it was walked on):`, JSON.stringify({ [title]: entries }, null, 2), ...extra].join("\n");

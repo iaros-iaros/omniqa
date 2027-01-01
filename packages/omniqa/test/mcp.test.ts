@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { buildPlan, recordKnowledge, writePlan, type ModelRequest } from "@omniqa/core";
+import { buildPlan, recordKnowledge, stepKey, writePlan, type ModelRequest } from "@omniqa/core";
 import { openSession } from "../src/mcp/session.ts";
 import { cleanEnv, cliPath, fakeModelServer, fakeProject, filesHolding, runCli, serve, shopSite, type FakeModelServer } from "./helpers.ts";
 
@@ -225,6 +225,36 @@ test("a browser session authors a test: do and assert record, a failed step stay
   assert.equal(replay.code, 0, replay.stdout + replay.stderr);
   assert.match(replay.stdout, /1 passed/);
   assert.equal(models.calls.length, calls, "the authored test replayed with zero model calls");
+});
+
+test("a session runs a steps function in one call, as agent.steps.<name>() runs it in a test: its steps in the function's own recording of the tier, the call one step of the session's, and the next session replays them with no model", async (t) => {
+  const project = await fakeProject(site.url, models);
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await mkdir(join(project, "tests", "steps"), { recursive: true });
+  await writeFile(join(project, "tests", "steps", "cart.ts"), 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n\nexport async function addSome({ agent }, count) {\n  await agent.do("add " + count);\n}\n\nexport async function lost({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.do("click \\"Nonexistent\\"");\n}\n\nexport async function twice({ agent }) {\n  await agent.steps.addToCart();\n}\n');
+  const first = await openSession({ cwd: project, title: "a guest fills the cart", log: () => undefined });
+  t.after(() => first.close().catch(() => undefined));
+  assert.match(await first.steps("addToCart"), /^omniqa: recorded step 1 of addToCart \("click \\"Add to cart\\""\) on desktop: 2 model calls\nomniqa: verified step 2 of addToCart \("the cart shows one item"\) on desktop: "Cart: 1 item" \(1 model call\)\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  // The call is one step of the session's, and the session's own steps go on behind it.
+  assert.match(await first.assert("the cart shows one item"), /^omniqa: verified step 2 \("the cart shows one item"\) on desktop: /);
+  assert.deepEqual(Object.entries(first.recording()).map(([key, entry]) => [key, "steps" in entry ? entry.steps : "claim" in entry ? entry.claim : entry.intent]), [[stepKey(0, "agent.steps.addToCart"), "addToCart"], [stepKey(1, "the cart shows one item"), "the cart shows one item"]]);
+  await assert.rejects(first.steps("nowhere"), /^Error: no steps function "nowhere"; the project's steps functions: addSome, addToCart, lost, twice$/);
+  await assert.rejects(first.steps("addSome"), /^Error: the steps function "addSome" is a person's to call \(its call takes values\): walk its steps with do and assert$/);
+  // A function that fails at one of its steps has done the ones before it, and its call is no step of the session's.
+  await assert.rejects(first.steps("lost"), /^Error: blocked at step 2 of lost \("click \\"Nonexistent\\""\) on desktop: nothing on the page matches Nonexistent\nThe function's steps before that one stay done on the page, and so does what that step did before it failed: read the page before the next step\.\nPage: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  // A function that calls another is refused as a test refuses it.
+  await assert.rejects(first.steps("twice"), /^Error: omniqa: agent\.steps\.addToCart was called inside agent\.steps\.twice: a steps function calls no other steps function\n/);
+  const closed = await first.close();
+  assert.match(closed, /\n  await page\.goto\("\/"\);\n  await agent\.steps\.addToCart\(\);\n  await agent\.assert\("the cart shows one item"\);\n\}\);\n/);
+  assert.ok(closed.includes(`\n  "a guest fills the cart": {\n    "${stepKey(0, "agent.steps.addToCart")}": {\n      "steps": "addToCart"\n    },\n    "${stepKey(1, "the cart shows one item")}": {`), closed);
+  // The function's recording is the project's own, of the tier the session walked on.
+  const kept = JSON.parse(await readFile(join(project, "tests", "__recordings__", "dev", "steps", "cart.json"), "utf8")) as Record<string, Record<string, unknown>>;
+  assert.deepEqual(Object.keys(kept.addToCart ?? {}), [stepKey(0, 'click "Add to cart"'), stepKey(1, "the cart shows one item")]);
+  const calls = models.calls.length;
+  const second = await openSession({ cwd: project, title: "a guest fills the cart again", log: () => undefined });
+  t.after(() => second.close().catch(() => undefined));
+  assert.match(await second.steps("addToCart"), /^Page: http:\/\/127\.0\.0\.1:\d+\/ — Shop$/);
+  assert.equal(models.calls.length, calls, "a recorded function is replayed");
 });
 
 /** The middle of a box 200 pixels wide and 100 high at the left edge of a window of 1280, `top` pixels down, as a model answers it: in the pixels of the screenshot the prompt states, which is smaller than the window. */

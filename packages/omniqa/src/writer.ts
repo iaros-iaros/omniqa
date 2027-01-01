@@ -4,7 +4,7 @@ import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { ADMIN_FILE, adminLine, loadAdmin } from "./admin.ts";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, describeEvidence, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, replays, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, UNTAGGED, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, assertLine, BudgetExceeded, callWords, caseAccount, currentRef, kindOf, type StepsEntry, describeAccount, onlyOn, caseTier, describeAction, describeEvidence, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, replays, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, UNTAGGED, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -13,11 +13,16 @@ import { runSuite } from "./runner.ts";
 import { endpointGroups } from "./knowledge.ts";
 import { openSession, type Session } from "./mcp/session.ts";
 import { loadSkill } from "./skills.ts";
+import { loadSteps, notTheWriters, recordedSteps, shownSteps, type StepsFunction } from "./steps.ts";
 
-export type StepKind = "goto" | "login" | "wrongPassword" | "loginError" | "signUp" | "loginAgain" | "loginRefused" | "admin" | "do" | "assert" | "expectUrl" | "expectTitle" | "mailFill" | "mailOpen" | "mailExpect" | "mailCode";
+export type StepKind = "goto" | "login" | "wrongPassword" | "loginError" | "signUp" | "loginAgain" | "loginRefused" | "admin" | "do" | "assert" | "steps" | "expectUrl" | "expectTitle" | "mailFill" | "mailOpen" | "mailExpect" | "mailCode";
 /** The steps on the test's letters (the mail fixture), where product.yaml has a mailbox. */
 export const MAIL_KINDS: StepKind[] = ["mailFill", "mailOpen", "mailExpect", "mailCode"];
-export const STEP_KINDS: StepKind[] = ["goto", "login", "wrongPassword", "loginError", "signUp", "loginAgain", "loginRefused", "admin", "do", "assert", "expectUrl", "expectTitle", ...MAIL_KINDS];
+export const STEP_KINDS: StepKind[] = ["goto", "login", "wrongPassword", "loginError", "signUp", "loginAgain", "loginRefused", "admin", "do", "assert", "steps", "expectUrl", "expectTitle", ...MAIL_KINDS];
+/** The steps that have a place in a test's recording: the agent's own, and the call of a steps function, which is one step of its test. */
+export const placed = (s: TestStep): boolean => s.kind === "do" || s.kind === "assert" || s.kind === "steps";
+/** The words a step is recorded under at its place: its own, and for a call the call's (`agent.steps.<name>`). */
+export const placedWords = (s: TestStep): string => (s.kind === "steps" ? callWords(s.value) : s.value);
 /** The sign-ins of the account the test signed up: again, and one the product must refuse. */
 const OWN_LOGINS: StepKind[] = ["loginAgain", "loginRefused"];
 /** What a wrongPassword step types: a password no account has, so the product shows its error. */
@@ -123,6 +128,8 @@ function stepLine(s: TestStep, captures = false, named = false): string {
       return `await agent.do(${q(s.value)});`;
     case "assert":
       return assertLine(s.value, s.timeout);
+    case "steps":
+      return `await agent.steps.${s.value}();`;
     case "expectUrl":
       // a bare / is the site's root, not "any url": its path, read as such
       return `await expect(page).toHaveURL(${s.value === "/" ? '(url) => url.pathname === "/"' : regexOf(s.value)});`;
@@ -142,7 +149,7 @@ function stepLine(s: TestStep, captures = false, named = false): string {
 /** One `test()` block: the title `<id>: <title>`, the tags of its row, the fixtures the steps need; `fixme` (the reviewer's last feedback) makes it a test.fixme with the feedback as a comment. */
 export function renderE2eTest(c: PlanCase, steps: TestStep[], fixme?: string): string {
   const has = (...kinds: StepKind[]): boolean => steps.some((s) => kinds.includes(s.kind));
-  const fixtures = ["page", ...(has("do", "assert") ? ["agent"] : []), ...(has("login", "wrongPassword", ...OWN_LOGINS) ? ["logIn"] : []), ...(has("signUp") ? ["signUp"] : []), ...(has("admin") ? ["admin"] : []), ...(has(...MAIL_KINDS) ? ["mail"] : [])];
+  const fixtures = ["page", ...(has("do", "assert", "steps") ? ["agent"] : []), ...(has("login", "wrongPassword", ...OWN_LOGINS) ? ["logIn"] : []), ...(has("signUp") ? ["signUp"] : []), ...(has("admin") ? ["admin"] : []), ...(has(...MAIL_KINDS) ? ["mail"] : [])];
   const [captures, named] = [has("loginError"), has(...OWN_LOGINS)];
   return [...fixmeLines(fixme), head(c, fixme, fixtures), ...steps.map((s) => `  ${stepLine(s, captures, named)}`), "});"].join("\n");
 }
@@ -394,6 +401,8 @@ function stepWords(s: TestStep): string {
       return `wrong password as ${s.value}`;
     case "signUp":
       return "sign up";
+    case "steps":
+      return callWords(s.value);
     case "loginAgain":
       return "sign in again";
     case "loginRefused":
@@ -413,8 +422,12 @@ function stepWords(s: TestStep): string {
   }
 }
 
-/** Why a case on the read-only production tier cannot have these steps: the first login, un-recorded do, or recorded mutating action; undefined when every step only navigates, follows links and reads. */
-export function readOnlyViolation(steps: TestStep[], recorded: Map<number, Entry>): string | undefined {
+/**
+ * Why a case on the read-only production tier cannot have these steps: the first login, un-recorded do, or recorded mutating action;
+ * undefined when every step only navigates, follows links and reads. `inside`: what a steps function has recorded, its steps in
+ * their order, by which the call of one is judged.
+ */
+export function readOnlyViolation(steps: TestStep[], recorded: Map<number, Entry>, inside?: (name: string) => Entry[]): string | undefined {
   const rule = "a case on the read-only production tier may only follow links and read";
   let index = 0;
   for (const [i, s] of steps.entries()) {
@@ -425,11 +438,13 @@ export function readOnlyViolation(steps: TestStep[], recorded: Map<number, Entry
     if (s.kind === "signUp") return `${at} creates an account: ${rule}`;
     if (s.kind === "mailFill" || s.kind === "mailCode") return `${at} types into a form: ${rule}`;
     if (s.kind === "mailOpen" || s.kind === "mailExpect") return `${at} reads a letter, which only a change on the product sends: ${rule}`;
-    if (s.kind !== "do" && s.kind !== "assert") continue;
+    if (!placed(s)) continue;
     const entry = recorded.get(index++);
-    if (s.kind !== "do") continue;
-    if (entry === undefined || !("actions" in entry)) return `${at} has no recorded actions: walk the flow in a session first so the actions are known to be read-only`;
-    const bad = entry.actions.find(actionMutates);
+    if (s.kind === "assert") continue;
+    const own = s.kind === "steps" ? (inside?.(s.value) ?? []) : [];
+    if (s.kind === "steps" && own.length === 0) return `${at} has no recorded actions: run it in a session first (the steps tool) so its actions are known to be read-only`;
+    if (s.kind === "do" && (entry === undefined || !("actions" in entry))) return `${at} has no recorded actions: walk the flow in a session first so the actions are known to be read-only`;
+    const bad = [entry, ...own].flatMap((one) => (one !== undefined && "actions" in one ? one.actions : [])).find(actionMutates);
     if (bad !== undefined) return `${at} would ${describeAction(bad)}: ${rule}`;
   }
   return undefined;
@@ -449,7 +464,7 @@ const AS_A_USER = "reach that page the way a user does (click the link or button
 export function navigatedStep(steps: TestStep[], recorded: Map<number, Entry>): string | undefined {
   let index = 0;
   for (const [i, s] of steps.entries()) {
-    if (s.kind !== "do" && s.kind !== "assert") continue;
+    if (!placed(s)) continue;
     const to = navigatesTo(recorded.get(index++));
     if (to !== undefined) return `step ${i + 1} (${q(s.value)}) was walked as navigate to ${to}, not a click: ${AS_A_USER}`;
   }
@@ -701,23 +716,36 @@ export function unstableValue(text: string): string | undefined {
 }
 const idLike = (w: string): boolean => /^\d+$/.test(w) || /[0-9a-f]{12,}/i.test(w) || (w.length >= 24 && /\d/.test(w) && /[a-z]/i.test(w));
 
+/** The steps functions a test calls, as the reviewer of the test and the fixer of its failure are shown them: each with the lines of its body. None for a test that calls none. */
+export async function calledSteps(cwd: string, functions: ReadonlyMap<string, StepsFunction>, steps: TestStep[]): Promise<string[]> {
+  const called = steps.filter((s) => s.kind === "steps").map((s) => s.value);
+  return called.length === 0 ? [] : ["Steps functions the test calls, each as one step (agent.steps.<name>()); their steps are other tests' too, and are not this test's to word:", ...(await shownSteps(cwd, functions, { only: called }))];
+}
+
+/** What a recorded do or assert holds, as a reviewer reads it under the step's words. */
+const saidOf = (entry: Exclude<Entry, StepsEntry>, words: string): string => ("actions" in entry ? `do ${JSON.stringify(words)}: ${entry.actions.map((a) => `${describeAction(a)}${a.reaction === "none" ? " (changed nothing on the page)" : ""}`).join("; ") || "no actions"}` : `assert ${JSON.stringify(words)}: evidence ${describeEvidence(entry.evidence)}`);
+
 /**
  * `1. do "…": click role button "Add to cart"`, `2. assert "…": evidence "…"` (or, for a result it waited for, `evidence appeared: 1 × …`):
  * what the recording holds for a test's do and assert steps. An action the page did not answer when it was recorded says so: a control
  * that is dead on one device is the same action there, no later run on that device fails for it, and the reviewer of these lines is
  * the one who can tell.
  */
-export async function recordedStepLines(testDir: string, file: string, c: PlanCase, steps: TestStep[], project: RecordingProject): Promise<string[]> {
+export async function recordedStepLines(testDir: string, file: string, c: PlanCase, steps: TestStep[], project: RecordingProject, functions?: ReadonlyMap<string, StepsFunction>): Promise<string[]> {
   const store = await openRecording(recordingPath(testDir, file), project);
   const lines: string[] = [];
   let j = 0;
   for (const s of steps) {
-    if (s.kind !== "do" && s.kind !== "assert") continue;
-    const entry = store.get(testTitle(c), stepKey(j, s.value));
+    if (!placed(s)) continue;
+    const entry = store.get(testTitle(c), stepKey(j, placedWords(s)));
     const n = lines.length + 1;
-    if (entry === undefined || "steps" in entry) lines.push(`${n}. ${s.kind} ${JSON.stringify(s.value)}: not recorded`);
-    else if ("actions" in entry) lines.push(`${n}. do ${JSON.stringify(s.value)}: ${entry.actions.map((a) => `${describeAction(a)}${a.reaction === "none" ? " (changed nothing on the page)" : ""}`).join("; ") || "no actions"}`);
-    else lines.push(`${n}. assert ${JSON.stringify(s.value)}: evidence ${describeEvidence(entry.evidence)}`);
+    if (s.kind === "steps") {
+      // The call of a steps function: what the function has recorded, which is what every test that calls it replays.
+      const fn = functions?.get(s.value);
+      const own = fn === undefined ? [] : (await recordedSteps(testDir, caseTier(c), fn, project)).filter((one): one is Exclude<Entry, StepsEntry> => !("steps" in one));
+      lines.push(`${n}. steps ${JSON.stringify(s.value)}: ${own.map((one) => saidOf(one, "actions" in one ? one.intent : one.claim)).join("; ") || "not recorded"}`);
+    } else if (entry === undefined || "steps" in entry) lines.push(`${n}. ${s.kind} ${JSON.stringify(s.value)}: not recorded`);
+    else lines.push(`${n}. ${saidOf(entry, s.value)}`);
     j++;
   }
   return lines;
@@ -863,7 +891,7 @@ export const STEPS_SCHEMA: JsonSchema = {
       items: {
         type: "object",
         properties: {
-          kind: { type: "string", enum: STEP_KINDS, description: "goto: open the starting page (the first step only; every later page is reached with a do that clicks its link or button, the way a user gets there); login: sign in as a product.yaml account; wrongPassword: sign in as that account with a wrong password, expecting the failure; loginError: a substring of the error that wrongPassword or loginRefused returned (what the session reported; an error toast may be gone before an assert reads the page); signUp: create a throwaway account through the sign-up spec of tests/api/_auth.ts (value empty; not where mutations are off); loginAgain: sign that account in again through the login page, as login_again did in the session (value empty); loginRefused: the same sign-in, expecting the product to refuse it (an account its admin deleted or blocked), and a loginError step after it checks the error it returned (value empty); admin: an action of .omniqa/admin.ts, run through the product's admin API as the admin tool ran it in the session (value: the action's name as the case prompt lists it; args: its arguments); do: one intent for agent.do; assert: one claim for agent.assert; expectUrl: the path or path prefix the url shows, e.g. /categories/widgets (/ for the site's root), never a pattern; expectTitle: the title contains this text; the mail steps, where the product summary names a mailbox, on the test's own address (a signUp or a mailFill gives the product it): mailFill: type that address into the page's email field (value empty); mailOpen: open the link captioned value of the letter whose subject has subject (no subject: the newest letter with such a link); mailExpect: the letter whose subject has subject came and says value (value empty: that it came); mailCode: type the 6-digit code of the letter whose subject has subject (no subject: the newest letter with a code) into the page's field for it (value empty)" },
+          kind: { type: "string", enum: STEP_KINDS, description: "goto: open the starting page (the first step only; every later page is reached with a do that clicks its link or button, the way a user gets there); login: sign in as a product.yaml account; wrongPassword: sign in as that account with a wrong password, expecting the failure; loginError: a substring of the error that wrongPassword or loginRefused returned (what the session reported; an error toast may be gone before an assert reads the page); signUp: create a throwaway account through the sign-up spec of tests/api/_auth.ts (value empty; not where mutations are off); loginAgain: sign that account in again through the login page, as login_again did in the session (value empty); loginRefused: the same sign-in, expecting the product to refuse it (an account its admin deleted or blocked), and a loginError step after it checks the error it returned (value empty); admin: an action of .omniqa/admin.ts, run through the product's admin API as the admin tool ran it in the session (value: the action's name as the case prompt lists it; args: its arguments); do: one intent for agent.do; assert: one claim for agent.assert; steps: the call of a steps function the case prompt lists, as the steps tool ran it in the session at that point of the walk: all of its steps, one step of the test (value: the function's name); expectUrl: the path or path prefix the url shows, e.g. /categories/widgets (/ for the site's root), never a pattern; expectTitle: the title contains this text; the mail steps, where the product summary names a mailbox, on the test's own address (a signUp or a mailFill gives the product it): mailFill: type that address into the page's email field (value empty); mailOpen: open the link captioned value of the letter whose subject has subject (no subject: the newest letter with such a link); mailExpect: the letter whose subject has subject came and says value (value empty: that it came); mailCode: type the 6-digit code of the letter whose subject has subject (no subject: the newest letter with a code) into the page's field for it (value empty)" },
           value: { type: "string" },
           subject: { type: "string", description: "mailOpen, mailExpect, mailCode: words of the letter's subject as it shows them; leave it out for every other kind" },
           args: { type: "string", description: 'admin: the action\'s arguments as a JSON object, e.g. {"plan": "pro"}; leave it out for an action that takes none and for every other kind' },
@@ -942,7 +970,7 @@ export function timeoutOf(ms: unknown, at: string): number | undefined {
  * `mailbox`: product.yaml has one, so the mail steps can read the test's letters. `admin`: the actions of `.omniqa/admin.ts`,
  * each with the arguments it names, where the project has the file.
  */
-export function checkSteps(raw: unknown, accounts: string[], secrets: string[] = [], mailbox = false, admin?: Record<string, { args?: Record<string, string> }>): TestStep[] {
+export function checkSteps(raw: unknown, accounts: string[], secrets: string[] = [], mailbox = false, admin?: Record<string, { args?: Record<string, string> }>, functions?: ReadonlyMap<string, StepsFunction>): TestStep[] {
   const steps = raw as TestStep[];
   if (!Array.isArray(steps) || steps.length === 0) throw new Error("refused: a test needs at least one step");
   const checked: TestStep[] = [];
@@ -973,6 +1001,14 @@ export function checkSteps(raw: unknown, accounts: string[], secrets: string[] =
       const takes = Object.keys(admin[name]?.args ?? {});
       const unknown = Object.keys(args ?? {}).filter((arg) => !takes.includes(arg));
       if (unknown.length > 0) throw new Error(`refused: ${at}: the admin action ${JSON.stringify(name)} takes ${takes.length === 0 ? "no arguments" : takes.join(", ")}, not ${unknown.join(", ")}`);
+    }
+    if (s.kind === "steps") {
+      const name = s.value.trim();
+      if (functions === undefined || functions.size === 0) throw new Error(`refused: ${at}: a steps step calls a steps function, and the project has none`);
+      const fn = functions.get(name);
+      if (fn === undefined) throw new Error(`refused: ${at}: no steps function ${JSON.stringify(name)}; the project's steps functions: ${[...functions.keys()].join(", ")}`);
+      const why = notTheWriters(fn);
+      if (why !== undefined) throw new Error(`refused: ${at}: the steps function ${JSON.stringify(name)} is a person's to call (${why}): walk its steps with do and assert`);
     }
     if (subject !== undefined && s.kind !== "mailOpen" && s.kind !== "mailExpect" && s.kind !== "mailCode") throw new Error(`refused: ${at}: only mailOpen, mailExpect and mailCode name a letter by its subject`);
     if (!MAIL_KINDS.includes(s.kind)) continue;
@@ -1254,7 +1290,9 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   const hide = redactor(secrets);
   /** What the product's admin does for a test, where the project says it. */
   const adminFile = await loadAdmin(cwd);
-  const validateSteps = (raw: unknown): TestStep[] => checkSteps(raw, Object.keys(product.accounts), secrets, product.mailbox !== undefined, adminFile?.actions);
+  /** The project's steps functions, as they are when the run begins. */
+  const functions = await loadSteps(testDir);
+  const validateSteps = (raw: unknown): TestStep[] => checkSteps(raw, Object.keys(product.accounts), secrets, product.mailbox !== undefined, adminFile?.actions, functions);
 
   /**
    * The recording of each do and assert step of the test: that of the last session that walked the step in the same words, a
@@ -1264,15 +1302,15 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
    * the first run asked a model at each.
    */
   function carried(steps: TestStep[]): Map<number, Entry> {
-    const said = steps.filter((s) => s.kind === "do" || s.kind === "assert");
+    const said = steps.filter(placed);
     const map = new Map<number, Entry>();
     for (const walk of [...walks, Object.entries(session?.recording() ?? {})].toReversed()) {
       let from = 0;
       said.forEach((s, j) => {
-        const words = wordsOf(stepKey(0, s.value));
+        const words = wordsOf(stepKey(0, placedWords(s)));
         // ponytail: the next step of the walk that reads the same; where a writer puts its steps in another order than it walked
         // them, the longest run both lists share would carry more.
-        const at = walk.findIndex(([key, entry], i) => i >= from && wordsOf(key) === words && "actions" in entry === (s.kind === "do"));
+        const at = walk.findIndex(([key, entry], i) => i >= from && wordsOf(key) === words && kindOf(entry) === s.kind);
         if (at < 0) return;
         from = at + 1;
         if (!map.has(j)) map.set(j, (walk[at] as [string, Entry])[1]);
@@ -1292,7 +1330,10 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     const navigated = navigatedStep(steps, recorded);
     if (navigated !== undefined) throw new Error(`refused: ${navigated}`);
     if (c.tiers.includes("prod") && !productionWritable) {
-      const why = readOnlyViolation(steps, recorded);
+      // What each steps function the test calls has recorded, on this tier and this device: its call is judged by that.
+      const inside = new Map<string, Entry[]>();
+      for (const s of steps) if (s.kind === "steps") inside.set(s.value, await recordedSteps(testDir, o.environment.tier, functions.get(s.value) as StepsFunction, { project, defaultProject }));
+      const why = readOnlyViolation(steps, recorded, (name) => inside.get(name) ?? []);
       if (why !== undefined) throw new Error(`refused: ${why}. Phrase the step so the executor touches no button; on a read-only production no step answers a notice or a modal in the way: what turns it off is set under cookies: or localStorage: of the environment in product.yaml`);
     }
     const signUpAt = steps.findIndex((s) => s.kind === "signUp");
@@ -1308,9 +1349,9 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     const store = await openRecording(sidecar, { project, defaultProject });
     let j = 0;
     for (const s of steps) {
-      if (s.kind !== "do" && s.kind !== "assert") continue;
+      if (!placed(s)) continue;
       const entry = recorded.get(j);
-      if (entry !== undefined) await store.set(testTitle(c), stepKey(j, s.value), entry);
+      if (entry !== undefined) await store.set(testTitle(c), stepKey(j, placedWords(s)), entry);
       j++;
     }
     const note = `${plural(steps.length, "step")}, ${recorded.size} recorded`;
@@ -1569,6 +1610,10 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       },
     },
     { name: "assert", description: "Verify a claim about the visible page on the open session (what agent.assert will run). Returns the evidence, which a later run waits for: a quote of the page or, with timeout, what appeared since the step before (`appeared: 1 × div words left; gone: moving`: one more block that shows words on the left, and nothing left that kept moving meanwhile), whatever the result says; a claim the page does not prove is an error. A line `nothing recorded` before it says that the quoted words stood on the page while the result was still awaited: a later run has nothing to wait for until the claim names what the page shows only once the result is there. With timeout, for a result the product is still making (the page says it is generating, uploading, processing) or makes anew on every run (a reply, a generated picture): the page is looked at again until the claim holds, the time is up or nothing on the page is still being made, and the test's assert step takes the same timeout.", schema: object({ claim: str('One claim, e.g. "the cart shows one item"'), timeout: int("How long the claim may take to come true, in milliseconds (180000 for three minutes; 300000 at most): only for a result the product makes; leave it out otherwise") }, ["claim"]), run: (a) => walked(openOrFail().assert(String(a.claim), timeoutOf(a.timeout, "assert"))) },
+    // Offered where the project has a steps function the writer can call.
+    ...([...functions.values()].every((fn) => notTheWriters(fn) !== undefined)
+      ? []
+      : [{ name: "steps", description: "Run a steps function of the project on the open session (what agent.steps.<name>() will run in the test): all of its steps in one call, each replayed from the function's own recording where it has one. Returns what it recorded and the page. One that fails says at which of its steps; the steps before that one stay done.", schema: object({ name: str("The function's name as the case prompt lists it, e.g. addToCart") }, ["name"]), run: (a: Record<string, unknown>) => walked(openOrFail().steps(String(a.name))) }]),
     { name: "snapshot", description: "The open session's page as the executor sees it: url, title, numbered elements, visible text.", schema: object({}), run: () => openOrFail().snapshot() },
     ...(product.mailbox === undefined
       ? []
@@ -1663,6 +1708,9 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     return found === undefined ? undefined : { group: found.group, lines: found.lines.map(hide) };
   };
 
+  /** The steps functions the writer can call, as its task shows them, with the secrets a hand may have typed into one taken out. */
+  const offered = (await shownSteps(cwd, functions)).map(hide);
+
   function casePrompt(s: Selected, existing: string | undefined, feedback?: string, previous?: Draft): string {
     const c = s.case;
     const pages = c.routes.map((r) => {
@@ -1683,6 +1731,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
         ? `Work: list_tests to reuse what exists; read_endpoints for the endpoint's row (method, path, statuses per actor) and read_knowledge on what the case cites; when the case needs an account and ${authRel} does not exist yet (list_tests shows it), read api/auth.md and crawl/forms.md and call write_auth; then write_api_test once with the method, a concrete path, the actor and, for a mutating request, the body; finish with one line.`
         : `Work: list_tests to reuse what exists; read the knowledge above; open_session (with the path the test's one goto opens and the account the preconditions name), then do and assert step by step exactly as the test will run them, reaching every other page by clicking its link or button the way a user does; close; write_test once with the steps; finish with one line. Where the product shows every new visitor a notice to answer first: open_session with the path alone, a do that answers it, then login or sign_up, and the login or signUp step after that do. A wrong-password case: open_session with the account and wrongPassword, then a wrongPassword step and a loginError step with a substring of the error the banner reported; a new-account case: write_signup once (list_tests shows ${authRel} when it exists), open_session with signUp, then a signUp step; where that account signs in again: login_again (with refused where the product must turn it away), then a loginAgain step, or a loginRefused step and a loginError step with a substring of the error it answered.${adminFile === undefined ? "" : " A case that needs what the product's admin does: open_session with signUp, the admin tool with the action, then an admin step where the session ran it."}`,
     ];
+    if (offered.length > 0 && c.type === "e2e") lines.push("", "Steps functions of this project, each the steps that several tests share, recorded once for all of them: where the flow goes through what one does, all of it and in its order, run it in the session with the steps tool in place of walking those steps, and write it as one step (kind steps, value its name).", ...offered);
     if (shown !== undefined) lines.push("", `Approved tests of this case's group (${shown.group}): where a step of yours does what a step of theirs does, word it as they word it, letter for letter; that they have a step is no reason for this case to have it.`, ...shown.lines);
     if (existing !== undefined && previous === undefined) lines.push("", `${existing} already holds a block titled ${JSON.stringify(testTitle(c))} from an earlier run: it is yours to replace with write_test, not a reason to stop.`);
     if (feedback !== undefined) lines.push("", `Reviewer feedback on your previous test: ${feedback}`);
@@ -1761,7 +1810,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     return { passed: true, where: devices.length > 1 ? ` on ${devices.join(" and ")}` : "", calls, ms: Date.now() - t0, unrepeated };
   }
 
-  const recordedLines = (c: PlanCase, d: Draft, device = project): Promise<string[]> => recordedStepLines(testDir, d.file, c, d.steps, { project: device, defaultProject });
+  const recordedLines = (c: PlanCase, d: Draft, device = project): Promise<string[]> => recordedStepLines(testDir, d.file, c, d.steps, { project: device, defaultProject }, functions);
 
   /**
    * What each further device of the case recorded its own way on its first run, under a line that names it: the steps whose line reads
@@ -1797,6 +1846,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       ...(run.unrepeated.length === 0 ? [] : [`Steps that run could not repeat${(s.also ?? []).length === 0 ? "" : ` on ${project}`} as the walk had recorded them, and asked a model for:`, ...run.unrepeated]),
       ...(d.kind === "api" ? [] : [`Recorded steps (${relative(cwd, recordingPath(testDir, d.file))}):`, ...(await recordedLines(s.case, d))]),
       ...(await ownLines(s, d)),
+      ...(await calledSteps(cwd, functions, d.steps)).map(hide),
       // A reviewer is asked anew in every round and knew nothing of the rounds before: one sent back two clicks that changed nothing,
       // the next sent back the checks the writer had made of them and asked for those clicks, and the third round was the first again.
       // ponytail: the reviewer of a new test alone; the fixer's, the planner's and the knowledge's rounds hand on their last feedback only, and take these lines where one of them is seen sending a draft back and forth.
