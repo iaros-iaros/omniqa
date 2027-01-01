@@ -5,6 +5,7 @@ import { fileKind } from "@omniqa/core";
 import { drawFilm, type DrawnFilm, type FilmFrame, type PageLike } from "@omniqa/web";
 import type { ReportTest as JsonTest, Suite } from "./commands/generate.ts";
 import { kindPage, KINDS, mainPage, type Kind, type ReportRun, type ReportTest } from "./report-page.ts";
+import { stepNumber } from "./film.ts";
 import type { FilmFile } from "./test.ts";
 
 /**
@@ -163,7 +164,7 @@ async function picture(dir: string, folder: string, t: ReportTest, draw: ReportI
     const drawn = await draw(film.frames.map((f) => ({
       ...(f.picture === undefined ? {} : { picture: { data: f.picture.data, type: f.picture.type } }),
       ...(f.point === undefined ? {} : { point: f.point }),
-      line1: f.step === undefined ? t.title : `${f.step}. ${sentence(film.steps.find((s) => s.n === f.step)?.sentence ?? "")}`,
+      line1: f.step === undefined ? t.title : `${stepNumber(film.steps.find((s) => s.n === f.step) ?? { n: f.step })}. ${sentence(film.steps.find((s) => s.n === f.step)?.sentence ?? "")}`,
       line2: f.caption,
       failed: f.failed === true,
     })));

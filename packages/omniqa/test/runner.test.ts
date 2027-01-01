@@ -112,6 +112,16 @@ test("attemptLines draws a test as its mark, its title wrapped under itself, its
   const kept = (n: number) => noted(`omniqa: converted step ${n} ("x") on desktop: its elements are kept by what a user sees of them`);
   assert.deepEqual(attemptLines(attempt({ annotations: [...[1, 2, 3, 4].map(kept), noted('omniqa: recorded the reactions of step 2 ("x")')] }), "/p", 100).slice(1), ["         recorded   the reactions of step 2", "         converted  steps 1 to 4: elements kept by what a user sees, no css path or test id"]);
   assert.equal(stepText('omniqa: converted step 2 ("click \\"Add to cart\\"") on desktop: its elements are kept by what a user sees of them'), 'converted step 2: click "Add to cart"');
+  // A step of a steps function says its function, in the line of what is running and under its test.
+  assert.equal(stepText('omniqa: planned step 2 of addToCart ("click \\"Add to cart\\"") on desktop: 2 model calls'), 'planned step 2 of addToCart: click "Add to cart"');
+  const inside = (verb: string, n: number, of: string, rest = "") => noted(`omniqa: ${verb} step ${n} of ${of} ("x")${rest}`);
+  assert.deepEqual(attemptLines(attempt({ annotations: [noted('omniqa: recorded step 1 ("x"): 2 model calls'), inside("recorded", 1, "addToCart"), inside("recorded", 2, "addToCart"), noted('omniqa: recorded step 3 ("x"): 2 model calls'), inside("recorded", 1, "pay"), inside("recorded the reactions of", 2, "addToCart"), inside("healed", 2, "addToCart", ' on desktop after 2 model calls (test rot: same flow, new label)\n  - click button "Add"\n  + click button "Add to cart"')] }), "/p", 140).slice(1), [
+    "         recorded  steps 1 and 3, steps 1 and 2 of addToCart, step 1 of pay",
+    "         recorded  the reactions of step 2 of addToCart",
+    "         healed    step 2 of addToCart on desktop after 2 model calls (test rot: same flow, new label)",
+    '                     - click button "Add"',
+    '                     + click button "Add to cart"',
+  ]);
 });
 
 test("attemptLines puts a failed test's error, the stack's frames in the project's own files and where its screenshot is under it, and a skipped test's reason", () => {

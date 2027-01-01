@@ -25,6 +25,8 @@ test("reasonOf says why a step failed without the step it names: the step's row 
   assert.equal(reasonOf('Error: Test timeout of 6000ms exceeded at step 1 ("click \\"Menu\\"") on mobile, 12 model calls into it; last error: point (22, 111) is not on e9 "Menu"'), 'Test timeout of 6000ms exceeded: last error: point (22, 111) is not on e9 "Menu"');
   assert.equal(reasonOf('Error: Test timeout of 6000ms exceeded at step 1 ("click \\"Menu\\"") on mobile, 4 model calls into it; a model had not answered for 9 s'), "Test timeout of 6000ms exceeded: a model had not answered for 9 s");
   assert.equal(reasonOf("Error: expect(received).toBe(expected)\n\nExpected: 2"), "expect(received).toBe(expected)", "any other error: its first line");
+  assert.equal(reasonOf('Error: assertion failed at step 2 of addToCart ("the cart shows one item") on desktop: the cart is empty'), "the cart is empty", "a step of a steps function");
+  assert.equal(reasonOf('recording stale at step 1 of addToCart ("click \\"Add\\""): action 1 click role button "Add" did not match (no candidate matched)'), 'recording stale: action 1 click role button "Add" did not match (no candidate matched)');
 });
 
 /** An agent whose steps do what the test says: film the acts given, report the notes given, fail where told. */
@@ -71,6 +73,32 @@ test("a film keeps an attempt's steps as the test worded them, with how each was
     { step: 3, caption: "✓ The cart shows one item", picture: picture("shot 1") },
     { step: 4, caption: "✗ The cart shows Total: 90, not 80; the password [redacted] is on the page", picture: picture("shot 2"), failed: true },
   ], "a secret is in no caption; an assert's frame is the page when it ended");
+});
+
+test("the steps of a steps function are on film by the numbers the run says: each by its number in its function, under the function's name, and a step of the test after the call by its number in the test, the call being one of its steps", async () => {
+  const film = createFilm({ redact, calls: () => 0, now: () => 0, snap: async () => picture("shot") });
+  const agent = film.agent(scripted(film, {
+    "add the product": { acts: [{ verb: "click", name: "Add to cart" }], notes: ['omniqa: planned step 1 of addToCart ("add the product") on desktop: 2 model calls'] },
+    "the cart shows one item": { fail: 'assertion failed at step 2 of addToCart ("the cart shows one item") on desktop: the cart is empty' },
+    "go to the checkout": { acts: [{ verb: "click", name: "Checkout" }] },
+  }));
+  await agent.do("open the shop");
+  await assert.rejects(film.within("addToCart", async () => { await agent.do("add the product"); await agent.assert("the cart shows one item"); }), /assertion failed at step 2 of addToCart/, "a step's error goes on through the call");
+  await agent.do("go to the checkout");
+  assert.equal(await film.within("pay", async () => { await agent.do("pay"); return "paid"; }), "paid", "what a steps function returns");
+  await agent.assert("the order is there");
+  const { steps, frames } = film.film();
+  assert.deepEqual(steps.map(({ n, at, of, sentence, how, reason }) => ({ n, at, of, sentence, how, reason })), [
+    { n: 1, at: undefined, of: undefined, sentence: "open the shop", how: "replayed", reason: undefined },
+    { n: 2, at: 1, of: "addToCart", sentence: "add the product", how: "planned", reason: undefined },
+    { n: 3, at: 2, of: "addToCart", sentence: "the cart shows one item", how: "replayed", reason: "the cart is empty" },
+    { n: 4, at: 3, of: undefined, sentence: "go to the checkout", how: "replayed", reason: undefined },
+    { n: 5, at: 1, of: "pay", sentence: "pay", how: "replayed", reason: undefined },
+    { n: 6, at: 5, of: undefined, sentence: "the order is there", how: "replayed", reason: undefined },
+  ]);
+  assert.deepEqual(Object.keys(steps[0]!), ["n", "kind", "sentence", "how", "calls", "ms", "ok"], "a step of a test that calls no steps function is as it was");
+  // A frame is its step's by the step's place in the film, which is one step's alone.
+  assert.deepEqual(frames.map((f) => [f.step, f.caption]), [[2, 'Click "Add to cart"'], [3, "✗ The cart is empty"], [4, 'Click "Checkout"'], [6, "✓ The order is there"]]);
 });
 
 test("a step's model calls and time are counted while it runs; a step that fails in a do ends with the page as it was left; a failure outside any step is the film's last frame", async () => {

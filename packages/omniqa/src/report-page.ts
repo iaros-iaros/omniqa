@@ -187,7 +187,8 @@ function steps(film: Film, stills: string[]): string {
     const acts = film.frames.flatMap((f, i) => (f.step !== s.n ? [] : [act(i, f.failed === true && f.caption.startsWith("✗") ? "The page when it failed" : f.caption, f.failed === true)]));
     return [
       `<li class="${s.ok ? "" : "failed"}">`,
-      `<div class="head"><span class="n mono">${s.n}</span>${s.ok ? MARK.passed : MARK.failed}<span class="say">${esc(sentence(s.sentence))}${s.kind === "assert" ? '<span class="tag">assert</span>' : ""}</span><span class="cost">${esc(cost)}</span></div>`,
+      // A step of a steps function by its number there, as the run's lines say it, with the function beside its words.
+      `<div class="head"><span class="n mono">${s.at ?? s.n}</span>${s.ok ? MARK.passed : MARK.failed}<span class="say">${esc(sentence(s.sentence))}${s.kind === "assert" ? '<span class="tag">assert</span>' : ""}${s.of === undefined ? "" : `<span class="tag">${esc(s.of)}</span>`}</span><span class="cost">${esc(cost)}</span></div>`,
       ...(s.reason === undefined ? [] : [`<p class="why">${esc(sentence(s.reason))}</p>`]),
       ...(acts.length === 0 ? [] : [`<div class="acts">${acts.join("")}</div>`]),
       "</li>",
