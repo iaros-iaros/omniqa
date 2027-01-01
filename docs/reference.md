@@ -523,7 +523,7 @@ prod ones, then plan order; a skipped case only when `--case` names it; `--suite
 it and `--dry-run` lists it. For each case the `writer` role runs on the agent kernel with `skills/write-tests.md` and the
 tools `read_case`, `read_scheme`, `read_endpoints(prefix?)`, `read_knowledge(path)` (the crawl page of each route the case
 names, `api/auth.md`, `crawl/forms.md`, `xref.md`), `search_knowledge`, `list_tests` and `read_test` (reuse helpers, never a
-duplicate), `open_session(path?, account?)`, `login(account, wrongPassword?)` and `sign_up` (a sign-in and a sign-up after a step: [a visitor's sign-in](#a-visitors-sign-in)), `do`, `assert(claim, timeout?)`, `snapshot`, `close`, with `admin(action, args?)` and `login_again(refused?)` where the project has [admin actions](#admin-actions) (the MCP authoring session with exploration
+duplicate), `open_session(path?, account?)`, `login(account, wrongPassword?)` and `sign_up` (a sign-in and a sign-up after a step: [a visitor's sign-in](#a-visitors-sign-in)), `do`, `assert(claim, timeout?)`, `snapshot`, `close`, with `steps(name)` where the project has [steps files](#steps-files) and `admin(action, args?)` and `login_again(refused?)` where it has [admin actions](#admin-actions) (the MCP authoring session with exploration
 on, opened at the test's starting page, so the writer walks the flow once through the same executor the test will use: on
 its own tier: a dev case on the dev tier, a prod case on a production-tier environment whose `explore` is on, `--env` naming either;
 where production says `explore: false` a prod case is not written, and the command names the line to take out) and `write_test(steps)`. Every agentic test reads as a user flow: one `goto` opens the starting
@@ -1141,8 +1141,19 @@ and a heal's row in a pull request reads `2 of addToCart`. The command a failure
 [record anew](#a-step-recorded-anew) names it so, `--rerecord addToCart:2`, and says that the recording is every
 test's that calls the function.
 
-`omniqa write` writes no such call yet, and the fixer leaves a test that has one to a person, as it does any test
-changed by hand.
+`omniqa write` calls a steps function where a case's flow goes through all of its steps, in their order: the writer is
+shown the project's functions, each by its file and name with the lines of its body, its session runs one in a single
+call (`steps`), and the test it writes has the call as one step. The session runs the function in the function's own
+recording, as a test does: where it is recorded its steps are replayed with no model asked, and where it is not the
+session's run is what records it. The reviewer of the test is shown the functions it calls and what each has recorded,
+and judges a call by the steps it does, never by their words, which are other tests' too. The writer calls a function
+that is handed the agent alone and takes no values; one that is handed more (`{ agent, mail }`) or whose call takes
+values is a person's to call, and is not offered. On a read-only production a call is judged by what its function has
+recorded there. `omniqa write` writes no steps file yet.
+
+The fixer reads a test that has such a call and is shown the lines of the function. Its instructions have a rewrite
+keep the call, and one that calls a function the project does not have is refused. A step of a function that a change
+of the product broke needs a person: the function is every test's that calls it, and no rewrite of one test changes it.
 
 #### The devices of a test
 
