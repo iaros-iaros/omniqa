@@ -1149,7 +1149,48 @@ session's run is what records it. The reviewer of the test is shown the function
 and judges a call by the steps it does, never by their words, which are other tests' too. The writer calls a function
 that is handed the agent alone and takes no values; one that is handed more (`{ agent, mail }`) or whose call takes
 values is a person's to call, and is not offered. On a read-only production a call is judged by what its function has
-recorded there. `omniqa write` writes no steps file yet.
+recorded there.
+
+`omniqa write` also makes a steps function, by one rule: where the test it has just had approved has two or more steps
+in a row that an approved test has too, word for word and in the same order, those steps become a function and each of
+the tests calls it. The run says so under the case, and the lines are in the commit's message:
+
+```text
+cart-2: written tests/dev/e2e/cart.e2e.ts (31 model calls, 84.2 s)
+cart-2: steps function addToCart (tests/steps/cart.ts): the 2 steps cart-1 and cart-2 share, a call in each now
+cart-2: cart-1 and cart-2 replayed with no model call (desktop, mobile)
+```
+
+The function goes into the steps file of its group, `tests/steps/cart.ts` for tests tagged `@cart` and
+`tests/steps/untagged.ts` for tests without a tag; where the tests are of two groups, the older test's. Its name is the
+one thing a model is asked, in one call of the writer's model that is counted with the case's; where that gives no
+name a test can call, the function is named by the words of its first step (`clickAddToCart`). No step is planned
+again: what the tests recorded for the steps moves into the function's recording, the new test's and, of an older
+test's, what the new one has not (a device it does not run on), and each test's recording keeps the call as one step.
+
+A rewritten test is proved before it is kept. Every test the rule changed, and every test that calls a function whose
+recording it changed, is run once from its recording on each device it replays on, with a limit of no model call; the
+run acts on the product as any run does, on production too, and takes about as long as the tests do. Where one of them
+does not pass, every file is put back as it was, the new test stays written with its own steps, and the run names the
+test and the reason, a step whose recording did not fit by its words:
+
+```text
+cart-2: no steps function for the 2 steps cart-1 and cart-2 share: cart-1 did not replay with no model call on desktop (its step "the cart is empty again" would have asked a model); each test stays as it was
+```
+
+Steps a function has already are not written a second time. A new test that has all of a function's steps in lines of
+its own calls it. One that has only a part of them, two or more in a row, has the function cut to that part, so that
+it can call it: the steps cut off go back into every test that called the function, as lines of their own before and
+after the call, with what the function had recorded for them. A function is cut only where every call of it is a line
+of a test the rule reads; one that a test changed by hand calls stays whole, and the two tests get a function of their
+own. The rule never makes a function longer.
+
+The tests the rule reads are the approved e2e tests of the new test's tier, whatever their group, whose lines are all
+lines the writer writes: a test that a person gave any other line is left as it is, and so is a `test.fixme`. A test
+is also left as it is where no run without a model can prove a rewrite of it: one the model walks on every run on each
+of its devices (its group in `noReplay`, `replay` switched off), one with a step that has nothing recorded, and one
+that runs in a native app. The rule reads the tests at the moment a test is approved: `omniqa write` does not go
+through the tests a project has already.
 
 The fixer reads a test that has such a call and is shown the lines of the function. Its instructions have a rewrite
 keep the call, and one that calls a function the project does not have is refused. A step of a function that a change
