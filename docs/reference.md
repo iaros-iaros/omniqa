@@ -613,6 +613,12 @@ feedback or the writer's reason, failed with the reason: its test file holds ano
 that says nothing of the case, and its row stays `planned`); `omniqa status` lists the ones that failed or need a human under `Writer:`, which is what
 `omniqa chat` reads to explain them, and the run's summary says so when there are any. A run in which a case failed exits 1,
 after what it wrote is kept and, with `--persist`, committed; a case that needs a human is no failure of the run.
+A case that needs a human is finished by one: its draft's `test.fixme` made a `test`, its steps put right. The
+`omniqa test` run on that person's machine in which the test passes, on every device it ran on, marks the case written:
+its row in `tests/plan.md` says `written` with the file the test is in now, `state.json` keeps that as the case's last
+outcome, so `omniqa status` lists it no more, and the run's summary says so (`Written  shop-7: its test is no test.fixme
+any more and passed, so the plan says written (it said needs-human)`). The plan is theirs to commit with the test. A run
+in CI marks nothing: its checkout goes with the job, and what such a run commits is recordings and the coverage.
 Where `omniqa init` stopped in its tests stage (a case failed there, or the budget stopped it, and its line names
 `omniqa write` for the rest), a run that leaves no planned case, with nothing failed and nothing stopped, finishes the
 setup as init's own stage would and says so (`setup: finished (…)`): `omniqa add` takes a finished
