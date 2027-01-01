@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseEnv } from "node:util";
-import { COVERAGE_FILE, fileTier, git, inCi, onPublicGitHub, loadConfig, loadProduct, README_FILE, readState, recordRun, redactor, secretValues, SCHEME_IMAGE, SCHEME_PAGE, selectEnvironment, TIERS, tierOf, UNTAGGED, writeCoverageFile, type Environment, type RunSummary, type ScopeConfig, type Tier, productSecrets } from "@omniqa/core";
+import { COVERAGE_FILE, fileTier, git, inCi, onPublicGitHub, loadConfig, loadProduct, planPath, README_FILE, readPlan, readState, recordRun, recordTests, redactor, secretValues, SCHEME_IMAGE, SCHEME_PAGE, selectEnvironment, TIERS, tierOf, UNTAGGED, writeCoverageFile, writePlan, type Environment, type RunSummary, type ScopeConfig, type Tier, productSecrets } from "@omniqa/core";
 import { accountsOwed, addedLine } from "../accounts.ts";
 import { failedSpecs, type ReportTest, type Suite } from "./generate.ts";
 import { persistOutcome } from "./persist.ts";
@@ -178,15 +178,16 @@ const LABEL = "Model calls".length;
 
 /**
  * What omniqa test prints after a run, as a block of labelled rows: each failed test with its reason, the flaky tests and
- * the tests a call limit stopped; then the counts, the time, the model calls in all and the steps the model explored on
+ * the cases the run found a person to have written (`byHand`, `writtenByHand`) and the tests a call limit stopped; then the counts, the time, the model calls in all and the steps the model explored on
  * production. The counts come last, where the eye lands; each test's own model calls are on its line above. `report` is the
  * last row: the entry page of the report a run with a failed test wrote, or why it wrote none.
  */
-export function runLines(run: RunSummary, w = width(), report?: { page: string } | { none: string }): string[] {
+export function runLines(run: RunSummary, w = width(), report?: { page: string } | { none: string }, byHand: string[] = []): string[] {
   const row = (label: string, text: string, labelPaint = dim, textPaint = (t: string) => t): string[] => wrap(text, w - 2 - LABEL - 2).map((line, i) => `  ${labelPaint((i === 0 ? label : "").padEnd(LABEL))}  ${textPaint(line)}`);
   const lists = [
     ...run.failures.flatMap((f, i) => [...row(i === 0 ? "Failed" : "", f.title, bad), ...wrap(f.error, w - 2 - LABEL - 4).map((line) => `${" ".repeat(2 + LABEL + 4)}${bad(line)}`)]),
     ...(run.flakyTests ?? []).flatMap((title, i) => row(i === 0 ? "Flaky" : "", `${title} (passed on a retry)`, todo)),
+    ...byHand.flatMap((id, i) => row(i === 0 ? "Written" : "", `${id}: its test is no test.fixme any more and passed, so the plan says written (it said needs-human)`, good)),
     ...(run.callLimit === undefined ? [] : [...row("Call limit", `the model call limit of ${run.callLimit.max} was reached (--max-calls); not run to the end:`, todo), ...run.callLimit.notRun.flatMap((title) => row("", title))]),
   ];
   const tests = [run.passed === 0 ? dim("0 passed") : bold(good(`${run.passed} passed`)), ...(run.failed === 0 ? [] : [bold(bad(`${run.failed} failed`))]), ...(run.flaky === 0 ? [] : [todo(`${run.flaky} flaky`)]), ...(run.skipped === 0 ? [] : [dim(`${run.skipped} skipped`)])];
@@ -200,6 +201,34 @@ export function runLines(run: RunSummary, w = width(), report?: { page: string }
     ...(run.productionSteps === undefined ? [] : row("Explored", `${plural(run.productionSteps.length, "step")} on ${run.environment === undefined ? "" : `${run.environment}, `}a production-tier environment`)),
     ...(report === undefined ? [] : "page" in report ? row("Report", report.page, dim, pathPaint) : row("Report", report.none)),
   ];
+}
+
+/**
+ * The cases a run shows a person to have written: a row of the plan that says `needs-human` whose test, titled `<id>: …`, is no
+ * `test.fixme` any more and passed on every device it ran on (`outcomes`, the run's tests by `<file> › <title>`). The row says
+ * `written` with the file the test is in now, and so does the state's last outcome of the case, which `omniqa status` lists;
+ * the writer's own counts stay the writer's. Two cases a person had finished by hand passed on every run while the plan and
+ * the status went on saying that they needed a human. Answers the ids it marked.
+ * Not in CI: a job's checkout goes with the job, and a run there commits recordings and the coverage alone (the groups' jobs of
+ * one run would each push the plan). The run on a person's machine marks the case, and the plan is theirs to commit with the test.
+ */
+export async function writtenByHand(cwd: string, testDir: string, outcomes: Record<string, "passed" | "failed" | "skipped">, env: NodeJS.ProcessEnv): Promise<string[]> {
+  if (inCi(env)) return [];
+  const planFile = planPath(resolve(cwd, testDir));
+  const plan = await readPlan(planFile);
+  const marked: { id: string; file: string }[] = [];
+  for (const c of plan?.suites.flatMap((suite) => suite.cases) ?? []) {
+    if (c.status !== "needs-human") continue;
+    const passed = Object.keys(outcomes).find((test) => outcomes[test] === "passed" && test.split(" › ").slice(1).some((title) => title.startsWith(`${c.id}: `)));
+    if (passed === undefined) continue;
+    c.status = "written";
+    c.file = join(relative(cwd, resolve(cwd, testDir)), passed.split(" › ")[0] as string).split(sep).join("/");
+    marked.push({ id: c.id, file: c.file });
+  }
+  if (plan === undefined || marked.length === 0) return [];
+  await writePlan(planFile, plan);
+  for (const { id, file } of marked) await recordTests(cwd, { case: { id, status: "written", file } });
+  return marked.map(({ id }) => id);
 }
 
 // GitHub's workflow commands: the message keeps its newlines as %0A, a property its commas and colons too.
@@ -627,7 +656,9 @@ async function runKinds(cwd: string, flags: TestFlags, env: NodeJS.ProcessEnv): 
   const summary = await recordRunSummary(cwd, env, flags.env ?? env.OMNIQA_ENV, ran, reportFile);
   const report = summary === undefined || summary.failed + summary.flaky === 0 ? undefined : anyones ? { none: "not written on a public repository's CI, where a job's artifact is anyone's to download" } : await failureReport(cwd, env, summary, reportFile, filmDir, `omniqa-${await environmentTier(cwd, env)}`, group);
   await rm(filmDir, { recursive: true, force: true });
-  if (summary !== undefined) process.stdout.write(`${runLines(summary, undefined, report).join("\n")}\n`);
+  // A case that needed a human and whose test passes now is written: said in the summary, and in the coverage written below.
+  const byHand = summary?.outcomes === undefined ? [] : await loadConfig(cwd).then((c) => writtenByHand(cwd, c.testDir, summary.outcomes ?? {}, env)).catch((err: Error) => (process.stderr.write(`omniqa test: plan: ${err.message.split("\n")[0]}\n`), []));
+  if (summary !== undefined) process.stdout.write(`${runLines(summary, undefined, report, byHand).join("\n")}\n`);
   // In GitHub Actions a failure is also an annotation on its test file, so the Checks tab and the pull request show it without the log.
   if (summary !== undefined && env.GITHUB_ACTIONS === "true") {
     const root = await git(cwd, ["rev-parse", "--show-toplevel"]).catch(() => cwd);

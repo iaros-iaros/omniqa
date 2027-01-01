@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readState, stepKey } from "@omniqa/core";
+import { buildPlan, readPlan, readState, stepKey, writePlan } from "@omniqa/core";
 import { fakeGitHub, flat, gitIn, gitProject, linkOmniqa, pkgDir, runCli, runNotes, shopSite, withMarkers } from "./helpers.ts";
 
 const SHOP = `<!doctype html><title>Shop</title>
@@ -1004,5 +1004,35 @@ test("omniqa test --rerecord: a step whose reviewer was unsure fails with the co
   } finally {
     html = SHOP;
     for (const name of ["rerecord.e2e.ts", "unsure-models.ts", "__recordings__/rerecord.json"]) await rm(join(dir, "tests", name), { force: true });
+  }
+});
+
+/** A case's test as the writer left it (`test.fixme`) and as a person made it (`test`). */
+const draft = (mark: string) => `import { test, expect } from "omniqa/test";\n\n${mark}("shop-1: A guest sees the shop", async ({ page }) => {\n  await page.goto("/");\n  await expect(page.getByRole("heading", { name: "Shop" })).toBeVisible();\n});\n`;
+
+test("a case that needs a human is marked written by the run in which its test passes: the plan's row, omniqa status and a row of the run's summary; a test.fixme leaves it as it is", async () => {
+  const planFile = join(dir, "tests", "plan.md");
+  const plan = buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: [{ title: "A guest sees the shop", type: "e2e", priority: "P0", tier: "dev", tags: [], mutating: false, preconditions: "", knowledge: ["crawl/home.md"], routes: ["/"] }] }] }, { product: "Shop", date: "2027-01-01" });
+  Object.assign(plan.suites[0]!.cases[0]!, { status: "needs-human", file: "tests/byhand.e2e.ts" });
+  const status = async () => (await readPlan(planFile))?.suites[0]?.cases[0]?.status;
+  try {
+    html = SHOP;
+    await writePlan(planFile, plan);
+    // The writer's draft, as it left it.
+    await writeFile(join(dir, "tests", "byhand.e2e.ts"), draft("test.fixme"));
+    const left = await run("tests/byhand.e2e.ts");
+    assert.equal(left.code, 0, left.stdout + left.stderr);
+    assert.deepEqual([await status(), /Written/.test(left.stdout)], ["needs-human", false]);
+    // A person made it a test, and it passes.
+    await writeFile(join(dir, "tests", "byhand.e2e.ts"), draft("test"));
+    const passed = await run("tests/byhand.e2e.ts");
+    assert.equal(passed.code, 0, passed.stdout + passed.stderr);
+    assert.match(flat(passed.stdout), / Written shop-1: its test is no test\.fixme any more and passed, so the plan says written \(it said needs-human\) /);
+    assert.equal(await status(), "written");
+    assert.deepEqual((await readState(dir)).tests?.cases?.["shop-1"]?.status, "written");
+    // Said once: the next run has nothing to mark.
+    assert.doesNotMatch((await run("tests/byhand.e2e.ts")).stdout, /Written/);
+  } finally {
+    for (const name of ["byhand.e2e.ts", "plan.md"]) await rm(join(dir, "tests", name), { force: true });
   }
 });

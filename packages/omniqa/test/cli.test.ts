@@ -5,8 +5,9 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { buildPlan, readState, writePlan } from "@omniqa/core";
-import { annotations, dotenv, environmentTier, healLines, healedTests, parseTestArgs, runBody, runEnv, runLines, runReport, summarizeRun } from "../src/commands/test.ts";
+import { stripVTControlCharacters } from "node:util";
+import { buildPlan, readPlan, readState, writePlan } from "@omniqa/core";
+import { annotations, dotenv, environmentTier, healLines, healedTests, parseTestArgs, runBody, runEnv, runLines, runReport, summarizeRun, writtenByHand } from "../src/commands/test.ts";
 import { persistTitle } from "../src/commands/write.ts";
 import { linkOmniqa, runCli } from "./helpers.ts";
 
@@ -228,6 +229,33 @@ test("omniqa test --env nope fails naming the environment", async () => {
   const r = await runCli(["test", "--env", "nope"], dir);
   assert.equal(r.code, 1);
   assert.match(r.stdout + r.stderr, /unknown environment "nope"/);
+});
+
+/** A case as a plan's draft has it. */
+const planRow = (title: string) => ({ title, type: "e2e" as const, priority: "P0" as const, tier: "dev" as const, tags: [], mutating: false, preconditions: "", knowledge: ["crawl/home.md"], routes: ["/"] });
+
+test("a run in which the test of a case that needs a human passes, a test.fixme no more, marks the case written: its plan row with the test's file, the state's last outcome of it and a row of the run's summary; a test that failed or was skipped leaves its case as it is, and so does a run in CI", async () => {
+  // Seen on a real product: two cases a person finished by hand passed on every run, and the plan and omniqa status went on saying that they needed a human.
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-cli-"));
+  const planFile = join(dir, "tests", "plan.md");
+  await mkdir(join(dir, "tests"), { recursive: true });
+  const plan = buildPlan({ suites: [{ slug: "shop", title: "Shop", cases: ["A guest pays", "A guest saves", "A guest leaves", "A guest returns"].map(planRow) }] }, { product: "Shop", date: "2027-01-01" });
+  const drafts = "tests/dev/e2e/drafts.e2e.ts";
+  plan.suites[0]!.cases.forEach((c, i) => Object.assign(c, i < 3 ? { status: "needs-human", file: drafts } : {}));
+  await writePlan(planFile, plan);
+  const rows = async () => (await readPlan(planFile))!.suites[0]!.cases.map((c) => [c.id, c.status, c.file]);
+  // How each test of the run ended, its devices taken together: the first passed, in the file a person moved it to.
+  const outcomes = { "dev/e2e/shop.e2e.ts › shop-1: A guest pays": "passed", "dev/e2e/drafts.e2e.ts › shop-2: A guest saves": "failed", "dev/e2e/drafts.e2e.ts › shop-3: A guest leaves": "skipped", "dev/e2e/shop.e2e.ts › shop-4: A guest returns": "passed", "dev/e2e/shop.e2e.ts › admin-shop-2: An admin saves": "passed" } as const;
+  assert.deepEqual([await writtenByHand(dir, "tests", outcomes, { CI: "true" }), await rows()], [[], [["shop-1", "needs-human", drafts], ["shop-2", "needs-human", drafts], ["shop-3", "needs-human", drafts], ["shop-4", "planned", undefined]]], "a job's checkout is gone with the job: nothing is marked there");
+  assert.deepEqual(await writtenByHand(dir, "tests", outcomes, {}), ["shop-1"]);
+  assert.deepEqual(await rows(), [["shop-1", "written", "tests/dev/e2e/shop.e2e.ts"], ["shop-2", "needs-human", drafts], ["shop-3", "needs-human", drafts], ["shop-4", "planned", undefined]]);
+  const kept = (await readState(dir)).tests;
+  assert.deepEqual([kept?.cases?.["shop-1"]?.status, kept?.cases?.["shop-1"]?.file, Object.keys(kept?.cases ?? {}), kept?.written, kept?.needsHuman], ["written", "tests/dev/e2e/shop.e2e.ts", ["shop-1"], 0, 0], "the case's last outcome; the writer's own counts are the writer's");
+  // The next run has nothing to mark.
+  assert.deepEqual(await writtenByHand(dir, "tests", outcomes, {}), []);
+  const summary = summarizeRun({ stats: { expected: 1, unexpected: 0, flaky: 0, skipped: 0, duration: 1200 }, suites: [] }, { at: "2027-01-01T10:00:00.000Z", exitCode: 0 });
+  assert.match(stripVTControlCharacters(runLines(summary, 120, undefined, ["shop-1", "shop-9"]).join("\n")), /\n  Written {6}shop-1: its test is no test\.fixme any more and passed, so the plan says written \(it said needs-human\)\n {15}shop-9: its test is [^\n]+\n/);
+  assert.equal(runLines(summary, 100).some((line) => line.includes("Written")), false);
 });
 
 test("omniqa test --rerecord takes the numbers of the steps to record anew, as a failure says them, and the run's test processes are told", () => {
