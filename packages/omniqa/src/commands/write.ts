@@ -1,5 +1,5 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { stderr, stdout } from "node:process";
 import { parseArgs } from "node:util";
 import { addUsage, budgeted, BudgetExceeded, CASE_TYPES, caseTier, COVERAGE_FILE, createModels, currentBranch, writeCoverageFile, inCi, loadConfig, loadProduct, openTranscript, PRODUCT_FILE, parseProposals, paymentRequired, planPath, providerStops, PRIORITIES, readPlan, README_FILE, readmeHasBlock, recordingPath, redactor, renderOutcome, RUNS_DIR, SCHEME_IMAGE, SCHEME_PAGE, secretValues, selectEnvironment, TIERS, tierOf, transcriptName, writePlan, ZERO_USAGE, type CaseType, type ModelError, type Priority, type ProposalOutcome, type PlanCase, type Tier, productSecrets, ACCEPTED_FILE, readAccepted, readState, recordOnboarding, writeState } from "@omniqa/core";
@@ -8,6 +8,7 @@ import { persistChanges, selectGitHost } from "./persist.ts";
 import { hasKnowledge, indexProject } from "./reindex.ts";
 import { runEnv } from "./test.ts";
 import { caseProject } from "../devices.ts";
+import { stepsRecording } from "../steps.ts";
 import { terminalSinks } from "../progress.ts";
 
 /**
@@ -255,8 +256,12 @@ export async function writeCases(cwd: string, env: NodeJS.ProcessEnv, o: WriteCa
 /** The subject of what a writer's run persists: the cases it wrote, and the ones their owner accepted and it left out. */
 export const persistTitle = (done: string[], left: string[]): string => `test: ${[...(done.length === 0 ? [] : [`write ${plural(done.length, "case")} (${done.join(", ")})`]), ...(left.length === 0 ? [] : [`leave out ${plural(left.length, "accepted case")} (${left.join(", ")})`])].join("; ")}`;
 
-/** What a run of the writer commits: the tests, their recordings, the plan, the coverage, the saved sign-ins and, where the README has the block, the scheme. */
-const writtenPaths = async (cwd: string, testDir: string, files: string[]): Promise<string[]> => [...files, ...files.map((f) => recordingPath(testDir, join(cwd, f))), planPath(testDir), join(testDir, COVERAGE_FILE), ...TIERS.map((tier) => authFile(testDir, tier)), ...((await readmeHasBlock(cwd)) ? [join(cwd, README_FILE), join(cwd, SCHEME_IMAGE), join(cwd, SCHEME_PAGE)] : [])];
+/**
+ * What a run of the writer commits: the tests, their recordings, the recordings of the steps files (a session that ran a steps
+ * function first is what recorded it, and the test that calls it replays from there), the plan, the coverage, the saved sign-ins
+ * and, where the README has the block, the scheme.
+ */
+const writtenPaths = async (cwd: string, testDir: string, files: string[]): Promise<string[]> => [...files, ...files.map((f) => recordingPath(testDir, join(cwd, f))), ...TIERS.map((tier) => dirname(stepsRecording(testDir, tier, "steps.ts"))), planPath(testDir), join(testDir, COVERAGE_FILE), ...TIERS.map((tier) => authFile(testDir, tier)), ...((await readmeHasBlock(cwd)) ? [join(cwd, README_FILE), join(cwd, SCHEME_IMAGE), join(cwd, SCHEME_PAGE)] : [])];
 
 /**
  * `omniqa write --selected`: the choice made on the pull request of the branch under test. The unticked proposals become skipped

@@ -905,6 +905,24 @@ test("a case whose flow goes through a steps function of the project: the writer
   }
 });
 
+test("omniqa write --persist commits what its session recorded of a steps function the new test calls, with the test", async () => {
+  const own = await shopProject();
+  try {
+    await mkdir(join(own, "tests", "steps"), { recursive: true });
+    await writeFile(join(own, "tests", "steps", "cart.ts"), 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n');
+    const remote = await gitProject(own);
+    models.script("write-tests", [decide("open_session", {}), decide("steps", { name: "addToCart" }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "steps", value: "addToCart" }, { kind: "expectTitle", value: "Shop" }] }), done("written")]);
+    models.script("review-tests", [approve]);
+    const r = await runCli(["write", "--case", "shop-3", "--persist"], own);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    // The function's steps are recorded in a file of their own, which the test's replay reads: a commit without it leaves the next run to ask a model for them.
+    assert.equal(await gitIn(remote, "show", "--name-only", "--format=", "feature", "--", "tests/__recordings__"), "tests/__recordings__/dev/e2e/shop.json\ntests/__recordings__/dev/steps/cart.json");
+    assert.equal(await gitIn(own, "status", "--porcelain", "--", "tests"), "");
+  } finally {
+    await rm(own, { recursive: true, force: true });
+  }
+});
+
 test("a prod case on a read-only production is walked there, where the executor touches no button, and write_test refuses the step the session could not walk; a title that already exists in another test file is refused too", async () => {
   // shop-3 as a prod case for this test, on a production environment that explores and takes no change.
   const yaml = join(project, ".omniqa", "product.yaml");
