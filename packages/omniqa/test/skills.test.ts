@@ -39,6 +39,10 @@ test("the writer and the reviewer know the call of a steps function: the writer 
   assert.match(review, /\n- Steps functions: a line `await agent\.steps\.<name>\(\);` calls a steps function of the project[^\n]*never send the test back for the words of a function's step[^\n]*proven by an assertion of the test's own[^\n]*\n/);
 });
 
+test("the fixer knows the call of a steps function: it keeps the call, and leaves a step of the function to a person", async () => {
+  assert.match(await loadSkill("fix-test"), /steps \(the call of a steps function, `\{"kind": "steps", "value": "addToCart"\}`: [^\n]*the step stays as it is, and is never replaced by steps of your own[^\n]*decide `unsure` and name the function and its step\)/);
+});
+
 test("the writer and the reviewer know that what lies over the page for every new visitor is answered by a step of the test, before its sign-in, and never by a seed", async () => {
   const write = await loadSkill("write-tests");
   const rule = /\n- What lies over the page for every new visitor until it is answered [^\n]*/.exec(write)?.[0] ?? "";

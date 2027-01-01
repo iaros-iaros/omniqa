@@ -3,7 +3,8 @@ import { join, relative } from "node:path";
 import { changeHunks, changeSetLines, planPath, productSummary, readInstructions, readPlan, recordingPath, recordTests, redactor, REVIEW_SCHEMA, secretValues, stepKey, testTitle, withReview, writePlan, type Budgeted, type CaseStatus, type ChangeSet, type Environment, type JsonSchema, type OmniqaConfig, type Product, type Recording, type ReviewVerdict, type Transcript, productSecrets } from "@omniqa/core";
 import { adminLine, loadAdmin } from "./admin.ts";
 import { loadSkill } from "./skills.ts";
-import { caseFacts, checkSteps, findTest, otherCase, recordedStepLines, renderE2eTest, runCase, STEPS_SCHEMA, writeBlock, type Selected, type TestStep } from "./writer.ts";
+import { loadSteps } from "./steps.ts";
+import { calledSteps, caseFacts, checkSteps, findTest, otherCase, placed, placedWords, recordedStepLines, renderE2eTest, runCase, STEPS_SCHEMA, writeBlock, type Selected, type TestStep } from "./writer.ts";
 
 export const FIX_ROUNDS = 3;
 /** The mapped files' hunks shown to the fixer at most. */
@@ -57,6 +58,8 @@ export function parseSteps(block: string): TestStep[] | undefined {
     const expected = /^await mail\.expect\(\/((?:[^/\\]|\\.)*)\/i(?:, (".*"))?\);$/.exec(line);
     const code = /^await mail\.code\((?:\/((?:[^/\\]|\\.)*)\/i)?\);$/.exec(line);
     const admin = /^await admin\(("(?:[^"\\]|\\.)*")(?:, (\{ .* \}))?\);$/.exec(line);
+    // The call of a steps function, as the writer writes it: with no values.
+    const call = /^await agent\.steps\.([A-Za-z_$][\w$]*)\(\);$/.exec(line)?.[1];
     if (admin !== null) {
       try {
         steps.push({ kind: "admin", value: JSON.parse(admin[1] as string) as string, ...(admin[2] === undefined ? {} : { args: argsBack(admin[2]) }) });
@@ -71,6 +74,7 @@ export function parseSteps(block: string): TestStep[] | undefined {
     else if (line === "await logIn(member);") steps.push({ kind: "loginAgain", value: "" });
     else if (/^(?:const loginError = )?await logIn\(member, \{ expect: "failure" \}\);$/.test(line)) steps.push({ kind: "loginRefused", value: "" });
     else if (intent !== undefined) steps.push({ kind: "do", value: intent });
+    else if (call !== undefined) steps.push({ kind: "steps", value: call });
     else if (waits !== null) steps.push({ kind: "assert", value: JSON.parse(waits[1] as string) as string, timeout: Number((waits[2] as string).replaceAll("_", "")) });
     else if (claim !== undefined) steps.push({ kind: "assert", value: claim });
     else if (line === ROOT_URL || line === OLD_ROOT_URL) steps.push({ kind: "expectUrl", value: "/" });
@@ -165,14 +169,19 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
   const admin = (await loadAdmin(cwd))?.actions;
   /** The actions, for a prompt about a test that has an admin step. */
   const adminFacts = (steps: TestStep[]): string[] => (admin !== undefined && steps.some((x) => x.kind === "admin") ? [adminLine(admin)] : []);
+  /** The project's steps functions: a call of one is a step a rewrite keeps, and the only kind of call it may make. */
+  const functions = await loadSteps(testDir);
+  /** The steps functions a test calls, as its fixer and the reviewer of the rewrite are shown them. */
+  const calledFacts = async (steps: TestStep[]): Promise<string[]> => (await calledSteps(cwd, functions, steps)).map(hide);
   const system = (text: string) => [text.trim(), productSummary(product, config.projects), ...(instructions === undefined ? [] : [`Project instructions (.omniqa/instructions.md):\n${instructions}`])].join("\n\n");
   const mapped = new Set(o.mappedFiles ?? o.changeSet.files.filter((f) => f.patch !== undefined).map((f) => f.path));
   const change = [...changeSetLines(o.changeSet), "Hunks of the mapped files:", changeHunks(o.changeSet, { only: mapped, cap: MAX_HUNKS }), "", "Knowledge sections the sync rewrote:", o.knowledge.trim() || "none"];
 
-  const fixPrompt = (s: Selected, rel: string, steps: TestStep[], failure: string, feedback?: string, previous?: TestStep[]): string => [
+  const fixPrompt = async (s: Selected, rel: string, steps: TestStep[], failure: string, feedback?: string, previous?: TestStep[]): Promise<string> => [
     caseFacts(s, o),
     `Steps of the test (${rel}):`,
     ...listed(steps),
+    ...(await calledFacts(steps)),
     ...adminFacts(steps),
     `Failure: ${failure}`,
     `Change set: ${change[0]}`,
@@ -199,7 +208,7 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
     }
     const entries = data[title];
     if (entries === undefined) return;
-    const keep = new Set(steps.filter((s) => s.kind === "do" || s.kind === "assert").map((s, j) => stepKey(j, s.value)));
+    const keep = new Set(steps.filter(placed).map((s, j) => stepKey(j, placedWords(s))));
     data[title] = Object.fromEntries(Object.entries(entries).filter(([k]) => keep.has(k)));
     await writeFile(sidecar, `${JSON.stringify(data, null, 2)}\n`);
   }
@@ -240,12 +249,12 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
           label: `fix ${c.id}`,
           create: async (feedback) => {
             round++;
-            const fix = await budget.models.complete<Fix>("writer", { system: system(skill), prompt: fixPrompt(s, rel, original, failure, feedback, previous), schema: FIX_SCHEMA });
+            const fix = await budget.models.complete<Fix>("writer", { system: system(skill), prompt: await fixPrompt(s, rel, original, failure, feedback, previous), schema: FIX_SCHEMA });
             lastFix = fix;
             if (fix.decision !== "intended") throw new Decided(fix);
             let steps: TestStep[];
             try {
-              steps = checkSteps(fix.steps, accounts, secrets, product.mailbox !== undefined, admin);
+              steps = checkSteps(fix.steps, accounts, secrets, product.mailbox !== undefined, admin, functions);
               await writeBlock(c, file, renderE2eTest(c, steps), "e2e");
             } catch (err) {
               out(`  ${c.id} round ${round}: intended — ${firstLine(fix.reasoning)}; rewrite ${firstLine((err as Error).message)}`);
@@ -279,7 +288,8 @@ export async function createFixer(o: FixerOptions): Promise<Fixer> {
               `Fixer's reasoning: ${d.reasoning}`,
               `Re-run on ${o.envName} (${project}): passed in ${secs(run.summary?.durationMs ?? 0)}, ${plural(calls, "model call")}`,
               `Recorded steps (${relative(cwd, recordingPath(testDir, file))}):`,
-              ...(await recordedStepLines(testDir, file, c, d.steps, { project, defaultProject })),
+              ...(await recordedStepLines(testDir, file, c, d.steps, { project, defaultProject }, functions)),
+              ...(await calledFacts(d.steps)),
             ].join("\n");
             const verdict = await budget.models.complete<ReviewVerdict>("reviewer", { system: system(reviewSkill), prompt: facts, schema: REVIEW_SCHEMA });
             out(`  ${c.id} round ${round}: re-run passed (${plural(calls, "model call")}); reviewer ${verdict.verdict} — ${firstLine(verdict.feedback || verdict.evidence)}`);

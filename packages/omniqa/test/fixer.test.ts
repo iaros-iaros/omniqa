@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { budgeted, buildPlan, createModels, loadConfig, loadProduct, openTranscript, parsePlan, readState, writePlan, type ChangeSet, type Plan, type PlanCase } from "@omniqa/core";
+import { budgeted, buildPlan, createModels, loadConfig, loadProduct, openTranscript, parsePlan, readState, stepKey, writePlan, type ChangeSet, type Plan, type PlanCase } from "@omniqa/core";
 import { createFixer, listed, parseSteps } from "../src/fixer.ts";
 import { MAX_PROPOSALS, proposeCases } from "../src/planner.ts";
 import { renderApiTest, renderE2eTest, upsertTest, type TestStep } from "../src/writer.ts";
@@ -85,6 +85,14 @@ test("parseSteps reads back the writer's own lines, a fixme block included, and 
   assert.equal(parseSteps('test("s-1: x", async ({ page }) => {\n  await page.goto("/");\n  await page.click("button");\n});'), undefined);
   assert.equal(parseSteps(""), undefined);
   assert.deepEqual(parseSteps('test("s-1: x", async ({ page }) => {\n  await page.goto("/");\n  await expect(page).toHaveURL(/^https?:\\/\\/[^/]+\\/?([?#]|$)/);\n});'), [{ kind: "goto", value: "/" }, { kind: "expectUrl", value: "/" }], "the root regex of earlier tests reads back as the root, so a rewrite renders it as a path check");
+});
+
+test("parseSteps reads the call of a steps function back as a step, which the fixer's model is listed among the others; a call with values is a line of a person's", () => {
+  const c = buildPlan({ suites: [{ slug: "s", title: "S", cases: [pc("A member buys")] }] }, { product: "Shop", date: "2026-10-22" }).suites[0]!.cases[0]!;
+  const calls: TestStep[] = [{ kind: "goto", value: "/" }, { kind: "steps", value: "addToCart" }, { kind: "assert", value: "the cart shows one item" }, { kind: "steps", value: "$pay_2" }];
+  assert.deepEqual(parseSteps(renderE2eTest(c, calls)), calls);
+  assert.deepEqual(listed(calls), ['- goto "/"', '- steps "addToCart"', '- assert "the cart shows one item"', '- steps "$pay_2"']);
+  assert.equal(parseSteps(renderE2eTest(c, calls).replace("addToCart()", "addToCart(2)")), undefined);
 });
 
 const selected = (id: string) => planOnDisk().then((plan) => ({ suite: plan.suites[0]!, case: plan.suites[0]!.cases.find((c) => c.id === id)! }));
@@ -307,6 +315,41 @@ test("a test the fixer cannot read (somebody's own lines in it, an API test) nee
   } finally {
     await writeFile(join(project, "tests", "plan.md"), planText);
     await writeFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), source);
+  }
+});
+
+test("the fixer reads a test that calls a steps function: the call is a step its rewrite keeps, told with the lines of the function, and a step behind the call that the rewrite leaves alone keeps its recording", async () => {
+  const [testFile, sidecar, planFile] = [join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), join(project, "tests", "plan.md")];
+  const kept = await Promise.all([testFile, sidecar, planFile].map((f) => readFile(f, "utf8")));
+  const title = "shop-1: A guest checks out a widget";
+  try {
+    await mkdir(join(project, "tests", "steps"), { recursive: true });
+    await writeFile(join(project, "tests", "steps", "cart.ts"), 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n');
+    const s = await selected("shop-1");
+    const called: TestStep[] = [{ kind: "goto", value: "/" }, { kind: "steps", value: "addToCart" }, { kind: "do", value: 'click "Checkout"' }, { kind: "assert", value: "the cart shows one item" }];
+    await writeFile(testFile, upsertTest(kept[0], "shop-1", renderE2eTest(s.case, called), "e2e"));
+    // What the test had recorded: the call at its place, the step the change broke, and an assert whose evidence the page still shows.
+    const all = JSON.parse(kept[1] as string) as Record<string, Record<string, unknown>>;
+    all[title] = { [stepKey(0, "agent.steps.addToCart")]: { steps: "addToCart" }, [stepKey(1, 'click "Checkout"')]: { intent: 'click "Checkout"', actions: [{ verb: "click", seen: { role: "button", name: "Checkout" } }] }, [stepKey(2, "the cart shows one item")]: { claim: "the cart shows one item", evidence: "Cart:" } };
+    await writeFile(sidecar, `${JSON.stringify(all, null, 2)}\n`);
+    const rewrite = [called[0], called[1], { kind: "do", value: 'click "Add to cart"' }, called[3]];
+    models.script("fix-test", [{ decision: "intended", reasoning: "the commit renames Checkout to Add to cart; the hunk shows the new label", steps: [called[0], { kind: "steps", value: "pay" }, called[3]] }, { decision: "intended", reasoning: "the commit renames Checkout to Add to cart; the hunk shows the new label", steps: rewrite }]);
+    models.script("review-tests", [approve]);
+    const { f } = await fixer();
+    const r = await f.fix(s, 'behavior changed at step 2 ("click \\"Checkout\\"") on desktop: the flow is gone');
+    f.close();
+    // A rewrite that calls a function the project has not is refused before any run, as any step the writer's rules refuse.
+    assert.deepEqual([r.status, r.rounds], ["fixed", 2]);
+    assert.match(await readFile(testFile, "utf8"), /test\("shop-1: A guest checks out a widget", \{ tag: \["@mine"\] \}, async \(\{ page, agent \}\) => \{\n  await page\.goto\("\/"\);\n  await agent\.steps\.addToCart\(\);\n  await agent\.do\("click \\"Add to cart\\""\);\n  await agent\.assert\("the cart shows one item"\);\n\}\);/);
+    const rec = (JSON.parse(await readFile(sidecar, "utf8")) as Record<string, Record<string, { steps?: string; intent?: string; claim?: string; evidence?: string }>>)[title]!;
+    assert.deepEqual(Object.entries(rec).map(([key, e]) => [key.split(":")[0], e.steps ?? e.intent ?? e.claim, e.evidence]).toSorted(), [["0", "addToCart", undefined], ["1", 'click "Add to cart"', undefined], ["2", "the cart shows one item", "Cart:"]], "the assert behind the call was not planned again: its place counts the call");
+    assert.match(models.lastPrompt("fix-test"), /\nSteps of the test \(tests\/dev\/e2e\/shop\.e2e\.ts\):\n- goto "\/"\n- steps "addToCart"\n- do "click \\"Checkout\\""\n- assert "the cart shows one item"\nSteps functions the test calls, each as one step[^\n]*:\ntests\/steps\/cart\.ts › addToCart\n  await agent\.do\("click \\"Add to cart\\""\);\n  await agent\.assert\("the cart shows one item"\);\nFailure: behavior changed at step 2 /);
+    assert.match(models.lastPrompt("fix-test"), /\nReviewer feedback on your previous rewrite: refused: step 2: no steps function "pay"; the project's steps functions: addToCart$/);
+    assert.match(models.lastPrompt("review-tests"), /\nRecorded steps \(tests\/__recordings__\/dev\/e2e\/shop\.json\):\n1\. steps "addToCart": do "click \\"Add to cart\\"": click button "Add to cart"; assert "the cart shows one item": evidence "Cart: 1 item"\n2\. do "click \\"Add to cart\\"": click button "Add to cart"\n3\. assert "the cart shows one item": evidence "Cart:"\nSteps functions the test calls, each as one step[^\n]*:\ntests\/steps\/cart\.ts › addToCart\n/);
+  } finally {
+    await Promise.all([testFile, sidecar, planFile].map((f, i) => writeFile(f, kept[i] as string)));
+    await rm(join(project, "tests", "steps"), { recursive: true, force: true });
+    await rm(join(project, "tests", "__recordings__", "dev", "steps"), { recursive: true, force: true });
   }
 });
 
