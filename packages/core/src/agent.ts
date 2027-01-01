@@ -1485,6 +1485,24 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   /** Whether this is the test's first run on this project and it has recorded nothing of its own for the step: what the store gives is the default project's, made on another device. */
   const borrows = (key: string): boolean => o.firstRun === true && store.owns?.(title, key) === false;
 
+  /** The keys of the steps this run has been at: what is recorded under one is that step's, and no later step's to take. */
+  const been = new Set<string>();
+  /**
+   * The step's recording is under its key from here on, where the test has one for its words: a step that finds none at its place
+   * takes the one its words have at another, and the recordings after that one come with it (`renumbered`). A step put into a test
+   * by hand, taken out of it or moved leaves each step after it at another place than its recording was made at; the run that
+   * meets it moves them, once for the test, and says so. No model is asked, and exploring need not be on.
+   */
+  async function inPlace(index: number, words: string, kind: "do" | "assert"): Promise<void> {
+    const key = stepKey(index, words);
+    const entry = store.get(title, key);
+    if (entry === undefined || "actions" in entry !== (kind === "do")) {
+      const found = await store.renumber?.(title, key, kind, been);
+      if (found !== undefined) report(`omniqa: moved ${where(index + 1, words)}: it was recorded as step ${found.from + 1}${found.moved === 1 ? "" : `, and the ${found.moved === 2 ? "recording" : `${found.moved - 1} recordings`} after it moved with it`}; no model was asked`);
+    }
+    been.add(key);
+  }
+
   /**
    * Plans the step on the page as it is, `taken` done already. The executor is shown how the step was recorded, with the row each of
    * its actions is on now, and an action that repeats the recording is held to its reaction; with a `borrowed` one (`borrows`) it keeps
@@ -1829,6 +1847,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     async do(intent) {
       const index = step++;
       const n = index + 1;
+      await inPlace(index, intent, "do");
       older = tally;
       tally = undefined;
       starting = true;
@@ -1874,6 +1893,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const until = Date.now() + wait;
       const n = index + 1;
       const key = stepKey(index, claim);
+      await inPlace(index, claim, "assert");
       calls = 0;
       running = { at: where(n, claim) };
       const entry = store.get(title, key);

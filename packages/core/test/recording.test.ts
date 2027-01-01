@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appearedText, converted, convertedAt, describeAction, describeEvidence, describeSeen, elementName, endShown, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, onElement, openRecording, readAppeared, recordingPath, samePlace, sameSeen, settled, showsOf, stepKey, type Action, type DoEntry, type Seen } from "../src/recording.ts";
+import { appearedText, converted, convertedAt, describeAction, describeEvidence, describeSeen, elementName, endShown, fingerprintHolds, gapped, gapPattern, matchesAround, mergeRecordings, onElement, openRecording, placeOf, readAppeared, recordingPath, renumbered, samePlace, sameSeen, settled, showsOf, stepKey, type Action, type DoEntry, type Seen, type StoredDoEntry, type StoredEntry } from "../src/recording.ts";
 
 test("stepKey is the step index plus a stable short hash of the English", () => {
   const key = stepKey(0, "add to cart");
@@ -274,6 +274,145 @@ test("a store says what is recorded at a step's place, whatever the step's words
   assert.deepEqual(desktop.at?.("t", 1), [{ claim: "it came", evidence: "Hello" }, { claim: "it is here", evidence: "Hey" }], "a reworded step leaves its old entry beside the new one");
   assert.deepEqual(mobile.at?.("t", 1), [{ claim: "it came", evidence: "Hi" }, { claim: "it is here", evidence: "Hey" }], "as the project reads them");
   assert.deepEqual([desktop.at?.("t", 0), desktop.at?.("t", 2), desktop.at?.("another", 0)], [[add], [], []]);
+});
+
+// A test changed by hand: a step put into it, taken out of it or moved leaves each step after it at another place than its recording's.
+const did = (place: number, words: string, more: Partial<StoredDoEntry> = {}): [string, StoredEntry] => [stepKey(place, words), { intent: words, actions: [click(words)], ...more }];
+const checked = (place: number, words: string): [string, StoredEntry] => [stepKey(place, words), { claim: words, evidence: `${words}, in the page's words` }];
+/** Where a test's recordings are kept, in the file's order: the place and the words of each. */
+const keptAt = (steps: Record<string, StoredEntry>): string[] => Object.entries(steps).map(([key, stored]) => `${placeOf(key)} ${"intent" in stored ? stored.intent : stored.claim}`);
+/**
+ * A run of a test whose steps read `words` now, a do each, as the agent makes it: a step with nothing under its key looks for its
+ * words at another place, and one that finds none is planned and recorded. The recordings after it, and what each move was.
+ */
+function runOf(recorded: [string, StoredEntry][], words: string[]): { steps: Record<string, StoredEntry>; moves: string[] } {
+  let steps = Object.fromEntries(recorded);
+  const taken = new Set<string>();
+  const moves: string[] = [];
+  for (const [place, said] of words.entries()) {
+    const key = stepKey(place, said);
+    if (steps[key] === undefined) {
+      const found = renumbered(steps, key, "do", taken);
+      if (found === undefined) steps = { ...steps, [key]: { intent: said, actions: [click(`${said}, planned`)] } };
+      else {
+        steps = found.steps;
+        moves.push(`${said}: from ${found.from}, ${found.moved} moved`);
+      }
+    }
+    taken.add(key);
+  }
+  return { steps, moves };
+}
+
+test("a step put into a test by hand leaves the recordings of the steps after it a place too early: the first of them finds its words there, and each recording from there on moves a place on", () => {
+  const added = runOf([did(0, "open the shop"), did(1, "add the lamp"), did(2, "go to the checkout"), checked(3, "the checkout lists the lamp")], ["open the shop", "accept the notice", "add the lamp", "go to the checkout"]);
+  assert.deepEqual(added.moves, ["add the lamp: from 1, 3 moved"], "one move for the test: the steps after it are where their keys say");
+  assert.deepEqual(keptAt(added.steps), ["0 open the shop", "1 accept the notice", "2 add the lamp", "3 go to the checkout", "4 the checkout lists the lamp"], "the file reads in the test's order, the new step's recording at its place");
+  assert.deepEqual(added.steps[stepKey(2, "add the lamp")], { intent: "add the lamp", actions: [click("add the lamp")] }, "the recording itself is as it was");
+  assert.deepEqual(added.steps[stepKey(4, "the checkout lists the lamp")], checked(3, "the checkout lists the lamp")[1], "an assert's evidence moves as a step's actions do");
+  // Several steps put in at once, and at two places.
+  const twice = runOf([did(0, "open the shop"), did(1, "add the lamp"), did(2, "go to the checkout"), did(3, "pay")], ["open the shop", "accept the notice", "close the tour", "add the lamp", "go to the checkout", "choose a card", "pay"]);
+  assert.deepEqual(twice.moves, ["add the lamp: from 1, 3 moved", "pay: from 5, 1 moved"]);
+  assert.deepEqual(keptAt(twice.steps), ["0 open the shop", "1 accept the notice", "2 close the tour", "3 add the lamp", "4 go to the checkout", "5 choose a card", "6 pay"]);
+});
+
+test("a step taken out of a test leaves the recordings after it a place too late: they move back, and the recording of the step that is gone stays in the file", () => {
+  const removed = runOf([did(0, "open the shop"), did(1, "accept the notice"), did(2, "add the lamp"), did(3, "pay")], ["open the shop", "add the lamp", "pay"]);
+  assert.deepEqual(removed.moves, ["add the lamp: from 2, 2 moved"]);
+  assert.deepEqual(keptAt(removed.steps), ["0 open the shop", "1 accept the notice", "1 add the lamp", "2 pay"], "nothing is deleted: a step that comes back finds its recording");
+  // The step that was taken out is put back: its recording is still at its place, and the others move on again.
+  const back = runOf(Object.entries(removed.steps), ["open the shop", "accept the notice", "add the lamp", "pay"]);
+  assert.deepEqual([back.moves, keptAt(back.steps)], [["add the lamp: from 1, 2 moved"], ["0 open the shop", "1 accept the notice", "2 add the lamp", "3 pay"]]);
+});
+
+test("steps that read the same keep each its own recording where the steps before them moved: the recordings of a test move together, in their order", () => {
+  const first = { actions: [click("Next, on the address page")] };
+  const second = { actions: [click("Next, on the payment page")] };
+  const { steps, moves } = runOf([did(0, "open the checkout"), did(1, "fill the address"), did(2, "click Next", first), did(3, "click Next", second), did(4, "pay")], ["open the checkout", "accept the notice", "fill the address", "click Next", "click Next", "pay"]);
+  assert.deepEqual(moves, ["fill the address: from 1, 4 moved"]);
+  assert.deepEqual([steps[stepKey(3, "click Next")], steps[stepKey(4, "click Next")]], [{ intent: "click Next", ...first }, { intent: "click Next", ...second }]);
+  // A step moved to another place of its test: the steps between find theirs first, then it finds its own, and the rest follows.
+  const moved = runOf([did(0, "open the shop"), did(1, "accept the notice"), did(2, "add the lamp"), did(3, "go to the checkout"), did(4, "pay")], ["open the shop", "add the lamp", "go to the checkout", "accept the notice", "pay"]);
+  assert.deepEqual(keptAt(moved.steps), ["0 open the shop", "1 add the lamp", "2 go to the checkout", "3 accept the notice", "4 pay"]);
+  assert.deepEqual(moved.steps[stepKey(3, "accept the notice")], did(1, "accept the notice")[1]);
+});
+
+test("a recording further on is a step's only where the test has another one at the step's own place: a step with nothing recorded there is a new one, and takes no later step's", () => {
+  // Nothing is recorded for the first step (a step no run has come to, an assert whose proof no run keeps): it is no step that moved.
+  const fresh = runOf([did(1, "press Accept")], ["press Accept", "press Accept"]);
+  assert.deepEqual([fresh.moves, fresh.steps[stepKey(0, "press Accept")], fresh.steps[stepKey(1, "press Accept")]], [[], { intent: "press Accept", actions: [click("press Accept, planned")] }, did(1, "press Accept")[1]]);
+  // The step taken out had no recording: the step behind it is planned once more, and its old recording tells the ones after it that a step went.
+  const bare = runOf([did(0, "open the shop"), did(2, "add the lamp"), did(3, "pay")], ["open the shop", "add the lamp", "pay"]);
+  assert.deepEqual([bare.moves, keptAt(bare.steps)], [["pay: from 3, 1 moved"], ["0 open the shop", "1 add the lamp", "2 add the lamp", "2 pay"]]);
+  // The limit of a step known by its words alone: one put in before a step that reads the same takes that one's recording, and the later one is planned.
+  const same = runOf([did(0, "open the checkout"), did(1, "fill the address"), did(2, "click Next", { actions: [click("Next, as recorded")] })], ["open the checkout", "click Next", "fill the address", "click Next"]);
+  assert.deepEqual(same.moves, ["click Next: from 2, 1 moved", "fill the address: from 1, 1 moved"]);
+  assert.deepEqual([same.steps[stepKey(1, "click Next")], same.steps[stepKey(3, "click Next")]], [{ intent: "click Next", actions: [click("Next, as recorded")] }, { intent: "click Next", actions: [click("click Next, planned")] }]);
+});
+
+test("of several recordings of a step's words the nearest is the step's, the earlier of two as near; one a step of the run has taken is no other step's, nor is one of the other kind of step", () => {
+  const made = [did(0, "open the studio"), did(1, "click Make", { actions: [click("Make, the first time")] }), did(2, "wait for the picture"), did(3, "click Make", { actions: [click("Make, the second time")] })];
+  // The first step was taken out: both recordings of the words are free, and the one a place away is meant.
+  const nearest = runOf(made, ["click Make", "wait for the picture", "click Make"]);
+  assert.deepEqual(nearest.moves, ["click Make: from 1, 3 moved"]);
+  assert.deepEqual(nearest.steps[stepKey(0, "click Make")], { intent: "click Make", actions: [click("Make, the first time")] });
+  assert.deepEqual(nearest.steps[stepKey(2, "click Make")], { intent: "click Make", actions: [click("Make, the second time")] });
+  // As near before as after: a step put in before it is the likelier change than the steps between taken out.
+  const between = Object.fromEntries([did(0, "open the studio"), did(1, "click Make"), did(2, "wait for the picture"), did(3, "click Make")]);
+  assert.equal(renumbered(between, stepKey(2, "click Make"), "do", new Set([stepKey(0, "open the studio")]))?.from, 1);
+  // The step did its words once already in this run: that recording is the earlier step's, and the second time is planned.
+  const again = runOf([did(0, "open the studio"), did(1, "click Make")], ["open the studio", "click Make", "click Make"]);
+  assert.deepEqual([again.moves, again.steps[stepKey(2, "click Make")]], [[], { intent: "click Make", actions: [click("click Make, planned")] }]);
+  // An assert that reads as a step does is another step.
+  const kinds = Object.fromEntries([did(0, "the cart is open"), checked(1, "the cart is open")]);
+  assert.equal(renumbered(kinds, stepKey(2, "the cart is open"), "do", new Set([stepKey(0, "the cart is open")])), undefined);
+  assert.deepEqual(renumbered(kinds, stepKey(2, "the cart is open"), "assert", new Set())?.from, 1);
+  assert.equal(renumbered({}, stepKey(0, "open the shop"), "do", new Set()), undefined, "nothing recorded, nothing found");
+});
+
+test("a recording moves whole, with every device's own actions; a device that is not the first moves only what no other device reads, and a recording at the place it moves to keeps what it alone has", () => {
+  const menu = { projects: { mobile: [click("Menu"), click("add the lamp")] } };
+  const steps = Object.fromEntries([did(0, "open the shop"), did(1, "add the lamp", menu), did(2, "pay")]);
+  const taken = new Set([stepKey(0, "open the shop"), stepKey(1, "accept the notice")]);
+  const first = renumbered(steps, stepKey(2, "add the lamp"), "do", taken);
+  assert.deepEqual(first?.steps[stepKey(2, "add the lamp")], { intent: "add the lamp", actions: [click("add the lamp")], ...menu });
+  // Another device replays the first one's recordings where it has none of its own: those are the first device's run to move, which comes first.
+  assert.equal(renumbered(steps, stepKey(2, "add the lamp"), "do", taken, "mobile"), undefined);
+  // A test that runs on that device alone has nothing of the first one's: its run moves them.
+  const alone = Object.fromEntries([[stepKey(0, "open the shop"), { intent: "open the shop", projects: { mobile: [click("Shop")] } }], [stepKey(1, "add the lamp"), { intent: "add the lamp", ...menu }], did(2, "pay")]) as Record<string, StoredEntry>;
+  const phone = renumbered(alone, stepKey(2, "add the lamp"), "do", taken, "mobile");
+  assert.deepEqual([phone?.from, phone?.moved], [1, 1], "the recording after it is the first device's, and stays");
+  assert.deepEqual(keptAt(phone?.steps ?? {}), ["0 open the shop", "2 pay", "2 add the lamp"]);
+  // The phone ran the changed test before the first device did, and recorded its own at the new place: that stays, beside what moves there.
+  const ahead = Object.fromEntries([did(1, "add the lamp", { projects: { mobile: [click("Menu, as it was")] } }), [stepKey(2, "add the lamp"), { intent: "add the lamp", projects: { mobile: [click("Menu, since the change")] } }]]) as Record<string, StoredEntry>;
+  assert.deepEqual(renumbered(ahead, stepKey(2, "add the lamp"), "do", taken)?.steps, { [stepKey(2, "add the lamp")]: { intent: "add the lamp", actions: [click("add the lamp")], projects: { mobile: [click("Menu, since the change")] } } });
+});
+
+test("a key written by hand that names no place is no step's recording to move, and stays where it is", () => {
+  const steps = { ...Object.fromEntries([did(0, "open the shop"), did(1, "add the lamp")]), first: { intent: "add the lamp", actions: [] }, [`x:${stepKey(1, "add the lamp").slice(2)}`]: { intent: "add the lamp", actions: [] } };
+  const found = renumbered(steps, stepKey(2, "add the lamp"), "do", new Set([stepKey(0, "open the shop")]));
+  assert.deepEqual([found?.from, found?.moved, Object.keys(found?.steps ?? {})], [1, 1, [stepKey(0, "open the shop"), stepKey(2, "add the lamp"), "first", `x:${stepKey(1, "add the lamp").slice(2)}`]]);
+});
+
+test("a store moves a test's recordings in its file, as the file is then: a run that started before another one moved them finds them moved", async () => {
+  const file = await sidecar({ t: Object.fromEntries([did(0, "open the shop"), did(1, "add the lamp"), checked(2, "the cart shows the lamp")]), other: Object.fromEntries([did(1, "add the lamp")]) });
+  const [store, late] = [await openRecording(file), await openRecording(file)];
+  const taken = new Set([stepKey(0, "open the shop"), stepKey(1, "accept the notice")]);
+  assert.equal(store.get("t", stepKey(2, "add the lamp")), undefined);
+  assert.deepEqual(await store.renumber?.("t", stepKey(2, "add the lamp"), "do", taken), { from: 1, moved: 2 });
+  assert.deepEqual(store.get("t", stepKey(2, "add the lamp")), { intent: "add the lamp", actions: [click("add the lamp")] });
+  assert.deepEqual(store.at?.("t", 3), [{ claim: "the cart shows the lamp", evidence: "the cart shows the lamp, in the page's words" }], "what comes after the step is read at its new place");
+  const written = await read(file);
+  assert.deepEqual([keptAt(written.t as Record<string, StoredEntry>), keptAt(written.other as Record<string, StoredEntry>)], [["0 open the shop", "2 add the lamp", "3 the cart shows the lamp"], ["1 add the lamp"]], "another test of the file is as it was");
+  assert.match(await readFile(file, "utf8"), /\n  "t": \{\n {4}"0:/, "written as every recording is");
+  // The other run read the file before the move: it finds the step's recording under its key now, and moves nothing.
+  assert.equal(late.get("t", stepKey(2, "add the lamp")), undefined);
+  assert.equal(await late.renumber?.("t", stepKey(2, "add the lamp"), "do", taken), undefined);
+  assert.deepEqual(late.get("t", stepKey(2, "add the lamp")), { intent: "add the lamp", actions: [click("add the lamp")] });
+  // Nothing to find: no file is written.
+  const none = join(await mkdtemp(join(tmpdir(), "omniqa-rec-")), "none.json");
+  assert.equal(await (await openRecording(none)).renumber?.("t", stepKey(2, "add the lamp"), "do", taken), undefined);
+  await assert.rejects(readFile(none, "utf8"), /ENOENT/);
 });
 
 // An element as a user sees it (`Seen`): what a recording keeps of one in place of locators.

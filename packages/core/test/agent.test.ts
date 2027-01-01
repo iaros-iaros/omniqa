@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DevicePlatform, Role } from "../src/config.ts";
 import { ModelError, UnusableAnswer, type Models, type ModelRequest } from "../src/model.ts";
-import { converted, openRecording, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type Seen, type StoredEntry, type Verb } from "../src/recording.ts";
+import { converted, openRecording, renumbered, stepKey, type Action, type DoEntry, type Entry, type Reaction, type Recording, type RecordingStore, type Seen, type StoredEntry, type Verb } from "../src/recording.ts";
 import type { Memory, MemoryKind } from "../src/memory.ts";
 import type { Hit, Search } from "../src/search.ts";
 import { actionMutates, actionTexts, createAgent, DECISION_SCHEMA, deniedBy, deviceNote, divergence, elementLine, EXECUTOR_SYSTEM, executorPrompt, MAX_SCREENSHOT_BYTES, mutates, namesByPlace, pngSize, PointRefused, reactionOf, refusePoint, renderHits, ReplayMiss, REVIEWER_SYSTEM, reviewerPrompt, sameAction, VERIFICATION_SCHEMA, VERIFIER_SYSTEM, verifierPrompt, type Agent, type AgentOptions, type Decision, type Engine, type Kinds, type Snapshot, type SnapshotElement } from "../src/agent.ts";
@@ -75,7 +75,16 @@ function fakeModels(script: Partial<Record<Role, unknown[]>>) {
 }
 
 function memoryStore(data: Record<string, Record<string, Entry>> = {}) {
-  const store: RecordingStore = { get: (t, k) => data[t]?.[k], async set(t, k, e) { (data[t] ??= {})[k] = e; } };
+  const store: RecordingStore = {
+    get: (t, k) => data[t]?.[k],
+    async set(t, k, e) { (data[t] ??= {})[k] = e; },
+    // As a file's store does it: a step whose place changed finds its recording.
+    async renumber(t, key, kind, taken) {
+      const found = renumbered(data[t] ?? {}, key, kind, taken);
+      if (found !== undefined) data[t] = found.steps as Record<string, Entry>;
+      return found;
+    },
+  };
   return { store, data };
 }
 
@@ -3100,21 +3109,25 @@ test("a recording without reactions is filled in by the first run in which its s
 });
 
 /**
- * A run of the test on the phone, the second project, on the recording the desktop, the default one, left on disk: its first run there
- * unless `firstRun` says otherwise. A reviewer nobody scripted an answer for fails the step.
+ * A run of the test on a recording on disk, the steps given or the file an earlier run left: on the desktop, the default project, or on
+ * the project named. A model nobody scripted an answer for fails the step.
  */
-async function onPhone(steps: Record<string, StoredEntry>, o: Partial<AgentOptions> & { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>> }) {
+async function onDisk(left: Record<string, StoredEntry> | string, o: Partial<AgentOptions> & { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>> }) {
   const { pages, script, ...options } = o;
-  const file = join(await mkdtemp(join(tmpdir(), "omniqa-phone-")), "shop.json");
-  await writeFile(file, JSON.stringify({ t: steps }));
+  const file = typeof left === "string" ? left : join(await mkdtemp(join(tmpdir(), "omniqa-disk-")), "shop.json");
+  if (typeof left !== "string") await writeFile(file, JSON.stringify({ t: left }));
   const { engine, performed, replayed } = fakeEngine(pages);
   const { models, calls } = fakeModels(script ?? {});
   const { memory, entries } = fakeMemory();
   const reports: string[] = [];
-  const store = await openRecording(file, { project: "mobile", defaultProject: "desktop" });
-  const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, project: "mobile", firstRun: true, missTimeout: 0, settleTimeout: 0, memory, report: (m) => reports.push(m), ...options });
-  return { agent, performed, replayed, roles: () => calls.map((c) => c.role), prompt: (i: number) => calls[i]!.request.prompt, entries, reports, steps: async () => (JSON.parse(await readFile(file, "utf8")) as Recording).t };
+  const project = options.project ?? "desktop";
+  const store = await openRecording(file, { project, defaultProject: "desktop" });
+  const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: true, project, missTimeout: 0, settleTimeout: 0, memory, report: (m) => reports.push(m), ...options });
+  return { agent, file, performed, replayed, roles: () => calls.map((c) => c.role), prompt: (i: number) => calls[i]!.request.prompt, entries, reports, steps: async () => (JSON.parse(await readFile(file, "utf8")) as Recording).t };
 }
+
+/** Such a run on the phone, the second project, on the recording the desktop left: its first run there unless `firstRun` says otherwise. */
+const onPhone = (steps: Record<string, StoredEntry> | string, o: Partial<AgentOptions> & { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>> }) => onDisk(steps, { project: "mobile", firstRun: true, ...o });
 
 const ABOUT = "open the About page";
 const ABOUT_KEY = stepKey(0, ABOUT);
@@ -3762,3 +3775,86 @@ test("the executor is shown a recorded control without words with no item of a l
   // The reviewer compares where two controls stand, and reads the item of each.
   assert.match(reviewerSees([up], [speaker]), /^Recorded actions \(why\):\n1\. click button without words after "What is your favourite season\?" \(item 1 of its list, in main\)\nRe-planned actions on the current page:\n1\. click button without words after "What is your favourite season\?" \(item 1 of its list, in main\)\n/m);
 });
+
+// A test changed by hand: its steps stand at other places than their recordings were made at.
+const NOTICE = "accept the notice";
+const CHECKOUT = "go to the checkout";
+const LISTED = "the checkout lists the lamp";
+/** The shop under a notice, which a click on Accept takes away. */
+const noticePage = page([el("e1", "button", "Accept"), el("e2", "button", "Add to cart")], "We use cookies");
+/** The shop, its cart once the lamp is in it, and the checkout. */
+const shopPages = () => [cartPage, page([el("e1", "link", "Checkout")], "Cart: 1 item"), page([], "Checkout\nLamp")];
+/** What a test of these steps recorded on the desktop: each at its place, the last an assert. */
+const walked = (...steps: string[]): Record<string, StoredEntry> => Object.fromEntries(steps.map((words, place) => [stepKey(place, words), words === LISTED ? { claim: words, evidence: "Lamp" } : { intent: words, actions: [press(words === NOTICE ? "Accept" : words === INTENT ? "Add to cart" : "Checkout")] }]));
+/** Where a test's recordings are kept, in the file's order: the place and the words of each. */
+const keptAt = (steps: Record<string, StoredEntry> | undefined): string[] => Object.entries(steps ?? {}).map(([key, stored]) => `${key.slice(0, key.indexOf(":"))} ${"intent" in stored ? stored.intent : stored.claim}`);
+const through = async (agent: Agent, ...steps: string[]): Promise<void> => {
+  for (const words of steps) await (words === LISTED ? agent.assert(words) : agent.do(words));
+};
+
+test("a step put into a test by hand is the only one a model is asked for: each step after it finds its recording a place earlier, where it was made, and the run moves them and says so", async () => {
+  // Seen on a real product: four steps added near the top of a test, and each of the eight after them was planned again, since a recording is kept by its step's place and words.
+  const run = await onDisk(walked(INTENT, CHECKOUT, LISTED), { pages: [noticePage, ...shopPages()], script: { executor: [d("click", "e1"), d("done")] } });
+  await through(run.agent, NOTICE, INTENT, CHECKOUT, LISTED);
+  assert.deepEqual(run.roles(), ["executor", "executor"], "the new step's two decisions, and no call for a step that had its recording");
+  assert.deepEqual(run.replayed.map((action) => action.fingerprint?.text), ["Add to cart", "Checkout"]);
+  assert.deepEqual(run.reports, ['omniqa: recorded step 1 ("accept the notice") on desktop: 2 model calls', 'omniqa: moved step 2 ("add the product to the cart") on desktop: it was recorded as step 1, and the 2 recordings after it moved with it; no model was asked']);
+  assert.deepEqual(keptAt(await run.steps()), [`0 ${NOTICE}`, `1 ${INTENT}`, `2 ${CHECKOUT}`, `3 ${LISTED}`]);
+  // The next run finds each under its key: nothing moves, nothing is said, and no model may be asked.
+  const next = await onDisk(run.file, { pages: [noticePage, ...shopPages()], explore: false });
+  await through(next.agent, NOTICE, INTENT, CHECKOUT, LISTED);
+  assert.deepEqual([next.reports, next.roles(), next.replayed.length], [[], [], 3]);
+  // With exploring off the new step has no recording, and the run says so of that step: its recordings stay where they are until a run gets past it.
+  const barred = await onDisk(walked(INTENT, CHECKOUT, LISTED), { pages: [noticePage, ...shopPages()], explore: false });
+  await assert.rejects(through(barred.agent, NOTICE, INTENT), /^Error: no recording for step 1 \("accept the notice"\) on desktop and exploration is off /);
+  assert.deepEqual(keptAt(await barred.steps()), [`0 ${INTENT}`, `1 ${CHECKOUT}`, `2 ${LISTED}`]);
+});
+
+test("a step taken out of a test costs no model and no exploring: the steps after it find their recordings a place later, and the one of the step that is gone stays", async () => {
+  const run = await onDisk(walked(NOTICE, INTENT, CHECKOUT, LISTED), { pages: shopPages(), explore: false });
+  await through(run.agent, INTENT, CHECKOUT, LISTED);
+  assert.deepEqual([run.roles(), run.replayed.map((action) => action.fingerprint?.text)], [[], ["Add to cart", "Checkout"]]);
+  assert.deepEqual(run.reports, ['omniqa: moved step 1 ("add the product to the cart") on desktop: it was recorded as step 2, and the 2 recordings after it moved with it; no model was asked']);
+  assert.deepEqual(keptAt(await run.steps()), [`0 ${NOTICE}`, `0 ${INTENT}`, `1 ${CHECKOUT}`, `2 ${LISTED}`]);
+  // The last step alone moved: one recording, said so.
+  const last = await onDisk(walked(INTENT, NOTICE, CHECKOUT), { pages: shopPages(), explore: false });
+  await through(last.agent, INTENT, CHECKOUT);
+  assert.deepEqual(last.reports, ['omniqa: moved step 2 ("go to the checkout") on desktop: it was recorded as step 3; no model was asked']);
+});
+
+test("the phone's run of a changed test leaves the desktop's recordings where they are, and the desktop's run moves them beside what the phone recorded meanwhile", async () => {
+  // A test whose steps are other ones on a phone has two numberings in its file: a phone that moved what the desktop recorded would take them from the desktop, run after run.
+  const holds = { holds: true, evidence: "Lamp", reasoning: "listed" };
+  const phone = await onPhone(walked(INTENT, CHECKOUT, LISTED), { pages: [noticePage, ...shopPages()], firstRun: false, script: { executor: [d("click", "e1"), d("done"), d("click", "e1"), d("done"), d("click", "e1"), d("done"), holds] } });
+  await through(phone.agent, NOTICE, INTENT, CHECKOUT, LISTED);
+  assert.deepEqual(phone.reports.filter((line) => line.startsWith("omniqa: moved")), []);
+  assert.deepEqual(keptAt(await phone.steps()), [`0 ${INTENT}`, `1 ${CHECKOUT}`, `2 ${LISTED}`, `0 ${NOTICE}`, `1 ${INTENT}`, `2 ${CHECKOUT}`, `3 ${LISTED}`], "as it was: each step after the new one planned again, and kept as the phone's own");
+  const desktop = await onDisk(phone.file, { pages: [noticePage, ...shopPages()], script: { executor: [d("click", "e1"), d("done")] } });
+  await through(desktop.agent, NOTICE, INTENT, CHECKOUT, LISTED);
+  assert.deepEqual(desktop.reports.filter((line) => line.startsWith("omniqa: moved")), ['omniqa: moved step 2 ("add the product to the cart") on desktop: it was recorded as step 1, and the 2 recordings after it moved with it; no model was asked']);
+  const steps = (await desktop.steps()) ?? {};
+  assert.deepEqual(keptAt(steps), [`0 ${NOTICE}`, `1 ${INTENT}`, `2 ${CHECKOUT}`, `3 ${LISTED}`]);
+  assert.deepEqual(Object.values(steps).map((stored) => [("intent" in stored ? stored.actions : stored.evidence) !== undefined, Object.keys(stored.projects ?? {})]), [[true, ["mobile"]], [true, []], [true, []], [true, []]], "what the phone recorded as the desktop did is kept once, where a recording moved onto it");
+  // A test that runs on the phone alone has no recording of the desktop's: the phone's run moves its own.
+  const own = Object.fromEntries(Object.entries(walked(NOTICE, INTENT, CHECKOUT)).map(([key, stored]) => [key, "intent" in stored ? { intent: stored.intent, projects: { mobile: stored.actions as Action[] } } : stored]));
+  const alone = await onPhone(own, { pages: shopPages(), firstRun: false, explore: false });
+  await through(alone.agent, INTENT, CHECKOUT);
+  assert.deepEqual(alone.reports, ['omniqa: moved step 1 ("add the product to the cart") on mobile: it was recorded as step 2, and the recording after it moved with it; no model was asked']);
+});
+
+test("an assert that waits is proven by its recorded appearance where its step moved: the step before it still begins once the page is as far as when the proof was made", async () => {
+  const walk = await chat(opening(20_000));
+  const [sent, replied] = [walk.data.t![SENT]!, walk.data.t![REPLIED]!];
+  // A step was taken out from before them: the message's step reads what comes after it at its new place.
+  const gone = { t: { [stepKey(0, NOTICE)]: { intent: NOTICE, actions: [{ verb: "wait" as const }] }, [stepKey(1, SEND)]: sent, [stepKey(2, REPLY)]: replied } };
+  const earlier = await chat(opening(20_000, 3_000), { explore: false, data: gone });
+  assert.deepEqual([earlier.ended, earlier.sent, earlier.at, earlier.looks.length], ["passed", 4, 21, 0], "sent once the greeting was there, which the proof counts as there before");
+  assert.deepEqual(Object.keys(earlier.data.t!), [stepKey(0, NOTICE), SENT, REPLIED]);
+  // A step was put in before them, which a model plans: the message is sent once that is done, and the reply is the one more block.
+  const steps = async (agent: Agent) => { await agent.do("scroll down a little"); await agent.do(SEND); await agent.assert(REPLY, { timeout: 180_000 }); };
+  const later = await chat(opening(20_000, 9_000), { data: walk.data, steps, decisions: [d("scroll", "", "down"), d("done")] });
+  assert.deepEqual([later.ended, later.at, later.looks.length], ["passed", 21, 0]);
+  assert.ok(later.sent >= 9, `sent at ${later.sent} s: not before the greeting, which came after 9 s`);
+  assert.deepEqual(Object.keys(later.data.t!).map((key) => key.slice(0, 2)), ["0:", "1:", "2:"]);
+});
+

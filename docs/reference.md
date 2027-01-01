@@ -1512,6 +1512,23 @@ what it did (a heal); the verifier reads the page again for an `agent.assert` wh
 `true` for each device of the e2e tests, and a device the line does not name replays. An earlier OmniQA wrote a `false` for
 each: a project it set up keeps its agentic runs until that line is changed.
 
+A recording is kept under its step's place in the test and the step's words, and a test's file can be changed by hand all
+the same. A step put in, taken out or moved leaves each step after it at another place than its recording's: the run that
+comes to the first of them finds its words where they were recorded, moves that recording to the step's place and the ones
+behind it as far, once for the test, and says so under the test
+(`note  moved step 3 ("add the lamp to the cart") on desktop: it was recorded as step 2, and the 4 recordings after it moved with it; no model was asked`).
+No model is asked for it and `explore` need not be on; a persisting run commits the file with that line. The step that was
+put in has no recording: it is planned where `explore` is on, and with it off the run ends at that step and says so. The
+recording of a step that was taken out stays in the file, as a reworded step's does, so a step that is put back finds it.
+A step is known by its words alone here. Of several recordings of the same words the nearest is the step's, so a step put in
+before one that reads the same takes that one's recording, and the later one is planned in its place. A recording further on
+is a step's only where the test has another one at the step's own place, that of the step taken out there: a new step, or
+an assert whose proof no run keeps, takes no later step's. The run on the first project moves the recordings with every
+other device's own actions, and a later device's run finds them moved; a device that is not the first moves only what it
+alone recorded, in a test marked for it alone. A test whose steps are other ones from run to run on one device (a step under
+an `if`) has its recordings moved each time they change, with no model asked and a line each time: keep such a step in a
+test of its own.
+
 With a device's `replay` at `false` (`replay: { desktop: false }`; `replay: false` for every device, or
 `omniqa test --no-replay` for one run) its runs are agentic: every `agent.do` plans through the executor and every `agent.assert`
 is checked by the verifier on every run: one executor call for each action of an `agent.do` step that repeats its recording
@@ -1662,7 +1679,8 @@ Summary
   recording), `recorded  the reactions of step 1`, `converted  steps 1 to 4: …` (an earlier version's recording, kept by
   [what a user sees](#how-a-recording-names-an-element)), `healed  step 1 …` with the missed action and the difference,
   `re-verified  step 5: …` with the verifier's reason, `note  …` for a throwaway
-  account's teardown and for a page that had not finished its work when a replay acted on it. A step planned or verified again is every agentic run's routine and is no line: at a terminal one
+  account's teardown, for a page that had not finished its work when a replay acted on it and for the recordings a run
+  moved with a test [changed by hand](#agentic-runs-and-cached-runs). A step planned or verified again is every agentic run's routine and is no line: at a terminal one
   line under the output says how many files are running and the step a test just finished, and the JSON report
   (`test-results/omniqa-run.json`) keeps every step's line.
 - **Under a failed test**: its error, the lines of its stack that are in the project's own files (the report keeps the
