@@ -30,6 +30,15 @@ test("the writer, reviewer and fixer skills carry the user-flow rule: one goto, 
   assert.match(await loadSkill("fix-test"), /a control the change set removed was removed, never renamed or moved/);
 });
 
+test("the writer and the reviewer know the call of a steps function: the writer runs one whole where its flow goes through it, and the reviewer judges the call by the function's steps and not their words", async () => {
+  const write = await loadSkill("write-tests");
+  assert.match(write, /\n- Steps functions: [^\n]*run it in the session with `steps` at that point of the walk, in place of walking those steps, and write it as one step, `\{"kind": "steps", "value": "addToCart"\}`[^\n]*A function is called whole: [^\n]*walk your own `do` and `assert` steps[^\n]*an `assert` or an `expect` of the test's own\.\n/);
+  assert.match(write, /`steps\(name\)` \(where the task lists steps functions\)/, "the tool is among the tools");
+  assert.match(write, /steps \(`\{"kind": "steps", "value": "addToCart"\}`\), expectUrl/, "and the kind among the kinds");
+  const review = await loadSkill("review-tests");
+  assert.match(review, /\n- Steps functions: a line `await agent\.steps\.<name>\(\);` calls a steps function of the project[^\n]*never send the test back for the words of a function's step[^\n]*proven by an assertion of the test's own[^\n]*\n/);
+});
+
 test("the writer and the reviewer know that what lies over the page for every new visitor is answered by a step of the test, before its sign-in, and never by a seed", async () => {
   const write = await loadSkill("write-tests");
   const rule = /\n- What lies over the page for every new visitor until it is answered [^\n]*/.exec(write)?.[0] ?? "";

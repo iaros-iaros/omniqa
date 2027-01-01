@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { requestApi, type APIRequestContext, type APIResponse, type ContextOptions } from "@omniqa/browser";
-import { accountOn, MAILBOX_SHAPE, type Mailbox, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type RecordingStore, type Role, productSecrets } from "@omniqa/core";
+import { accountOn, MAILBOX_SHAPE, type Mailbox, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type DeviceEngine } from "@omniqa/device";
 import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hostPatterns, linkedPatterns, pageApi, seedContext, SIGNED_UP, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
 import { createAdmin, type Admin } from "./admin.ts";
 import { authFile, heardApi, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
 import { browserFor, defaultRetries, grepPattern, posix, stepSaid, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
 import { createFilm, PLACE, STEP, type Film } from "./film.ts";
-import { loadSteps, STEPS_DIR, stepsRecording } from "./steps.ts";
+import { fixtureNames, openSteps, STEPS_DIR } from "./steps.ts";
 import { createMail, MAIL_WAIT, type Mail, type MailPage } from "./mail.ts";
 
 export type { Mail };
@@ -546,14 +546,12 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     /** The steps that reported themselves, as --rerecord names them: one it names does, whatever it recorded. */
     const reached = new Set<string>();
     // The project's steps functions, and the recording of each steps file on this tier: a function's steps are recorded once, for every test that calls it.
-    const functions = await loadSteps(info.project.testDir);
-    const shared = new Map<string, RecordingStore>();
-    for (const file of new Set([...functions.values()].map((fn) => fn.file))) shared.set(file, await openRecording(stepsRecording(info.project.testDir, environment.tier, file), project));
+    const { functions, store: recorded } = await openSteps(info.project.testDir, environment.tier, project);
     const agent = createAgent({
       engine,
       models: counted,
       store: await openRecording(recordingPath(info.project.testDir, info.file), project),
-      steps: (name) => shared.get(functions.get(name)?.file ?? ""),
+      steps: recorded,
       title,
       project: project.project,
       environment: environment.name,
@@ -662,15 +660,7 @@ function createScope(info: TestInfo): { scope: Scope; teardown(): Promise<unknow
   };
 }
 
-/** The fixture names a test body destructures, read from its source as Playwright read them: the first parameter must be `{ page, agent }`. */
-export function fixtureNames(body: (...args: never[]) => unknown): string[] {
-  const text = body.toString();
-  const params = /^(?:async\s*)?(?:function\b[^(]*)?\(([^)]*)\)/.exec(text)?.[1] ?? /^(?:async\s*)?([\w$]+)\s*=>/.exec(text)?.[1] ?? "";
-  const first = params.trim();
-  if (first === "") return [];
-  if (!first.startsWith("{")) throw new Error(`omniqa: a test's first argument must be an object destructuring pattern, { page, agent }, not ${JSON.stringify(first)}`);
-  return first.slice(1, first.lastIndexOf("}")).split(",").map((p) => (p.split(/[:=]/)[0] as string).trim()).filter((n) => n !== "" && !n.startsWith("..."));
-}
+export { fixtureNames };
 
 // ---- the attempts loop: fresh fixtures per attempt, a deadline, the record for the parent ----
 
