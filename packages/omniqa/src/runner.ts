@@ -332,6 +332,16 @@ const REVERIFIED = /: evidence "(?:[^"\\]|\\.)*" -> "(?:[^"\\]|\\.)*" \(([^]*); 
 const stepsText = (ns: number[]): string =>
   ns.length === 1 ? `step ${ns[0]}` : ns.length > 2 && ns.every((n, i) => i === 0 || n === (ns[i - 1] as number) + 1) ? `steps ${ns[0]} to ${ns.at(-1)}` : `steps ${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}`;
 
+/** The steps of a kind by where they are, the test's own first and then each steps function's: `steps 1 and 3, step 2 of addToCart`. `at` as a step's line says it: `3`, `2 of addToCart`. */
+const placed = (at: string[]): string => {
+  const by = new Map<string, number[]>([["", []]]);
+  for (const one of at) {
+    const [n, , of = ""] = one.split(" ");
+    by.set(of, [...(by.get(of) ?? []), Number(n)]);
+  }
+  return [...by].flatMap(([of, ns]) => (ns.length === 0 ? [] : [`${stepsText(ns)}${of === "" ? "" : ` of ${of}`}`])).join(", ");
+};
+
 /** A note of a test for the line that says what is running: `planned step 2: click "Add"`; any other note without its `omniqa: `. */
 export function stepText(message: string): string {
   const step = STEP.exec(message);
@@ -358,9 +368,9 @@ interface Note {
  * and the summary counts the last.
  */
 function notes(annotations: AttemptRecord["annotations"]): Note[] {
-  const recorded: number[] = [];
-  const reactions: number[] = [];
-  const converted: number[] = [];
+  const recorded: string[] = [];
+  const reactions: string[] = [];
+  const converted: string[] = [];
   const rest: Note[] = [];
   for (const { type, description = "" } of annotations) {
     if (type !== "omniqa" || /^omniqa: (explored on production|search) /.test(description)) continue;
@@ -374,16 +384,16 @@ function notes(annotations: AttemptRecord["annotations"]): Note[] {
     const after = description.slice(step[0].length);
     const [first = "", ...more] = after.split("\n");
     const why = REVERIFIED.exec(after)?.[1];
-    if (verb === "recorded") recorded.push(Number(n));
-    else if (verb === "recorded the reactions of") reactions.push(Number(n));
-    else if (verb === "converted") converted.push(Number(n));
+    if (verb === "recorded") recorded.push(n);
+    else if (verb === "recorded the reactions of") reactions.push(n);
+    else if (verb === "converted") converted.push(n);
     else if (verb === "re-verified" && why !== undefined) rest.push({ tag: verb, text: `step ${n}: ${why}`, more: [] });
     else if (verb === "re-verified" || verb === "healed" || verb === "re-recorded") rest.push({ tag: verb, text: `step ${n}${first}`, more });
   }
   return [
-    ...(recorded.length === 0 ? [] : [{ tag: "recorded", text: stepsText(recorded), more: [] }]),
-    ...(reactions.length === 0 ? [] : [{ tag: "recorded", text: `the reactions of ${stepsText(reactions)}`, more: [] }]),
-    ...(converted.length === 0 ? [] : [{ tag: "converted", text: `${stepsText(converted)}: elements kept by what a user sees, no css path or test id`, more: [] }]),
+    ...(recorded.length === 0 ? [] : [{ tag: "recorded", text: placed(recorded), more: [] }]),
+    ...(reactions.length === 0 ? [] : [{ tag: "recorded", text: `the reactions of ${placed(reactions)}`, more: [] }]),
+    ...(converted.length === 0 ? [] : [{ tag: "converted", text: `${placed(converted)}: elements kept by what a user sees, no css path or test id`, more: [] }]),
     ...rest,
   ];
 }

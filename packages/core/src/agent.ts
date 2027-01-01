@@ -5,7 +5,7 @@ import { DEFAULT_MAX_IMAGE_EDGE, type DevicePlatform, type Role } from "./config
 import type { Hit, Search } from "./search.ts";
 import type { JsonSchema } from "./schema.ts";
 import { productForModels } from "./product.ts";
-import { appearedText, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, endShown, fingerprintHolds, gapped, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, settled, showsOf, stepKey, targetName, VERBS, whichItem, type Action, type Appeared, type Reaction, type RecordingStore, type Seen, type SeenFrame, type Verb } from "./recording.ts";
+import { appearedText, callWords, convertedAt, describeAction, describeEvidence, describeSeen, describeTarget, endShown, fingerprintHolds, gapped, kindOf, normalizeText, onElement, readAppeared, samePlace, sameSeen, sameTarget, settled, showsOf, stepKey, targetName, VERBS, whichItem, type Action, type Appeared, type Entry, type Reaction, type RecordingStore, type Seen, type SeenFrame, type StepsEntry, type Verb } from "./recording.ts";
 
 /** One row of the numbered element table the executor sees. */
 export interface SnapshotElement {
@@ -315,13 +315,20 @@ export interface AgentOptions {
    */
   firstRun?: boolean;
   /**
-   * The steps of this test a person has named to be recorded anew, by their numbers as a failure says them (`omniqa test --rerecord`).
+   * The steps of this test a person has named to be recorded anew, as a failure says them (`omniqa test --rerecord`): a number for
+   * a step of the test itself, `finishWizard:2` for the second step of a steps function the test calls.
    * Such a step is planned from its words as on the test's first run, with nothing of its recording tried or shown, and what it did
    * is its recording; an assert so named is verified as on the first run, and its evidence takes the old one's place. No reviewer
    * is asked whether the product changed, and `explore` is not needed: the person who named the step has judged that, which is what
    * a reviewer's "unsure" asks for. Every other step runs as on any run.
    */
-  rerecord?: number[];
+  rerecord?: (number | string)[];
+  /**
+   * The recording of a steps function, by the function's name (`agent.steps.<name>()` in a test, `within` here): what the
+   * function's steps record is kept there under its name, and every test that calls the function replays it. Undefined for a
+   * name no steps file has.
+   */
+  steps?: (name: string) => RecordingStore | undefined;
   /** Max model-planned actions per do(). Default 25. */
   stepBudget?: number;
   /** How long a replayed assert waits for its recorded evidence to appear, and a replayed action for a page that has just opened to come up, in ms. Default 5 s. */
@@ -1046,9 +1053,16 @@ function failed(outcome: Outcome, at: string, redact: (text: string) => string, 
 class NoReaction extends Error {}
 
 /** `running()` is what a test whose time is up says of the step it was in: which, on which device, its model calls so far, and what its own failure would name as the cause. Undefined between steps. `elsewhere()` is how a fixture that acts on the product says so. `asking()` is what a run that may ask no model says of the step that asked one (the call limit of `omniqa test --max-calls`): which, on which device, and what its replay had missed; it counts no calls, the refused one was never made. */
-export function createAgent(o: AgentOptions): Agent & { running(): string | undefined; asking(): string | undefined; elsewhere(): void } {
-  const { engine, store, title } = o;
-  const where = (n: number, english: string) => `step ${n} (${JSON.stringify(english)})${o.project === undefined ? "" : ` on ${o.project}`}`;
+export function createAgent(o: AgentOptions): Agent & { running(): string | undefined; asking(): string | undefined; elsewhere(): void; within<T>(name: string, fn: () => Promise<T>): Promise<T> } {
+  const { engine } = o;
+  // The recording the steps are in, and the name they are under: the test's, or while a steps function runs (`within`) that function's.
+  let { store, title } = o;
+  /** While a steps function runs, where what called it goes on: its recording, its name there, the place of its next step and the steps it has been at. */
+  let caller: { store: RecordingStore; title: string; step: number; been: Set<string> } | undefined;
+  /** ` of finishWizard` while that steps function runs: its steps are counted in it, the same for every test that calls it. */
+  const of = (): string => (caller === undefined ? "" : ` of ${title}`);
+  /** A step by its number and its words. */
+  const where = (n: number, english: string) => `step ${n}${of()} (${JSON.stringify(english)})${o.project === undefined ? "" : ` on ${o.project}`}`;
   // Model calls are counted per step for the report lines, so a run log shows what each step cost and on which project.
   let calls = 0;
   /** The step that runs; its plan says what failed last. */
@@ -1089,12 +1103,14 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   const report = (m: string) => say(redact(m));
   const healOnMiss = o.explore || o.heal === true;
   /** The steps a person named to be recorded anew (`AgentOptions.rerecord`). */
-  const rerecord = new Set(o.rerecord ?? []);
+  const rerecord = new Set((o.rerecord ?? []).map(String));
+  /** Whether a person named the step with this number, of the test or of the steps function that runs (`finishWizard:2`). */
+  const anew = (n: number): boolean => rerecord.has(caller === undefined ? String(n) : `${title}:${n}`);
   const replayOn = o.replay !== false;
   if (!replayOn && !o.explore) throw new Error(`replay is off and exploration is off for environment ${JSON.stringify(o.environment)}: every step would plan through the model, so nothing could run`);
   let step = 0;
   const onProduction = (n: number, english: string) => {
-    if (o.tier === "prod") report(`omniqa: explored on production (${o.environment}): step ${n} ${JSON.stringify(english)}`);
+    if (o.tier === "prod") report(`omniqa: explored on production (${o.environment}): step ${n}${of()} ${JSON.stringify(english)}`);
   };
 
   const howToExplore = `run with --heal or --allow-explore ${o.environment}`;
@@ -1240,19 +1256,18 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   let starting = false;
 
   /**
-   * Whether the test's recording holds a proof an earlier version made: the engine counts that version's kinds as well then, and
-   * such a proof is waited for as it was. Looked for once, in the recording as the test finds it.
+   * Whether the test's recording holds a proof an earlier version made, or that of a steps function it calls does: the engine
+   * counts that version's kinds as well then, and such a proof is waited for as it was. Looked for once, in the recordings as
+   * the test finds them: the step that starts a result and the proof of it may be on either side of a call.
    */
   let old: boolean | undefined;
   const earlierProofs = (): boolean => {
+    const test = caller ?? { store, title };
     // A store that does not say what is recorded where may hold one.
-    if (store.at === undefined) return true;
+    if (test.store.at === undefined) return true;
     // A test's recorded steps are its first ones: each step that passed has an entry.
-    for (let i = 0; ; i++) {
-      const entries = store.at(title, i);
-      if (entries.length === 0) return false;
-      if (entries.flatMap((entry) => ("evidence" in entry ? (readAppeared(entry.evidence) ?? []) : [])).some(madeEarlier)) return true;
-    }
+    for (const entries of recordedFrom(test.store, test.title, 0, undefined, true)) if (entries.flatMap((entry) => ("evidence" in entry ? (readAppeared(entry.evidence) ?? []) : [])).some(madeEarlier)) return true;
+    return false;
   };
 
   /**
@@ -1329,15 +1344,43 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * assert will count from the step.
    */
   function countedFrom(index: number): Appeared[] | undefined {
+    if (store.at === undefined) return undefined;
     const proofs: Appeared[] = [];
-    for (let i = index + 1; store.at !== undefined; i++) {
-      const next = store.at(title, i);
-      // Further on, no recording is as a rule the end of the test, whose last step has nothing to wait for.
-      if (next.length === 0) return proofs.length > 0 || (o.explore && i === index + 1) ? proofs : undefined;
+    let none = true;
+    for (const next of after(index)) {
+      none = false;
       proofs.push(...next.flatMap((entry) => ("evidence" in entry ? (readAppeared(entry.evidence) ?? []) : [])));
       if (next.every((entry) => "actions" in entry && entry.actions.some((action) => !PASSIVE.has(action.verb)))) break;
     }
-    return proofs.length > 0 ? proofs : undefined;
+    // Further on, no recording is as a rule the end of the test, whose last step has nothing to wait for.
+    return proofs.length > 0 || (o.explore && none) ? proofs : undefined;
+  }
+
+  /** What is recorded at the places after a step's, in the order a run comes to them (`recordedFrom`). */
+  const after = (index: number): Generator<Entry[]> => recordedFrom(store, title, index + 1, caller);
+
+  /**
+   * What is recorded from a place on, in the order a run comes to it: at the call of a steps function what the function has
+   * recorded, from its first step on, and after a function's last step what is recorded after its call (`back`). A step that
+   * starts a result and the assert that waits for it are then found beside each other, whichever of the two a function holds.
+   * It ends where nothing more is known: at the test's end, and at a function that has recorded nothing yet, whose steps
+   * are still to come; `past` goes on behind such a call, for one who asks what is recorded at all.
+   */
+  function* recordedFrom(from: RecordingStore, name: string, i: number, back?: { store: RecordingStore; title: string; step: number }, past = false): Generator<Entry[]> {
+    while (from.at !== undefined) {
+      const entries = from.at(name, i);
+      const call = back === undefined ? entries.find((entry): entry is StepsEntry => "steps" in entry) : undefined;
+      if (call !== undefined) {
+        const own = o.steps?.(call.steps);
+        if (own?.at !== undefined && own.at(call.steps, 0).length > 0) [back, from, name, i] = [{ store: from, title: name, step: i + 1 }, own, call.steps, 0];
+        else if (past) i++;
+        else return;
+      } else if (entries.length > 0) {
+        yield entries;
+        i++;
+      } else if (back === undefined) return;
+      else [from, name, i, back] = [back.store, back.title, back.step, undefined];
+    }
   }
 
   /**
@@ -1537,7 +1580,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   const borrows = (key: string): boolean => o.firstRun === true && store.owns?.(title, key) === false;
 
   /** The keys of the steps this run has been at: what is recorded under one is that step's, and no later step's to take. */
-  const been = new Set<string>();
+  let been = new Set<string>();
   /** The run has said under the test whose run moves a recording that is not this project's to move (`inPlace`). */
   let told = false;
   /**
@@ -1550,11 +1593,11 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * word of why. Such a step is told whose run moves its recording (the answer): the run says it once under the test where a
    * model plans the step, and the step says it where it fails for having no recording and where it is asked about (`asking`).
    */
-  async function inPlace(index: number, words: string, kind: "do" | "assert"): Promise<string | undefined> {
+  async function inPlace(index: number, words: string, kind: "do" | "assert" | "steps"): Promise<string | undefined> {
     const key = stepKey(index, words);
     const entry = store.get(title, key);
     let apart: string | undefined;
-    if (entry === undefined || "actions" in entry !== (kind === "do")) {
+    if (entry === undefined || kindOf(entry) !== kind) {
       const found = await store.renumber?.(title, key, kind, been);
       if (found?.by !== undefined) {
         apart = `its words are recorded as step ${found.from + 1} on ${found.by}, whose run moves that recording to this place: where the test was changed by hand, run it on ${found.by} first`;
@@ -1870,7 +1913,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     // A step a person named (`rerecord`): planned from its words alone, under the plan's own deny and read-only gates. A reviewer
     // said "unsure" of a button recorded as the first of two on a page that has one now, and a recording file was all a person who
     // saw that the product was right had to change. The recording is not shown: an executor follows one against the step's words.
-    if (rerecord.has(n)) {
+    if (anew(n)) {
       const outcome = await plan(intent, []);
       if (recorded === undefined) return record(n, intent, key, outcome);
       if (outcome.status !== "done") throw failed(outcome, where(n, intent), redact);
@@ -1974,7 +2017,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       let snapshot = await engine.snapshot();
       /** What is recorded of the claim, and the same as this run goes by it: nothing of an assert a person named to be recorded anew (`rerecord`), which is verified as on the test's first run. */
       const prior = entry !== undefined && "evidence" in entry ? entry : undefined;
-      const redo = rerecord.has(n);
+      const redo = anew(n);
       const recorded = redo ? undefined : prior;
       // An assert that waits is about a result the product makes, and one that is made anew on every run has no words to come back
       // to: a chat's reply was recorded by what it said, so each replay waited the whole time for it and then asked the verifier.
@@ -2253,6 +2296,34 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     elsewhere: () => {
       tally = undefined;
       address = undefined;
+    },
+    /**
+     * Runs a steps function: the steps `fn` does are recorded under the function's name in the recording of its own
+     * (`AgentOptions.steps`), counted from the first there, and every test that calls the function replays them, with no model
+     * asked. Two tests that each recorded the same steps had two recordings of them, planned apart and healed apart: one test
+     * passed where the other did not. The call is one step of what calls it, kept at its place as the call it is (`StepsEntry`),
+     * so a function that gains a step moves nothing in the tests that call it, and a call that a hand moved is found again as a
+     * step is (`inPlace`). What the page did goes on across the call: an assert after it counts from the function's last action.
+     * ponytail: one recording a function, whatever page each test calls it on: two tests that need it recorded differently heal
+     * it back and forth. A recording per calling test where that is seen. And a steps function calls no other: the frame is one deep.
+     */
+    async within(name, fn) {
+      if (caller !== undefined) throw new Error(`omniqa: agent.steps.${name} was called inside agent.steps.${title}: a steps function calls no other steps function`);
+      const own = o.steps?.(name);
+      if (own === undefined) throw new Error(`omniqa: agent.steps.${name}: no steps function of that name`);
+      const index = step++;
+      const key = stepKey(index, callWords(name));
+      // A call that stands at another place in the first project's recording is that project's run to move, with what is recorded after it: no second one is written here.
+      const elsewhere = await inPlace(index, callWords(name), "steps");
+      if (elsewhere === undefined && store.get(title, key) === undefined) await store.set(title, key, { steps: name });
+      caller = { store, title, step, been };
+      [store, title, step, been] = [own, name, 0, new Set()];
+      try {
+        return await fn();
+      } finally {
+        ({ store, title, step, been } = caller);
+        caller = undefined;
+      }
     },
   };
 }

@@ -1,4 +1,5 @@
 import { briefReason } from "@omniqa/core";
+import { PLACE } from "./film.ts";
 
 /**
  * A heal in a person's words: the step and the reviewer's reason out of a heal line (`stepOf`), a text as a description
@@ -13,9 +14,9 @@ export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, " ").
  */
 export const md = (text: string): string => oneLine(text).replace(/</g, "&lt;").replace(/(^|[^\w.])@(?=\w)/g, "$1@&#8203;");
 
-/** `step 2 ("click Checkout") on desktop` in a heal line or an error: the step's number, its words and what the line says after them. */
+/** `step 2 ("click Checkout") on desktop` in a heal line or an error: the step's number (`2 of finishWizard` for a step of a steps function), its words and what the line says after them. */
 export function stepOf(line: string): { n: string; words: string; says: string } | undefined {
-  const m = /step (\d+) \(("(?:[^"\\]|\\.)*")\)(?: on (?:(?! after |[:(]).)+)?(?: after [^(:]+)?[:\s]*(.*)$/.exec(oneLine(line));
+  const m = new RegExp(`step (${PLACE}) \\(("(?:[^"\\\\]|\\\\.)*")\\)(?: on (?:(?! after |[:(]).)+)?(?: after [^(:]+)?[:\\s]*(.*)$`).exec(oneLine(line));
   if (m === null) return undefined;
   let words: string;
   try {

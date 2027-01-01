@@ -163,7 +163,22 @@ export interface Appeared {
   words?: string[];
 }
 
-export type Entry = DoEntry | AssertEntry;
+/**
+ * A call of a steps function, at the place the call has in what calls it: the function's own steps are recorded under its name
+ * in the recording of its file, which every test that calls the function reads, and counted from the first there. So a
+ * function that gains a step moves nothing in the tests that call it.
+ */
+export interface StepsEntry {
+  steps: string;
+}
+
+export type Entry = DoEntry | AssertEntry | StepsEntry;
+
+/** What an entry is of: a do's actions, an assert's evidence, or the call of a steps function. */
+export const kindOf = (entry: Entry | StoredEntry): "do" | "assert" | "steps" => ("steps" in entry ? "steps" : "intent" in entry ? "do" : "assert");
+
+/** The words a steps call is kept under at its place (`stepKey`): a call that a hand moved in its test is found again by them, as a step is by its own. */
+export const callWords = (name: string): string => `agent.steps.${name}`;
 
 /** On disk: the default project's actions or evidence, plus the layers of the projects whose evidence differed. Old sidecars have no `projects`. */
 export interface StoredDoEntry {
@@ -178,7 +193,7 @@ export interface StoredAssertEntry {
   projects?: Record<string, string>;
 }
 
-export type StoredEntry = StoredDoEntry | StoredAssertEntry;
+export type StoredEntry = StoredDoEntry | StoredAssertEntry | StepsEntry;
 /** title -> step key -> stored entry */
 export type Recording = Record<string, Record<string, StoredEntry>>;
 
@@ -504,11 +519,11 @@ export function readAppeared(evidence: string): Appeared | undefined {
 export const describeEvidence = (evidence: string): string => (readAppeared(evidence) === undefined ? JSON.stringify(evidence) : evidence);
 
 /** What the default project recorded for a step: its actions, or its evidence. */
-const firstOf = (stored: StoredEntry): Action[] | string | undefined => ("intent" in stored ? stored.actions : stored.evidence);
+const firstOf = (stored: StoredEntry): Action[] | string | undefined => ("steps" in stored ? stored.steps : "intent" in stored ? stored.actions : stored.evidence);
 
 /** A recording that moves to a place where one stands: its own, and of the one there what that alone has, a device's own actions among them (it ran the changed test first). A layer that says what the first project's does is not kept, as a write keeps none. */
 function onto(there: StoredEntry | undefined, moving: StoredEntry): StoredEntry {
-  if (there === undefined || "intent" in there !== "intent" in moving) return moving;
+  if (there === undefined || "steps" in there || "steps" in moving || "intent" in there !== "intent" in moving) return moving;
   const { projects: _projects, ...whole } = { ...there, ...moving };
   const first = JSON.stringify(firstOf(whole));
   const projects = Object.fromEntries(Object.entries({ ...moving.projects, ...there.projects }).filter(([, own]) => JSON.stringify(own) !== first));
@@ -538,11 +553,11 @@ function onto(there: StoredEntry | undefined, moving: StoredEntry): StoredEntry 
  * has its recordings moved at each change, where it kept both numberings before: a mark of the test's file with its
  * recordings would tell a changed test from such a one.
  */
-export function renumbered(steps: Record<string, StoredEntry>, key: string, kind: "do" | "assert", taken: ReadonlySet<string>, layer?: string): { steps: Record<string, StoredEntry>; from: number; moved: number } | undefined {
+export function renumbered(steps: Record<string, StoredEntry>, key: string, kind: "do" | "assert" | "steps", taken: ReadonlySet<string>, layer?: string): { steps: Record<string, StoredEntry>; from: number; moved: number } | undefined {
   const [to, words] = [placeOf(key), hashOf(key)];
   const free = Object.entries(steps).filter(([k, stored]) => k !== key && !taken.has(k) && !Number.isNaN(placeOf(k)) && (firstOf(stored) === undefined) === (layer !== undefined));
   const gone = Object.keys(steps).some((k) => k !== key && placeOf(k) === to);
-  const [from] = free.filter(([k, stored]) => hashOf(k) === words && "intent" in stored === (kind === "do") && (layer === undefined || stored.projects?.[layer] !== undefined) && (placeOf(k) < to || gone)).map(([k]) => placeOf(k)).toSorted((a, b) => Math.abs(a - to) - Math.abs(b - to) || a - b);
+  const [from] = free.filter(([k, stored]) => hashOf(k) === words && kindOf(stored) === kind && (layer === undefined || (!("steps" in stored) && stored.projects?.[layer] !== undefined)) && (placeOf(k) < to || gone)).map(([k]) => placeOf(k)).toSorted((a, b) => Math.abs(a - to) - Math.abs(b - to) || a - b);
   if (from === undefined) return undefined;
   const places = new Set(free.map(([k]) => placeOf(k)));
   let last = from > to ? Infinity : from;
@@ -582,7 +597,7 @@ export interface RecordingStore {
    * was nothing to move. Where the recording is not this project's to move, none moved and `by` names the project whose run
    * moves it, the first one. A store without it leaves a step whose place changed without its recording.
    */
-  renumber?(title: string, key: string, kind: "do" | "assert", taken: ReadonlySet<string>): Promise<{ from: number; moved: number; by?: string } | undefined>;
+  renumber?(title: string, key: string, kind: "do" | "assert" | "steps", taken: ReadonlySet<string>): Promise<{ from: number; moved: number; by?: string } | undefined>;
 }
 
 async function readRecording(file: string): Promise<Recording> {
@@ -597,6 +612,8 @@ async function readRecording(file: string): Promise<Recording> {
 /** The entry as project `layer` (undefined: the default project) sees it: its own layer, else the default's, else nothing recorded. */
 function view(stored: StoredEntry | undefined, layer: string | undefined): Entry | undefined {
   if (stored === undefined) return undefined;
+  // A steps call is every project's: the function's own recording has the layers.
+  if ("steps" in stored) return stored;
   // ponytail: a stale project layer re-plans instead of trying the default's actions first; try both before healing if that costs calls.
   if ("intent" in stored) {
     const actions = (layer === undefined ? undefined : stored.projects?.[layer]) ?? stored.actions;
@@ -618,6 +635,7 @@ function layers<V>(previous: Record<string, V> | undefined, layer: string | unde
 
 /** `entry` written by project `layer` on top of what the file holds. A step whose kind changed (do became assert) starts over. */
 function merged(previous: StoredEntry | undefined, entry: Entry, layer: string | undefined): StoredEntry {
+  if ("steps" in entry) return entry;
   if ("actions" in entry) {
     const old = previous !== undefined && "intent" in previous ? previous : undefined;
     const next: StoredDoEntry = { intent: entry.intent };
@@ -664,7 +682,10 @@ export async function openRecording(file: string, project?: RecordingProject): P
   let data = await readRecording(file);
   return {
     get: (title, key) => view(data[title]?.[key], layer),
-    owns: (title, key) => layer === undefined || data[title]?.[key]?.projects?.[layer] !== undefined,
+    owns: (title, key) => {
+      const stored = data[title]?.[key];
+      return layer === undefined || (stored !== undefined && !("steps" in stored) && stored.projects?.[layer] !== undefined);
+    },
     at: (title, index) => Object.entries(data[title] ?? {}).flatMap(([key, stored]) => (key.startsWith(`${index}:`) ? (view(stored, layer) ?? []) : [])),
     async set(title, key, entry) {
       // ponytail: read-modify-write without a lock; two writers in the same millisecond can still race, use a lockfile if it bites.
@@ -678,7 +699,7 @@ export async function openRecording(file: string, project?: RecordingProject): P
       // The file as it is now: another project's run, or another worker's, may have moved them since this one read it.
       data = await readRecording(file);
       const here = view(data[title]?.[key], layer);
-      if (here !== undefined && "actions" in here === (kind === "do")) return undefined;
+      if (here !== undefined && kindOf(here) === kind) return undefined;
       const found = renumbered(data[title] ?? {}, key, kind, taken, layer);
       if (found === undefined) {
         // What the first project recorded is its own run's to move: a project that runs alone is told where the step's words stand.

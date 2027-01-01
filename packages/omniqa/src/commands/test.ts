@@ -6,6 +6,7 @@ import { COVERAGE_FILE, fileTier, git, inCi, onPublicGitHub, loadConfig, loadPro
 import { accountsOwed, addedLine } from "../accounts.ts";
 import { failedSpecs, type ReportTest, type Suite } from "./generate.ts";
 import { persistOutcome } from "./persist.ts";
+import { stepNamed, stepSaid } from "../devices.ts";
 import { hasKnowledge, indexProject } from "./reindex.ts";
 import { healRequest, stepOf, type HealedTest } from "../heals.ts";
 import { groupSlug, groupsPipeline, groupsPipelineFile, jobUrl, runRequest } from "../jobs.ts";
@@ -26,8 +27,8 @@ export interface TestFlags {
   replay?: boolean;
   /** --max-calls: the run's model calls stop at this many; the tests that would make more are skipped at their next call and listed. */
   maxCalls?: number;
-  /** --rerecord: the steps, by their numbers as a failure says them, that the run's one test plans and records anew with no reviewer asked. */
-  rerecord?: number[];
+  /** --rerecord: the steps, by their numbers as a failure says them, that the run's one test plans and records anew with no reviewer asked; a step of a steps function by its function and its number there (`finishWizard:2`). */
+  rerecord?: (number | string)[];
   /** `dev` or `prod` as a word, or --tier: the run is on the first environment of that tier unless --env names one of it, and takes that tier's tests (its folder, and the files outside both). */
   tier?: Tier;
   /** The word `visual`: the run takes the visual tests. */
@@ -341,8 +342,8 @@ export function parseTestArgs(args: string[]): TestFlags {
       flags.maxCalls = Number(value);
     } else if (flag === "--rerecord") {
       const value = inline ?? args[++i];
-      if (value === undefined || !/^[1-9]\d*(,[1-9]\d*)*$/.test(value)) throw new Error("--rerecord needs the number of a step as a failure says it, as in --rerecord 15 (several: 15,17)");
-      flags.rerecord = value.split(",").map(Number);
+      if (value === undefined || !value.split(",").every((one) => stepNamed(one) !== undefined)) throw new Error("--rerecord needs the number of a step as a failure says it, as in --rerecord 15 (several: 15,17; a step of a steps function: finishWizard:2)");
+      flags.rerecord = value.split(",").map((one) => stepNamed(one) as number | string);
     } else if (flag === "--tier") {
       const value = tierOf(inline ?? args[++i]);
       if (value === undefined) throw new Error(`--tier must be ${TIERS.join(" or ")}`);
@@ -531,8 +532,9 @@ const USAGE = `omniqa test [dev|prod] [e2e|api|visual]... [@tag]... [files or di
   --heal                  Plan a step again when its recording no longer holds, also where the environment's explore is off
   --allow-explore <env>   Let the models plan steps on this environment for this run, whatever its explore says
   --rerecord <step>       Plan this step of the run's one test from its words and record what it did, with no reviewer
-                          asked and also where explore is off (several: 15,17). For a step that needs human review
-                          and did what its words say: its failure prints the command
+                          asked and also where explore is off (several: 15,17; a step of a steps function:
+                          finishWizard:2). For a step that needs human review and did what its words say: its
+                          failure prints the command
   --max-calls <n>         Stop the run's model calls at n: the tests that would make more are skipped and listed
   --persist, --no-persist Commit what the run healed and recorded, or not (default: in CI only)
   --scheduled             Persist through a pull request
@@ -622,7 +624,7 @@ async function runKinds(cwd: string, flags: TestFlags, env: NodeJS.ProcessEnv): 
   const added = accountsOwed(cwd, await readState(cwd)).plan;
   if (added.length > 0) process.stderr.write(`omniqa test: ${addedLine(added)}: run omniqa init\n`);
   if (flags.allowExplore !== undefined) process.stderr.write(`omniqa test: exploration enabled on ${JSON.stringify(flags.allowExplore)} for this run (--allow-explore)\n`);
-  if (flags.rerecord !== undefined) process.stderr.write(`omniqa test: step ${flags.rerecord.join(" and step ")} of the run's test is planned and recorded anew, with no reviewer asked (--rerecord)\n`);
+  if (flags.rerecord !== undefined) process.stderr.write(`omniqa test: step ${flags.rerecord.map(stepSaid).join(" and step ")} of the run's test is planned and recorded anew, with no reviewer asked (--rerecord)\n`);
   const persistOn = flags.persist ?? inCi(env);
   if (persistOn) {
     env.OMNIQA_HEAL_LOG = join(cwd, HEAL_LOG);

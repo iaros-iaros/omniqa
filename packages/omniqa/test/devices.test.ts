@@ -60,6 +60,7 @@ test("honours OMNIQA_ENV, OMNIQA_HEAL and OMNIQA_ALLOW_EXPLORE, and the writer's
   const o = runtimeOptions(base, { OMNIQA_ENV: "prod", OMNIQA_HEAL: "1", OMNIQA_ALLOW_EXPLORE: "prod" }, dir);
   // --rerecord's steps reach every test process of the run; a value that is no step's number names none.
   assert.deepEqual(runtimeOptions(base, { OMNIQA_RERECORD: "15,17" }, dir).rerecord, [15, 17]);
+  assert.deepEqual(runtimeOptions(base, { OMNIQA_RERECORD: "15,finishWizard:2,x:0,:3" }, dir).rerecord, [15, "finishWizard:2"], "a step of a steps function by its function and its number there");
   assert.deepEqual([runtimeOptions(base, { OMNIQA_RERECORD: "x,0" }, dir).rerecord, "rerecord" in runtimeOptions(base, {}, dir)], [undefined, false]);
   assert.deepEqual(o.environment, { name: "prod", url: "https://d", tier: "dev", explore: true, replay: true, noReplay: [], mutations: true, deny: [] });
   assert.deepEqual([o.heal, o.firstRun], [true, false]);

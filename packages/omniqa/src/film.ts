@@ -7,8 +7,11 @@ import type { Act, Agent, Picture } from "@omniqa/core";
  * that fails writes it, and the failure report draws it. A test that passes drops it.
  */
 
-/** A step as the agent reports it: `omniqa: planned step 2 ("click \"Add\"") on desktop: 2 model calls`. The verb, the number, the step's words. */
-export const STEP = /^omniqa: (planned|verified|re-verified|healed|re-recorded|recorded the reactions of|recorded|converted) step (\d+) \("((?:[^"\\]|\\.)*)"\)/;
+/** A step's number in a line, and the steps function it is a step of where it is one's: `2`, `2 of addToCart`. */
+export const PLACE = /\d+(?: of [A-Za-z_$][\w$]*)?/.source;
+
+/** A step as the agent reports it: `omniqa: planned step 2 ("click \"Add\"") on desktop: 2 model calls`. The verb, the number (`2 of addToCart` for a step of a steps function), the step's words. */
+export const STEP = new RegExp(`^omniqa: (planned|verified|re-verified|healed|re-recorded|recorded the reactions of|recorded|converted) step (${PLACE}) \\("((?:[^"\\\\]|\\\\.)*)"\\)`);
 
 export interface Frame {
   /** The step the frame is of; none for the page as a test ended outside its steps. */
@@ -24,7 +27,12 @@ export interface Frame {
 }
 
 export interface FilmStep {
+  /** Its place in the film, which a frame names it by. */
   n: number;
+  /** Its number as the run says it, where that is not its place in the film: a step of a steps function, by its number in the function, and a step of the test after such a call, the call being one of the test's steps. */
+  at?: number;
+  /** The steps function it is a step of (`agent.steps.<name>()`). */
+  of?: string;
   kind: "do" | "assert";
   sentence: string;
   /** replayed, or what the agent reported of it: planned, recorded, healed, verified, re-verified. Empty for a step that asked the model and reported nothing: one that failed on the way. */
@@ -43,6 +51,9 @@ export interface Film {
   network: { method: string; url: string; status?: number; failure?: string }[];
   requests: { method: string; path: string; status: number; label?: string }[];
 }
+
+/** A step's number as the run's lines say it: `3`, `2 of addToCart`. */
+export const stepNumber = (step: Pick<FilmStep, "n" | "at" | "of">): string => `${step.at ?? step.n}${step.of === undefined ? "" : ` of ${step.of}`}`;
 
 const FRAMES = 40;
 const CONSOLE = 50;
@@ -83,7 +94,7 @@ export function caption(act: Act): string {
  */
 export function reasonOf(error: string): string {
   const first = (error.split("\n")[0] as string).replace(/^\w*Error(?: \[\w+\])?: /, "");
-  const at = /^(.*?) at step \d+ \("(?:[^"\\]|\\.)*"\)(?: on [^:;]+?)?(?:[:;] ?|$)([^]*)$/.exec(first);
+  const at = new RegExp(`^(.*?) at step ${PLACE} \\("(?:[^"\\\\]|\\\\.)*"\\)(?: on [^:;]+?)?(?:[:;] ?|$)([^]*)$`).exec(first);
   if (at === null) return first;
   const [, what = "", why = ""] = at;
   return what === "assertion failed" && why !== "" ? why : why === "" ? what : `${what}: ${why}`;
@@ -104,6 +115,8 @@ export function createFilm(o: FilmOptions): {
   frame(act: Act): void;
   /** The agent with its steps on film: which one runs, how long it took, what it cost, how it ended. */
   agent(agent: Agent): Agent;
+  /** The call of a steps function: one step of the test, and the steps `run` does are the function's, counted from its first. */
+  within<T>(name: string, run: () => Promise<T>): Promise<T>;
   /** A line the agent reported: its verb says how the running step was done. */
   noted(message: string): void;
   console(type: string, text: string): void;
@@ -120,10 +133,15 @@ export function createFilm(o: FilmOptions): {
   const network: Film["network"] = [];
   const requests: Film["requests"] = [];
   let running: { n: number; how: string } | undefined;
+  /** The test's steps so far as the run counts them, a call of a steps function one of them; and the function that runs, with its steps so far. */
+  let place = 0;
+  let inside: { name: string; n: number } | undefined;
   const snap = (): Promise<Picture | undefined> => o.snap().catch(() => undefined);
 
   const step = (kind: FilmStep["kind"], run: (words: string) => Promise<void>) => async (words: string): Promise<void> => {
     const n = steps.length + 1;
+    const at = inside === undefined ? ++place : ++inside.n;
+    const of = inside?.name;
     const [started, before] = [now(), o.calls()];
     running = { n, how: "replayed" };
     let failure: unknown;
@@ -142,7 +160,7 @@ export function createFilm(o: FilmOptions): {
       keep(frames, { step: n, caption: reason === undefined ? `✓ ${sentence(said)}` : `✗ ${sentence(reason)}`, ...(picture === undefined ? {} : { picture }), ...(ok ? {} : { failed: true as const }) }, FRAMES);
     }
     const calls = o.calls() - before;
-    steps.push({ n, kind, sentence: said, how: calls > 0 && running.how === "replayed" ? "" : running.how, calls, ms: now() - started, ok, ...(reason === undefined ? {} : { reason }) });
+    steps.push({ n, ...(at === n && of === undefined ? {} : { at }), ...(of === undefined ? {} : { of }), kind, sentence: said, how: calls > 0 && running.how === "replayed" ? "" : running.how, calls, ms: now() - started, ok, ...(reason === undefined ? {} : { reason }) });
     running = undefined;
     if (!ok) throw failure;
   };
@@ -152,6 +170,15 @@ export function createFilm(o: FilmOptions): {
       keep(frames, { ...(running === undefined ? {} : { step: running.n }), caption: o.redact(caption(act)), ...(act.point === undefined ? {} : { point: act.point }), ...(act.picture === undefined ? {} : { picture: act.picture }), ...(act.refused === undefined ? {} : { failed: true as const }) }, FRAMES);
     },
     agent: (agent) => ({ do: step("do", (words) => agent.do(words)), assert: (claim, options) => step("assert", (words) => agent.assert(words, options))(claim), ask: (question) => agent.ask(question) }),
+    async within(name, run) {
+      place++;
+      inside = { name, n: 0 };
+      try {
+        return await run();
+      } finally {
+        inside = undefined;
+      }
+    },
     noted(message) {
       const verb = STEP.exec(message)?.[1];
       // A step whose recording only gained its reactions, or was converted from an earlier version's, was still replayed.

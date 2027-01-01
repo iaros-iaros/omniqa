@@ -3,17 +3,28 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { requestApi, type APIRequestContext, type APIResponse, type ContextOptions } from "@omniqa/browser";
-import { accountOn, MAILBOX_SHAPE, type Mailbox, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type Role, productSecrets } from "@omniqa/core";
+import { accountOn, MAILBOX_SHAPE, type Mailbox, createAgent, createMemory, createModels, fileKind, onlyOn, markedDevices, modelFor, openIndex, openRecording, parseProduct, readProduct, recordingPath, redactor, replays, SPEC_FILE, testGroup, type Agent, type ModelRequest, type Models, type Picture, type RecordingStore, type Role, productSecrets } from "@omniqa/core";
 import { browserOf, connectDevice, createDeviceEngine, type DeviceClient, type DeviceEngine } from "@omniqa/device";
 import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hostPatterns, linkedPatterns, pageApi, seedContext, SIGNED_UP, type BrowserLike, type ContextLike, type LoginOptions, type PageLike, type RequestLike } from "@omniqa/web";
 import { createAdmin, type Admin } from "./admin.ts";
 import { authFile, heardApi, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
-import { browserFor, defaultRetries, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
-import { createFilm, STEP, type Film } from "./film.ts";
+import { browserFor, defaultRetries, grepPattern, posix, stepSaid, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
+import { createFilm, PLACE, STEP, type Film } from "./film.ts";
+import { loadSteps, STEPS_DIR, stepsRecording } from "./steps.ts";
 import { createMail, MAIL_WAIT, type Mail, type MailPage } from "./mail.ts";
 
 export type { Mail };
 import { MESSAGE, type AttemptRecord, type Message, type RunOptions } from "./runner.ts";
+
+/**
+ * The agent of a test: its steps in a user's words, and the project's steps functions (`tests/steps/*.ts`), each called by its
+ * name: `await agent.steps.finishWizard();`. A steps function is recorded once, under its name, for every test that calls it.
+ */
+export interface TestAgent extends Agent {
+  // ponytail: a function by any name and typed as anything (a project's TypeScript may hold a value by name to be undefined), so a
+  // typo is caught by the run, which lists the names there are; types generated from the steps files are the upgrade.
+  steps: Record<string, any>;
+}
 
 export interface AgentFixtures {
   /** The run's options: the environment, the models, the project; set by omniqa test. */
@@ -22,7 +33,7 @@ export interface AgentFixtures {
   models: Models | undefined;
   /** Override the agent-device client of a device project, e.g. `test.use({ deviceClient: fake })`. */
   deviceClient: DeviceClient | undefined;
-  agent: Agent;
+  agent: TestAgent;
   /** Log in as a product.yaml account by name, or as the account the test signed up, by what its signUp returned (`const member = await signUp(); … await logIn(member)`), through the crawl's login heuristic (crawl.login_path, default /login). `{ password: "wrong", expect: "failure" }` signs in with that password instead, expects the failure and resolves to the error the page shows ("" on a plain success); `{ expect: "failure" }` alone expects the product to refuse the account's own password (an account its admin deleted). */
   logIn: (account: string | { email: string; password: string }, o?: LoginOptions) => Promise<string>;
   /** Sign a throwaway account up through the sign-up spec of tests/<tier>/api/_auth.ts (written by omniqa write's write_signup) on the page's context, reload the page and return the credentials; refused where mutations are off, on either tier. `overrides` replace generated fields. After the test, passed or failed, the account is deleted through the spec's teardown (a refused deletion is a warning in the report). */
@@ -532,12 +543,17 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       // A device's screen for a frame no action brings; a web test's is its page's, which the page fixture gave.
       if (device !== undefined && options().screenshot !== "off") made.snap = async () => ({ data: (await (device as DeviceEngine).screenshot(960)).png, type: "image/png", scale: 1 });
     }
-    /** The steps that reported themselves: one that --rerecord names does, whatever it recorded. */
-    const reached = new Set<number>();
+    /** The steps that reported themselves, as --rerecord names them: one it names does, whatever it recorded. */
+    const reached = new Set<string>();
+    // The project's steps functions, and the recording of each steps file on this tier: a function's steps are recorded once, for every test that calls it.
+    const functions = await loadSteps(info.project.testDir);
+    const shared = new Map<string, RecordingStore>();
+    for (const file of new Set([...functions.values()].map((fn) => fn.file))) shared.set(file, await openRecording(stepsRecording(info.project.testDir, environment.tier, file), project));
     const agent = createAgent({
       engine,
       models: counted,
       store: await openRecording(recordingPath(info.project.testDir, info.file), project),
+      steps: (name) => shared.get(functions.get(name)?.file ?? ""),
       title,
       project: project.project,
       environment: environment.name,
@@ -553,7 +569,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       waiting: offTheClock,
       report: (message) => {
         const at = STEP.exec(message);
-        if (at !== null) reached.add(Number(at[2]));
+        if (at !== null) reached.add((at[2] as string).split(" of ").toReversed().join(":"));
         note(info, message);
         // omniqa test --persist reads the heals, the steps explored on production, the steps converted from an earlier version's recording and the ones whose recordings moved with a test changed by hand back after the run: they become the commit message or the pull request body.
         if (healLog !== undefined && /^omniqa: (healed|re-verified|explored on production|converted|moved) /.test(message)) {
@@ -576,7 +592,7 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     if (device !== undefined) await device.open();
     s.cleanup(async () => {
       // A number the test has no step for recorded nothing: said, since a run that passed looks no different for it.
-      for (const n of omniqa.rerecord ?? []) if (info.status === "passed" && !reached.has(n)) note(info, `omniqa: --rerecord ${n}: the test has no step ${n}, so nothing was recorded anew`);
+      for (const n of omniqa.rerecord ?? []) if (info.status === "passed" && !reached.has(String(n))) note(info, `omniqa: --rerecord ${n}: the test has no step ${stepSaid(n)}, so nothing was recorded anew`);
       if (device !== undefined) {
         if (info.status !== info.expectedStatus) {
           const path = info.outputPath("screenshot.png");
@@ -589,7 +605,24 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     });
     // An assert's own wait for a slow result is not the test's time, as the wait for a letter is not.
     const patient: Agent = { ...agent, assert: (claim, given) => (given?.timeout === undefined ? agent.assert(claim, given) : offTheClock(given.timeout, () => agent.assert(claim, given))) };
-    return made === undefined ? patient : made.film.agent(patient);
+    const filmed = made === undefined ? patient : made.film.agent(patient);
+    /** `agent.steps.<name>(…values)`: the function is handed what a test is handed, by the names it destructures, then the values; its steps are the function's own, on film too. */
+    const call = async (name: string, values: unknown[]): Promise<unknown> => {
+      const fn = functions.get(name);
+      if (fn === undefined) throw new Error(`omniqa: agent.steps.${name}: no steps file of ${posix(relative(process.cwd(), join(info.project.testDir, STEPS_DIR)))} has a function of that name; ${functions.size === 0 ? "there is none" : `they have ${new Intl.ListFormat("en").format([...functions.keys()])}`}`);
+      let names: string[];
+      try {
+        names = fixtureNames(fn.run);
+      } catch {
+        throw new Error(`omniqa: agent.steps.${name} (${posix(relative(process.cwd(), fn.file))}): a steps function's first argument is what a test's is, an object destructuring pattern as in { agent }; the values of its call come after it`);
+      }
+      const handed = Object.fromEntries(await Promise.all(names.map(async (one) => [one, await s.get(one)] as const)));
+      const its = (): Promise<unknown> => agent.within(name, async () => fn.run(handed, ...values));
+      return made === undefined ? its() : made.film.within(name, its);
+    };
+    // A name is a function to call, whatever the name: one that no steps file has says so when it is called, with the names there are.
+    const steps = new Proxy({} as TestAgent["steps"], { get: (_, name) => (typeof name !== "string" || name === "then" ? undefined : (...values: unknown[]) => call(name, values)) });
+    return { ...filmed, steps };
   },
 };
 
@@ -835,10 +868,12 @@ async function attempts(id: number, title: string, titlePath: string[], tags: st
     if (calls > 0) info.annotations.push({ type: "omniqa-calls", description: String(calls) });
     // A reviewer that could not say whether the product changed leaves the step to a person. Where the step did what its words
     // say, the recording is what is old: the command that records it anew, for this test alone on this device and environment.
-    const unsure = error === undefined ? null : /^(?:\w*Error: )?needs human review at step (\d+) /.exec(errorText(error));
+    const unsure = error === undefined ? null : new RegExp(`^(?:\\w*Error: )?needs human review at step (${PLACE}) `).exec(errorText(error));
     if (unsure !== null) {
       const environment = o.omniqa.environment === undefined ? "" : ` --env ${word(o.omniqa.environment.name)}`;
-      note(info, `omniqa: where step ${unsure[1]} did what its words say, this records it as it is done now, with no reviewer asked:\nomniqa test ${word(posix(relative(o.rootDir, file)))}${environment} --project ${word(o.project)} --grep ${grepOf(titlePath)} --rerecord ${unsure[1]}`);
+      // A step of a steps function is every test's that calls the function: so is its recording.
+      const [n, , of] = (unsure[1] as string).split(" ");
+      note(info, `omniqa: where step ${unsure[1]} did what its words say, this records it as it is done now, ${of === undefined ? "" : `for every test that calls agent.steps.${of}(), `}with no reviewer asked:\nomniqa test ${word(posix(relative(o.rootDir, file)))}${environment} --project ${word(o.project)} --grep ${grepOf(titlePath)} --rerecord ${of === undefined ? n : `${of}:${n}`}`);
     }
     // A passed test leaves no empty directory behind.
     try {

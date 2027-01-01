@@ -261,7 +261,10 @@ test("a run in which the test of a case that needs a human passes, a test.fixme 
 test("omniqa test --rerecord takes the numbers of the steps to record anew, as a failure says them, and the run's test processes are told", () => {
   assert.deepEqual(parseTestArgs(["tests/x.e2e.ts", "--rerecord", "15"]), { heal: false, scheduled: false, visual: false, rerecord: [15], rest: ["tests/x.e2e.ts"] });
   assert.deepEqual(parseTestArgs(["--rerecord=15,17", "tests/x.e2e.ts"]).rerecord, [15, 17]);
-  for (const bad of ["0", "x", "1.5", "-2", "15,", ""]) assert.throws(() => parseTestArgs(["--rerecord", bad]), /^Error: --rerecord needs the number of a step as a failure says it, as in --rerecord 15 \(several: 15,17\)$/, bad);
+  for (const bad of ["0", "x", "1.5", "-2", "15,", "", "addToCart", "addToCart:0", ":2", "2:addToCart", "add to:2", "addToCart:2:3"]) assert.throws(() => parseTestArgs(["--rerecord", bad]), /^Error: --rerecord needs the number of a step as a failure says it, as in --rerecord 15 \(several: 15,17; a step of a steps function: finishWizard:2\)$/, bad);
+  // A step of a steps function is named by its function and its number there.
+  assert.deepEqual([parseTestArgs(["--rerecord", "finishWizard:2"]).rerecord, parseTestArgs(["--rerecord=15,finishWizard:2,$_a1:10"]).rerecord], [["finishWizard:2"], [15, "finishWizard:2", "$_a1:10"]]);
+  assert.equal(runEnv(tmpdir(), { heal: false, rerecord: [15, "finishWizard:2"] }).OMNIQA_RERECORD, "15,finishWizard:2");
   assert.throws(() => parseTestArgs(["--rerecord"]), /--rerecord needs the number of a step/);
   assert.equal(runEnv(tmpdir(), { heal: false, rerecord: [15, 17] }).OMNIQA_RERECORD, "15,17");
   assert.equal(parseTestArgs(["tests/x.e2e.ts"]).rerecord, undefined);
@@ -427,6 +430,8 @@ test("healedTests reads the tests that healed out of the report: each with its h
         healed(3, 'click "Pay now"', "desktop", 'the same flow, the button was "Place order"'),
         { type: "omniqa", description: 'omniqa: re-verified step 5 ("the order number is shown") on desktop: evidence "#12" -> "Order 12" (the number has a new prefix; 1 model call)' },
         { type: "omniqa", description: 'omniqa: recorded step 6 ("x"): 3 model calls' },
+        // The third step of a steps function is another step than the test's third.
+        { type: "omniqa", description: 'omniqa: healed step 3 of finishWizard ("click \\"Next\\"") on desktop after 2 model calls (test rot: the button reads Continue now)\n  - click button "Next"' },
       ] },
       { projectName: "mobile", results: [{ status: "failed", annotations: [healed(3, 'click "Pay now"', "mobile", "a first reading")] }, { status: "passed", annotations: [healed(3, 'click "Pay now"', "mobile", "the same button")] }] },
     ] },
@@ -435,6 +440,7 @@ test("healedTests reads the tests that healed out of the report: each with its h
   assert.deepEqual(healedTests(report), [{ title: "buyer can check out", steps: [
     { n: "3", words: 'click "Pay now"', why: 'the same flow, the button was "Place order"', project: "desktop" },
     { n: "5", words: "the order number is shown", why: "the number has a new prefix", project: "desktop" },
+    { n: "3 of finishWizard", words: 'click "Next"', why: "the button reads Continue now", project: "desktop" },
     { n: "3", words: 'click "Pay now"', why: "the same button", project: "mobile" },
   ] }]);
 });

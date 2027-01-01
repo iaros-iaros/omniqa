@@ -208,6 +208,26 @@ test("a film plays while its test is open, each frame 1.5 s and the last 3 s, as
   assert.deepEqual(await seen(), [0, "frame 1 of 3", "true", 0, "1500"], "and opened again it plays from the first frame");
 });
 
+test("a step of a steps function is a row by its number in its function, with the function's name beside its words, and a step of the test after the call by its number in the test; a frame's first line says the same: the numbers the run's lines say", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-report-"));
+  const steps: FilmFile["steps"] = [
+    { n: 1, kind: "do", sentence: "open the shop", how: "replayed", calls: 0, ms: 10, ok: true },
+    { n: 2, at: 1, of: "addToCart", kind: "do", sentence: "add the Widget to the cart", how: "replayed", calls: 0, ms: 10, ok: true },
+    { n: 3, at: 2, of: "addToCart", kind: "assert", sentence: "the cart shows one item", how: "replayed", calls: 0, ms: 10, ok: true },
+    { n: 4, at: 3, kind: "do", sentence: "go to the checkout", how: "", calls: 2, ms: 10, ok: false, reason: "blocked" },
+  ];
+  await writeReport(dir, input({ films: [film({ title: "shop-2: A member sees the new total", steps, frames: [{ step: 2, caption: 'Click "Add to cart"', picture: jpeg("one") }, { step: 4, caption: "✗ Blocked", picture: jpeg("two"), failed: true }] })] }));
+  const still = (name: string) => readFile(join(dir, "e2e", "01-shop-2-a-member-sees-the-new-total", name), "utf8");
+  assert.deepEqual([await still("01.webp"), await still("02.webp")], ['1 of addToCart. Add the Widget to the cart | Click "Add to cart"', "3. Go to the checkout | ✗ Blocked | red"]);
+  const rows = [...(await readFile(join(dir, "e2e.html"), "utf8")).matchAll(/<span class="n mono">(\d+)<\/span>.*?<span class="say">(.*?)<\/span><span class="cost">/g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(rows, [
+    ["1", "Open the shop"],
+    ["1", 'Add the Widget to the cart<span class="tag">addToCart</span>'],
+    ["2", 'The cart shows one item<span class="tag">assert</span><span class="tag">addToCart</span>'],
+    ["3", "Go to the checkout"],
+  ]);
+});
+
 test("a film without a picture says so, and readFilms reads a run's films and leaves out one that cannot be read", async () => {
   const dir = await mkdtemp(join(tmpdir(), "omniqa-report-"));
   await writeReport(dir, input({ films: [film({ title: "shop-2: A member sees the new total", steps: [{ n: 1, kind: "do", sentence: "pay", how: "replayed", calls: 0, ms: 10, ok: false, reason: "blocked" }], frames: [{ step: 1, caption: "✗ Blocked", failed: true }] })] }));

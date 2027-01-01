@@ -715,7 +715,7 @@ export async function recordedStepLines(testDir: string, file: string, c: PlanCa
     if (s.kind !== "do" && s.kind !== "assert") continue;
     const entry = store.get(testTitle(c), stepKey(j, s.value));
     const n = lines.length + 1;
-    if (entry === undefined) lines.push(`${n}. ${s.kind} ${JSON.stringify(s.value)}: not recorded`);
+    if (entry === undefined || "steps" in entry) lines.push(`${n}. ${s.kind} ${JSON.stringify(s.value)}: not recorded`);
     else if ("actions" in entry) lines.push(`${n}. do ${JSON.stringify(s.value)}: ${entry.actions.map((a) => `${describeAction(a)}${a.reaction === "none" ? " (changed nothing on the page)" : ""}`).join("; ") || "no actions"}`);
     else lines.push(`${n}. assert ${JSON.stringify(s.value)}: evidence ${describeEvidence(entry.evidence)}`);
     j++;
@@ -1619,7 +1619,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
         const own = walks.at(-1) as [string, Entry][];
         // Of the sessions before it, the last recording of each step this one did not walk in those words.
         const others = new Map(earlier.filter(([key]) => !own.some(([mine]) => wordsOf(mine) === wordsOf(key))).map(([key, entry]) => [wordsOf(key), entry]));
-        const [steps, kept] = [own.map(([, entry]) => entry), [...others.values()]].map((entries) => entries.map((e, i) => `${i + 1}. ${"intent" in e ? `do ${JSON.stringify(e.intent)}` : `assert ${JSON.stringify(e.claim)}`}`)) as [string[], string[]];
+        const [steps, kept] = [own.map(([, entry]) => entry), [...others.values()]].map((entries) => entries.map((e, i) => `${i + 1}. ${"intent" in e ? `do ${JSON.stringify(e.intent)}` : "claim" in e ? `assert ${JSON.stringify(e.claim)}` : `steps ${e.steps}`}`)) as [string[], string[]];
         return ["session closed; recorded steps:", ...(steps.length === 0 ? ["none"] : steps), ...(kept.length === 0 ? [] : ["recorded by the sessions before it, and kept for the steps write_test has in their words:", ...kept])].join("\n");
       },
     },

@@ -96,13 +96,13 @@ const recorded = (name: string, reaction: Reaction | null = "screen"): Record<st
   t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, ...(reaction === null ? {} : { reaction }) }] } },
 });
 
-function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; waitTimeout?: number; workTimeout?: number; waiting?: AgentOptions["waiting"]; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean; firstRun?: boolean; rerecord?: number[] }) {
+function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; waitTimeout?: number; workTimeout?: number; waiting?: AgentOptions["waiting"]; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean; firstRun?: boolean; rerecord?: (number | string)[] }) {
   const { engine, performed, replayed, edges } = opts.engine === undefined ? fakeEngine(opts.pages, opts.scale) : { engine: opts.engine, performed: [], replayed: [], edges: [] };
   const { models, calls } = fakeModels(opts.script ?? {});
   const { store, data } = memoryStore(opts.data);
   if (opts.owns === false) store.owns = () => false;
   const reports: string[] = [];
-  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, waitTimeout: opts.waitTimeout, workTimeout: opts.workTimeout, waiting: opts.waiting, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge, firstRun: opts.firstRun, rerecord: opts.rerecord });
+  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, waitTimeout: opts.waitTimeout, workTimeout: opts.workTimeout, waiting: opts.waiting, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge, firstRun: opts.firstRun, rerecord: opts.rerecord, steps: (name) => (name === "nope" ? undefined : store) });
   return { agent, performed, replayed, calls, data, reports, edges };
 }
 
@@ -418,6 +418,57 @@ test("a step a person names is recorded anew (--rerecord): planned from its word
   await other.agent.do(INTENT);
   assert.deepEqual([other.calls.length, other.replayed.length, other.reports], [0, 1, []]);
   await assert.rejects(other.agent.do("open the cart"), /^Error: no recording for step 2 .* exploration is off/);
+});
+
+/** The pages of a shop as a test of three steps walks them: its front, a product, the cart with the product in it, the checkout. */
+const shopWalk = (add = "Add to cart"): Snapshot[] => [page([el("e1", "button", "Shop")]), page([el("e1", "button", add), el("e2", "link", "Checkout")]), page([el("e2", "link", "Checkout")], "Cart: 1 item"), page([], "Checkout")];
+/** A click as the fake engine's recording keeps it. */
+const textClick = (name: string) => ({ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, reaction: "screen" });
+
+test("a steps function (within): its steps are recorded under the function's name and counted from the first there, its call is one step of the test, and another test that calls it replays it with no model; a step of it that fails names it, a person names one of its steps to record anew, and it calls no other", async () => {
+  // Seen on a real product: two tests of one flow each recorded the flow's steps, planned apart and healed apart, and one passed where the other did not.
+  const [OPEN, SEEN, PAY] = ["open the shop", "the cart shows one item", "go to the checkout"];
+  const addToCart = async (agent: ReturnType<typeof agentWith>["agent"]) => { await agent.do(INTENT); await agent.assert(SEEN); };
+  const flow = async (agent: ReturnType<typeof agentWith>["agent"]) => { await agent.do(OPEN); await agent.within("addToCart", () => addToCart(agent)); await agent.do(PAY); };
+  const plans = () => ({ executor: [d("click", "e1"), d("done"), d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }, d("click", "e2"), d("done")] });
+  const first = agentWith({ pages: shopWalk(), script: plans() });
+  await flow(first.agent);
+  assert.deepEqual(first.data, {
+    t: { [stepKey(0, OPEN)]: { intent: OPEN, actions: [textClick("Shop")] }, [stepKey(1, "agent.steps.addToCart")]: { steps: "addToCart" }, [stepKey(2, PAY)]: { intent: PAY, actions: [textClick("Checkout")] } },
+    addToCart: { [stepKey(0, INTENT)]: { intent: INTENT, actions: [textClick("Add to cart")] }, [stepKey(1, SEEN)]: { claim: SEEN, evidence: "Cart: 1 item" } },
+  });
+  assert.deepEqual(first.reports.map((line) => line.replace(/\):? .*$/s, ")")), ['omniqa: recorded step 1 ("open the shop")', 'omniqa: recorded step 1 of addToCart ("add the product to the cart")', 'omniqa: verified step 2 of addToCart ("the cart shows one item")', 'omniqa: recorded step 3 ("go to the checkout")']);
+  // Another test that calls the function: its own steps are planned, the function's are replayed.
+  const second = agentWith({ pages: shopWalk(), data: { addToCart: structuredClone(first.data.addToCart!) }, script: { executor: [d("click", "e1"), d("done"), d("click", "e2"), d("done")] } });
+  await flow(second.agent);
+  assert.deepEqual([second.calls.length, second.replayed.map((action) => action.fingerprint?.text), second.data.addToCart], [4, ["Add to cart"], first.data.addToCart]);
+  // Where nothing may be planned, all of it replays.
+  const cached = agentWith({ pages: shopWalk(), data: structuredClone(first.data), explore: false });
+  await flow(cached.agent);
+  assert.deepEqual([cached.calls.length, cached.replayed.length, cached.reports], [0, 3, []]);
+  // A step of the function that fails says whose step it is, and the test goes on counting its own steps where the call stood.
+  const renamed = agentWith({ pages: shopWalk("Add to basket"), data: structuredClone(first.data), explore: false });
+  await renamed.agent.do(OPEN);
+  await assert.rejects(renamed.agent.within("addToCart", () => addToCart(renamed.agent)), /^Error: recording stale at step 1 of addToCart \("add the product to the cart"\)/);
+  await renamed.agent.do(PAY);
+  assert.deepEqual(renamed.replayed.map((action) => action.fingerprint?.text), ["Shop", "Add to cart", "Checkout"]);
+  // A person names a step of the function by the function's name: the test's own step of that number is another step.
+  const named = agentWith({ pages: shopWalk("Add to basket"), data: structuredClone(first.data), explore: false, rerecord: ["addToCart:1"], script: { executor: [d("click", "e1"), d("done"), { holds: true, evidence: "Cart: 1 item", reasoning: "shown" }] } });
+  await flow(named.agent);
+  assert.deepEqual(named.reports, ['omniqa: re-recorded step 1 of addToCart ("add the product to the cart") after 2 model calls (--rerecord: no reviewer was asked)\n  - click text "Add to cart"\n  + click text "Add to basket"']);
+  assert.deepEqual([named.data.addToCart![stepKey(0, INTENT)], named.data.t], [{ intent: INTENT, actions: [textClick("Add to basket")] }, first.data.t]);
+  const own = agentWith({ pages: shopWalk("Add to basket"), data: structuredClone(first.data), explore: false, rerecord: [1], script: { executor: [d("click", "e1"), d("done")] } });
+  await own.agent.do(OPEN);
+  await assert.rejects(own.agent.within("addToCart", () => addToCart(own.agent)), /^Error: recording stale at step 1 of addToCart /);
+  assert.match(own.reports[0]!, /^omniqa: re-recorded step 1 \("open the shop"\) /);
+  // A call that a hand moved in its test (a step was put before it) is found again as a step is, and what is recorded after it moves with it.
+  const moved = agentWith({ pages: shopWalk(), data: { t: { [stepKey(0, "agent.steps.addToCart")]: { steps: "addToCart" }, [stepKey(1, PAY)]: first.data.t![stepKey(2, PAY)]! }, addToCart: structuredClone(first.data.addToCart!) }, script: { executor: [d("click", "e1"), d("done")] } });
+  await flow(moved.agent);
+  assert.deepEqual([moved.calls.length, moved.data], [2, first.data]);
+  assert.deepEqual(moved.reports.map((line) => line.replace(/^(omniqa: recorded [^:]*\)):? .*$/s, "$1")), ['omniqa: recorded step 1 ("open the shop")', 'omniqa: moved step 2 ("agent.steps.addToCart"): it was recorded as step 1, and the recording after it moved with it; no model was asked']);
+  // A steps function calls no other, and a name no steps file has is said.
+  await assert.rejects(first.agent.within("a", () => first.agent.within("b", async () => undefined)), /^Error: omniqa: agent\.steps\.b was called inside agent\.steps\.a: a steps function calls no other steps function$/);
+  await assert.rejects(first.agent.within("nope", async () => undefined), /^Error: omniqa: agent\.steps\.nope: no steps function of that name$/);
 });
 
 test("the engine is given the step's words with every action it does: planned first, replayed, and planned again after a miss", async () => {
@@ -1041,7 +1092,7 @@ function chat(shown: (since: number, now: number) => Shown, o: Partial<Pick<Agen
     const { store, data } = memoryStore(structuredClone(o.data ?? {}));
     store.at = (t, i) => Object.entries(data[t] ?? {}).flatMap(([key, entry]) => (key.startsWith(`${i}:`) ? [entry] : []));
     const reports: string[] = [];
-    const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: o.explore ?? true, replay: o.replay, redact: o.redact, project: o.project, firstRun: o.firstRun, report: (m) => reports.push(m) });
+    const agent = createAgent({ engine, models, store, title: "t", environment: "staging", explore: o.explore ?? true, replay: o.replay, redact: o.redact, project: o.project, firstRun: o.firstRun, report: (m) => reports.push(m), steps: () => store });
     const steps = o.steps ?? (async (a) => { await a.do(SEND); await a.assert(REPLY, { timeout: o.timeout ?? 180_000 }); });
     const ended = await steps(agent).then(() => "passed", (err: Error) => err.message);
     return { ended, sent: (sent ?? 0) / 1000, at: (Date.now() - (sent ?? 0)) / 1000, looks: seen, points, asks, wholes, reports, data, evidence: (data.t?.[REPLIED] as { evidence: string } | undefined)?.evidence };
@@ -1663,6 +1714,47 @@ test("a replayed step begins once the page has as many blocks of the result's ki
   // Evidence written before the number was kept says of none, and its step begins once the page stands still, as it did.
   const older = await chat(opening(20_000, 3_000), { explore: false, data: talked("appeared: 1 × div words left") });
   assert.equal(older.sent, 1);
+});
+
+test("a step that starts a result and the assert that waits for it are found beside each other across the call of a steps function: the replayed step waits for what the proof was made beside, whichever of the two the function holds", async () => {
+  // The function sends, and the test waits for the reply.
+  const sends = async (agent: ReturnType<typeof createAgent>) => { await agent.within("send", () => agent.do(SEND)); await agent.assert(REPLY, { timeout: 180_000 }); };
+  const walk = await chat(opening(20_000), { steps: sends });
+  assert.deepEqual([walk.ended, walk.data], ["passed", { t: { [stepKey(0, "agent.steps.send")]: { steps: "send" }, [stepKey(1, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div words left, 1 before" } }, send: { [stepKey(0, SEND)]: talked("").t![SENT]! } }]);
+  const answered = await chat(opening(20_000, 3_000), { explore: false, data: walk.data, steps: sends });
+  assert.deepEqual([answered.ended, answered.sent, answered.at], ["passed", 4, 21], "sent once the greeting had come: it is not taken for the reply");
+  // The test sends, and the function waits for the reply.
+  const waits = async (agent: ReturnType<typeof createAgent>) => { await agent.do(SEND); await agent.within("answered", () => agent.assert(REPLY, { timeout: 180_000 })); };
+  const other = await chat(opening(20_000), { steps: waits });
+  assert.deepEqual([other.ended, other.data], ["passed", { t: { [SENT]: talked("").t![SENT]!, [stepKey(1, "agent.steps.answered")]: { steps: "answered" } }, answered: { [stepKey(0, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div words left, 1 before" } } }]);
+  const later = await chat(opening(20_000, 3_000), { explore: false, data: other.data, steps: waits });
+  assert.deepEqual([later.ended, later.sent, later.at], ["passed", 4, 21]);
+  // A function that has recorded nothing yet says nothing of what comes: the step before its call begins as one with nothing after it,
+  // also where the test has a proof recorded after the call, which counts from whatever the function does last.
+  const unknown = await chat(opening(20_000, 3_000), { explore: false, data: { t: other.data.t! }, steps: waits });
+  assert.deepEqual([unknown.sent, unknown.ended.replace(/ \(.*$/s, "")], [0, "no recording for step 1 of answered"]);
+  const around = async (agent: ReturnType<typeof createAgent>) => { await agent.do(SEND); await agent.within("answered", async () => undefined); await agent.assert(REPLY, { timeout: 180_000 }); };
+  const past = await chat(opening(20_000, 3_000), { explore: false, data: { t: { ...other.data.t!, [stepKey(2, REPLY)]: { claim: REPLY, evidence: "appeared: 1 × div words left, 1 before" } } }, steps: around });
+  assert.equal(past.sent, 0);
+});
+
+test("a proof an earlier version made is waited for as that version counted it on either side of the call of a steps function: the engine counts that version's kinds from the test's first step on, whichever recording holds the proof", async () => {
+  const then = "appeared: 1 × div.left; gone: div.typing, i.dot";
+  const sent = talked("").t![SENT]!;
+  // The function sends, and the test has the proof.
+  const sends = async (agent: ReturnType<typeof createAgent>) => { await agent.within("send", () => agent.do(SEND)); await agent.assert(REPLY, { timeout: 180_000 }); };
+  const outside = await chat(TALK, { explore: false, steps: sends, data: { t: { [stepKey(0, "agent.steps.send")]: { steps: "send" }, [stepKey(1, REPLY)]: { claim: REPLY, evidence: then } }, send: { [stepKey(0, SEND)]: sent } } });
+  assert.deepEqual([outside.ended, outside.at, outside.asks.length > 10, outside.asks.filter((ask) => ask.earlier !== true).length], ["passed", 10, true, 0]);
+  // The test sends, and the function has the proof.
+  const waits = async (agent: ReturnType<typeof createAgent>) => { await agent.do(SEND); await agent.within("answered", () => agent.assert(REPLY, { timeout: 180_000 })); };
+  const within = await chat(TALK, { explore: false, steps: waits, data: { t: { [SENT]: sent, [stepKey(1, "agent.steps.answered")]: { steps: "answered" } }, answered: { [stepKey(0, REPLY)]: { claim: REPLY, evidence: then } } } });
+  assert.deepEqual([within.ended, within.at, within.asks.length > 10, within.asks.filter((ask) => ask.earlier !== true).length], ["passed", 10, true, 0]);
+  // Behind the call of a function that has recorded nothing yet, too: what the function does last is what that proof counts from.
+  const planned = await chat(TALK, { steps: sends, data: { t: { [stepKey(0, "agent.steps.send")]: { steps: "send" }, [stepKey(1, REPLY)]: { claim: REPLY, evidence: then } } } });
+  assert.deepEqual([planned.ended, planned.asks.filter((ask) => ask.earlier !== true).length], ["passed", 0]);
+  // No such proof anywhere: that version's kinds are not counted.
+  const none = await chat(TALK, { explore: false, steps: waits, data: { t: { [SENT]: sent, [stepKey(1, "agent.steps.answered")]: { steps: "answered" } }, answered: { [stepKey(0, REPLY)]: { claim: REPLY, evidence: CAME } } } });
+  assert.deepEqual([none.ended, none.asks.filter((ask) => ask.earlier === true).length], ["passed", 0]);
 });
 
 test("a replayed step waits for what each of the asserts that count from it was proven beside, not the first alone", async () => {
@@ -3981,6 +4073,22 @@ test("the phone's run alone of a test changed by hand says whose run moves the r
   assert.deepEqual(desktop.reports, ['omniqa: moved step 1 ("add the product to the cart") on desktop: it was recorded as step 2, and the 2 recordings after it moved with it; no model was asked']);
   const fresh = await onPhone(walked(INTENT), { pages: [noticePage], firstRun: false, explore: false });
   await assert.rejects(through(fresh.agent, NOTICE), /^Error: no recording for step 1 \("accept the notice"\) on mobile and exploration is off for environment "staging"; run with --allow-explore staging$/);
+});
+
+test("the phone's run alone of a test in which a hand moved the call of a steps function writes no second call at the new place: the call is the first project's run to move, with what is recorded after it", async () => {
+  const call = "agent.steps.addToCart";
+  const places = (steps: Record<string, StoredEntry> | undefined): string[] => Object.entries(steps ?? {}).map(([key, stored]) => `${key.slice(0, key.indexOf(":"))} ${"steps" in stored ? call : "intent" in stored ? stored.intent : stored.claim}`).toSorted();
+  const left: Record<string, StoredEntry> = { [stepKey(0, call)]: { steps: "addToCart" }, [stepKey(1, CHECKOUT)]: walked(NOTICE, CHECKOUT)[stepKey(1, CHECKOUT)]! };
+  // A step was put before the call by hand.
+  const flow = async (agent: ReturnType<typeof createAgent>) => { await agent.do(NOTICE); await agent.within("addToCart", async () => undefined); };
+  const phone = await onPhone(left, { pages: [noticePage, ...shopPages()], firstRun: false, steps: () => memoryStore({}).store, script: { executor: [d("click", "e1"), d("done")] } });
+  await flow(phone.agent);
+  assert.deepEqual(phone.reports.filter((line) => !line.startsWith("omniqa: recorded ")), [`omniqa: nothing recorded at the place of step 2 ("${call}") on mobile: ${desktops(1)}`]);
+  assert.deepEqual(places(await phone.steps()), [`0 ${NOTICE}`, `0 ${call}`, `1 ${CHECKOUT}`], "the call stands once, where the desktop recorded it");
+  const desktop = await onDisk(phone.file, { pages: [noticePage, ...shopPages()], steps: () => memoryStore({}).store, script: { executor: [d("click", "e1"), d("done")] } });
+  await flow(desktop.agent);
+  assert.deepEqual(desktop.reports.filter((line) => !line.startsWith("omniqa: recorded ")), [`omniqa: moved step 2 ("${call}") on desktop: it was recorded as step 1, and the recording after it moved with it; no model was asked`]);
+  assert.deepEqual(places(await desktop.steps()), [`0 ${NOTICE}`, `1 ${call}`, `2 ${CHECKOUT}`]);
 });
 
 test("an assert that waits is proven by its recorded appearance where its step moved: the step before it still begins once the page is as far as when the proof was made", async () => {

@@ -52,8 +52,8 @@ export interface OmniqaUse {
   heal: boolean;
   /** OMNIQA_FIRST_RUN, the writer's own switch: the test's first run on a device. One other than the device its case was walked on records its own actions where that one's do not fit, and each has what an assert that waits recorded as appeared looked at once. */
   firstRun: boolean;
-  /** --rerecord (OMNIQA_RERECORD): the steps the run's one test plans and records anew, by their numbers. Absent where none is named. */
-  rerecord?: number[];
+  /** --rerecord (OMNIQA_RERECORD): the steps the run's one test plans and records anew, by their numbers, a step of a steps function by its function and its number there (`finishWizard:2`). Absent where none is named. */
+  rerecord?: (number | string)[];
   /** Set per device project by projectOptions(). */
   device?: DeviceUse;
   stepBudget?: number;
@@ -100,9 +100,22 @@ export function selectRunEnvironment(rootDir: string, env: Record<string, string
   };
 }
 
+/**
+ * A step as `--rerecord` names it: `15`, a step of the test by its number, and `finishWizard:2`, a step of a steps function by the
+ * function and its number there. Undefined for anything else.
+ */
+export function stepNamed(text: string): number | string | undefined {
+  return /^[1-9]\d*$/.test(text) ? Number(text) : /^[A-Za-z_$][\w$]*:[1-9]\d*$/.test(text) ? text : undefined;
+}
+
+/** That step as a line says it: `15`, `2 of finishWizard`. */
+export function stepSaid(step: number | string): string {
+  return typeof step === "number" ? String(step) : step.split(":").toReversed().join(" of ");
+}
+
 /** What every project of a run shares: the config's models and test id, the selected environment, --heal, --rerecord's steps, the writer's first run on a further device. */
 export function runtimeOptions(config: OmniqaConfig, env: Record<string, string | undefined>, rootDir: string): OmniqaUse {
-  const rerecord = (env.OMNIQA_RERECORD ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const rerecord = (env.OMNIQA_RERECORD ?? "").split(",").flatMap((one) => stepNamed(one) ?? []);
   return { testIdAttribute: config.testIdAttribute, models: config.models, defaultProject: config.projects[0]?.name ?? "desktop", heal: env.OMNIQA_HEAL === "1", firstRun: env.OMNIQA_FIRST_RUN === "1", ...(rerecord.length === 0 ? {} : { rerecord }), ...selectRunEnvironment(rootDir, env) };
 }
 

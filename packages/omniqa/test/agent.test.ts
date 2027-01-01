@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { firefoxExecutablePath } from "@omniqa/browser";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildPlan, readPlan, readState, stepKey, writePlan } from "@omniqa/core";
@@ -1004,6 +1004,116 @@ test("omniqa test --rerecord: a step whose reviewer was unsure fails with the co
   } finally {
     html = SHOP;
     for (const name of ["rerecord.e2e.ts", "unsure-models.ts", "__recordings__/rerecord.json"]) await rm(join(dir, "tests", name), { force: true });
+  }
+});
+
+/** Steps two tests share, in a steps file: each function is handed what a test is handed, and after that the values of its call. */
+const STEPS_FILE = `export async function addToCart({ agent }) {
+  await agent.do('click "Add to cart"');
+  await agent.assert("the cart shows 1 item");
+}
+
+export async function open({ agent }, what) {
+  await agent.do('click "' + what + '"');
+  return what + " is open";
+}
+
+export const NOTE = "no steps function";
+`;
+const STEPS_SPEC = `import { test, expect } from "omniqa/test";
+import { models } from "./unsure-models.ts";
+
+test.use({ models });
+
+test("shop-1: a buyer adds a product", async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.steps.addToCart();
+});
+
+test("shop-2: a buyer adds a product and checks out", async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.steps.addToCart();
+  expect(await agent.steps.open("Checkout")).toBe("Checkout is open");
+  await agent.assert("the checkout is open");
+});
+`;
+
+test("a steps file: two tests call its function as agent.steps.<name>(), the first records the function's steps once, under its name beside the tier's recordings, and the second replays them with no model; a step of it that fails says its function, and the command that records it anew names it; a name no steps file has, and one two files have, are said", async () => {
+  const spec = "tests/stepsfile.e2e.ts";
+  const json = async (...path: string[]) => JSON.parse(await readFile(join(dir, "tests", "__recordings__", ...path), "utf8")) as Record<string, Record<string, { steps?: string; intent?: string; claim?: string }>>;
+  await mkdir(join(dir, "tests", "steps"), { recursive: true });
+  await writeFile(join(dir, "tests", "unsure-models.ts"), UNSURE_MODELS);
+  await writeFile(join(dir, "tests", "steps", "cart.ts"), STEPS_FILE);
+  await writeFile(join(dir, spec), STEPS_SPEC);
+  try {
+    html = SHOP;
+    const start = (await calls()).length;
+    const first = await run(spec);
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    // The first test plans the function's two steps, the second only its own: the function's are recorded.
+    assert.deepEqual((await calls()).slice(start), ["executor", "executor", "executor", "executor", "executor", "executor"]);
+    // An assert that was verified is a run's routine, as in any test: the lines under a test say what it recorded.
+    assert.match(flat(first.stdout), / shop-1: a buyer adds a product [\d.]+s 3 calls recorded step 1 of addToCart /);
+    assert.match(flat(first.stdout), / shop-2: a buyer adds a product and checks out [\d.]+s 3 calls recorded step 1 of open /);
+    // A test's recording has the call at its place; the function's steps are under its name, in the file of its steps file.
+    const [ADD, OPEN, CHECK] = ['click "Add to cart"', 'click "Checkout"', "the checkout is open"];
+    const tests = await json("stepsfile.json");
+    assert.deepEqual(tests["shop-1: a buyer adds a product"], { [stepKey(0, "agent.steps.addToCart")]: { steps: "addToCart" } });
+    assert.deepEqual(Object.entries(tests["shop-2: a buyer adds a product and checks out"]!).map(([key, entry]) => [key, entry.steps ?? entry.claim]), [[stepKey(0, "agent.steps.addToCart"), "addToCart"], [stepKey(1, "agent.steps.open"), "open"], [stepKey(2, CHECK), CHECK]]);
+    const shared = await json("dev", "steps", "cart.json");
+    assert.deepEqual(Object.fromEntries(Object.entries(shared).map(([name, steps]) => [name, Object.entries(steps).map(([key, entry]) => [key, entry.intent ?? entry.claim])])), { addToCart: [[stepKey(0, ADD), ADD], [stepKey(1, "the cart shows 1 item"), "the cart shows 1 item"]], open: [[stepKey(0, OPEN), OPEN]] });
+    const asked = (await calls()).length;
+    const replayed = await run(spec);
+    assert.equal(replayed.code, 0, replayed.stdout + replayed.stderr);
+    assert.equal((await calls()).length, asked, "every step replays, the function's in both tests");
+
+    // The button reads otherwise now, and the reviewer cannot say whether the product changed: the step that fails is the function's.
+    html = SHOP.replace("Add to cart", "Add to basket");
+    const unsure = await run(spec);
+    assert.equal(unsure.code, 1, unsure.stdout + unsure.stderr);
+    assert.match(flat(unsure.stdout), /needs human review at step 1 of addToCart \("click \\"Add to cart\\""\) on desktop: could be either/);
+    assert.match(flat(unsure.stdout), / note where step 1 of addToCart did what its words say, this records it as it is done now, for every test that calls agent\.steps\.addToCart\(\), with no reviewer asked: omniqa test /);
+    const command = /\n +(omniqa test tests\/stepsfile\.e2e\.ts --env \w+ --project desktop --grep ' shop-1: ' --rerecord addToCart:1)\n/.exec(unsure.stdout)?.[1];
+    assert.ok(command !== undefined, unsure.stdout);
+    // The failure report has the function's step by its number in the function, under the function's name.
+    assert.match(await readFile(join(dir, "report", "e2e.html"), "utf8"), /<span class="n mono">1<\/span>.{0,400}?<span class="say">Click &quot;Add to cart&quot;<span class="tag">addToCart<\/span><\/span>/s);
+    const then = (await calls()).length;
+    const again = await run(...[...command.matchAll(/'([^']*)'|(\S+)/g)].map((m) => m[1] ?? (m[2] as string)).slice(2));
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.match(again.stderr, /^omniqa test: step 1 of addToCart of the run's test is planned and recorded anew, with no reviewer asked \(--rerecord\)\n/m);
+    assert.deepEqual((await calls()).slice(then), ["executor", "executor"], "the step is planned as on a first run, and no reviewer is asked");
+    assert.doesNotMatch(again.stdout, /has no step/, "the step it names is there");
+    assert.match(flat(again.stdout), / re-recorded step 1 of addToCart on desktop after 2 model calls \(--rerecord: no reviewer was asked\) - click button "Add to cart" \+ click button "Add to basket" /);
+    // The other test calls the same function: it replays what the first one's run recorded anew.
+    const both = await run(spec);
+    assert.equal(both.code, 0, both.stdout + both.stderr);
+    assert.equal((await calls()).length, then + 2);
+    // A number the function has no step for records nothing, and the run says so.
+    const none = await run(spec, "--grep", " shop-1: ", "--rerecord", "addToCart:9");
+    assert.equal(none.code, 0, none.stdout + none.stderr);
+    assert.match(flat(none.stdout), / note --rerecord addToCart:9: the test has no step 9 of addToCart, so nothing was recorded anew /);
+
+    // A name no steps file has is said with the names there are, and a name two files have with both files.
+    await writeFile(join(dir, spec), STEPS_SPEC.replace("agent.steps.open(", "agent.steps.opens("));
+    const unknown = await run(spec, "--grep", " shop-2: ");
+    assert.equal(unknown.code, 1, unknown.stdout + unknown.stderr);
+    assert.match(flat(unknown.stdout), /Error: omniqa: agent\.steps\.opens: no steps file of tests\/steps has a function of that name; they have addToCart and open /);
+    // A steps function takes what a test takes first, and the values of its call after that.
+    await writeFile(join(dir, "tests", "steps", "checkout.ts"), "export async function opens(agent, what) {}\n");
+    const unhanded = await run(spec, "--grep", " shop-2: ");
+    assert.equal(unhanded.code, 1, unhanded.stdout + unhanded.stderr);
+    assert.match(flat(unhanded.stdout), /Error: omniqa: agent\.steps\.opens \(tests\/steps\/checkout\.ts\): a steps function's first argument is what a test's is, an object destructuring pattern as in \{ agent \}; the values of its call come after it /);
+    await writeFile(join(dir, "tests", "steps", "checkout.ts"), "export async function open() {}\n");
+    const twice = await run(spec, "--grep", " shop-1: ");
+    assert.equal(twice.code, 1, twice.stdout + twice.stderr);
+    assert.match(flat(twice.stdout), /Error: omniqa: two steps functions are named open, in tests\/steps\/cart\.ts and in tests\/steps\/checkout\.ts: agent\.steps\.open\(\) would be either, so one of them takes another name /);
+    assert.equal((await calls()).length, then + 2, "neither asked a model");
+  } finally {
+    html = SHOP;
+    await rm(join(dir, "tests", "steps"), { recursive: true, force: true });
+    await rm(join(dir, "tests", "__recordings__", "dev"), { recursive: true, force: true });
+    await rm(join(dir, "report"), { recursive: true, force: true });
+    for (const name of ["stepsfile.e2e.ts", "unsure-models.ts", "__recordings__/stepsfile.json"]) await rm(join(dir, "tests", name), { force: true });
   }
 });
 
