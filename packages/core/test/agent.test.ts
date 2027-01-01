@@ -96,13 +96,13 @@ const recorded = (name: string, reaction: Reaction | null = "screen"): Record<st
   t: { [KEY]: { intent: INTENT, actions: [{ verb: "click", targets: [{ kind: "text", value: name }], fingerprint: { tag: "button", text: name }, ...(reaction === null ? {} : { reaction }) }] } },
 });
 
-function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; waitTimeout?: number; workTimeout?: number; waiting?: AgentOptions["waiting"]; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean; firstRun?: boolean }) {
+function agentWith(opts: { pages: Snapshot[]; script?: Partial<Record<Role, unknown[]>>; data?: Record<string, Record<string, Entry>>; explore?: boolean; replay?: boolean; tier?: "production" | "dev"; environment?: string; heal?: boolean; stepBudget?: number; missTimeout?: number; settleTimeout?: number; waitTimeout?: number; workTimeout?: number; waiting?: AgentOptions["waiting"]; engine?: Engine; search?: Search; memory?: Memory; product?: string; instructions?: string; deny?: string[]; project?: string; mutations?: boolean; platform?: DevicePlatform; unsupported?: Partial<Record<Verb, string>>; browser?: string; redact?: (text: string) => string; maxImageEdge?: number; scale?: number; owns?: boolean; firstRun?: boolean; rerecord?: number[] }) {
   const { engine, performed, replayed, edges } = opts.engine === undefined ? fakeEngine(opts.pages, opts.scale) : { engine: opts.engine, performed: [], replayed: [], edges: [] };
   const { models, calls } = fakeModels(opts.script ?? {});
   const { store, data } = memoryStore(opts.data);
   if (opts.owns === false) store.owns = () => false;
   const reports: string[] = [];
-  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, waitTimeout: opts.waitTimeout, workTimeout: opts.workTimeout, waiting: opts.waiting, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge, firstRun: opts.firstRun });
+  const agent = createAgent({ engine, models, store, title: "t", environment: opts.environment ?? "staging", tier: opts.tier, explore: opts.explore ?? true, replay: opts.replay, heal: opts.heal, stepBudget: opts.stepBudget, missTimeout: opts.missTimeout ?? 0, settleTimeout: opts.settleTimeout, waitTimeout: opts.waitTimeout, workTimeout: opts.workTimeout, waiting: opts.waiting, report: (m) => reports.push(m), search: opts.search, memory: opts.memory, product: opts.product, instructions: opts.instructions, deny: opts.deny, project: opts.project, mutations: opts.mutations, platform: opts.platform, unsupported: opts.unsupported, browser: opts.browser, redact: opts.redact, maxImageEdge: opts.maxImageEdge, firstRun: opts.firstRun, rerecord: opts.rerecord });
   return { agent, performed, replayed, calls, data, reports, edges };
 }
 
@@ -380,6 +380,44 @@ test("an unsure verdict fails and asks for a human", async () => {
     script: { executor: [d("click", "e1"), d("done")], reviewer: [{ verdict: "unsure", reasoning: "could be either" }] },
   });
   await assert.rejects(a.agent.do(INTENT), /needs human review at step 1.*could be either/);
+});
+
+test("a step a person names is recorded anew (--rerecord): planned from its words as on the test's first run, with no reviewer asked and where exploring is off, and what it did is its recording; an assert so named is verified anew; no other step is touched", async () => {
+  // Seen on a real product: a button recorded as the first of two, on a page that has one now. The executor pressed it, the reviewer
+  // was unsure, and the run ended on `needs human review`: a person who saw that the product was right had a recording file to edit.
+  const renamed = (): Snapshot[] => [page([el("e1", "button", "Add to basket")]), page([], "Basket: 1 item")];
+  const named = agentWith({ pages: renamed(), data: recorded("Add to cart"), explore: false, rerecord: [1], script: { executor: [d("click", "e1"), d("done")] } });
+  await named.agent.do(INTENT);
+  assert.deepEqual([named.calls.map((call) => call.role), named.replayed], [["executor", "executor"], []], "no reviewer, and nothing of the old recording is tried");
+  assert.doesNotMatch(named.calls[0]!.request.prompt, /Add to cart/, "planned from the step's words: the old recording is not the executor's to follow");
+  assert.deepEqual(named.data, recorded("Add to basket"));
+  assert.deepEqual(named.reports, ['omniqa: re-recorded step 1 ("add the product to the cart") after 2 model calls (--rerecord: no reviewer was asked)\n  - click text "Add to cart"\n  + click text "Add to basket"']);
+  // A plan that does not get the step done records nothing, and fails as any step does.
+  const stuck = agentWith({ pages: renamed(), data: recorded("Add to cart"), rerecord: [1], script: { executor: [d("blocked", "", "", "there is no such button")] } });
+  await assert.rejects(stuck.agent.do(INTENT), /^Error: blocked at step 1 /);
+  assert.deepEqual(stuck.data, recorded("Add to cart"));
+  // One that has no recording yet is recorded as on any first run, and says so.
+  const first = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], explore: false, rerecord: [1], script: { executor: [d("click", "e1"), d("done")] } });
+  await first.agent.do(INTENT);
+  assert.deepEqual([first.data, first.reports], [recorded("Add to cart"), ['omniqa: recorded step 1 ("add the product to the cart"): 2 model calls']]);
+  // An assert so named is verified as on the test's first run, and its evidence takes the old one's place.
+  const CLAIM = "the cart shows one item";
+  const proven = (evidence: string) => ({ t: { ...recorded("Add to cart").t, [stepKey(1, CLAIM)]: { claim: CLAIM, evidence } } });
+  const again = agentWith({ pages: [cartPage, page([], "Basket: 1 item")], data: proven("Cart: 1 item"), explore: false, rerecord: [2], script: { executor: [{ holds: true, evidence: "Basket: 1 item", reasoning: "shown" }] } });
+  await again.agent.do(INTENT);
+  await again.agent.assert(CLAIM);
+  assert.deepEqual([again.data, again.replayed.length], [proven("Basket: 1 item"), 1], "the step before it replays");
+  assert.deepEqual(again.reports, ['omniqa: re-recorded step 2 ("the cart shows one item"): evidence "Cart: 1 item" -> "Basket: 1 item" (--rerecord: shown; 1 model call)']);
+  // A claim that does not hold fails, and what was recorded stays.
+  const wrong = agentWith({ pages: [cartPage, page([], "Basket: 1 item")], data: proven("Cart: 1 item"), explore: false, rerecord: [2], script: { executor: [{ holds: false, evidence: "", reasoning: "the cart is empty" }] } });
+  await wrong.agent.do(INTENT);
+  await assert.rejects(wrong.agent.assert(CLAIM), /^Error: assertion failed at step 2 .*the cart is empty$/);
+  assert.deepEqual(wrong.data, proven("Cart: 1 item"));
+  // A step that is not named is what it is on any run: it replays, and one without a recording is not planned where exploring is off.
+  const other = agentWith({ pages: [cartPage, page([], "Cart: 1 item")], data: recorded("Add to cart"), explore: false, rerecord: [3] });
+  await other.agent.do(INTENT);
+  assert.deepEqual([other.calls.length, other.replayed.length, other.reports], [0, 1, []]);
+  await assert.rejects(other.agent.do("open the cart"), /^Error: no recording for step 2 .* exploration is off/);
 });
 
 test("the engine is given the step's words with every action it does: planned first, replayed, and planned again after a miss", async () => {
