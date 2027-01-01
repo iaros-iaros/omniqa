@@ -26,6 +26,8 @@ export interface TestFlags {
   replay?: boolean;
   /** --max-calls: the run's model calls stop at this many; the tests that would make more are skipped at their next call and listed. */
   maxCalls?: number;
+  /** --rerecord: the steps, by their numbers as a failure says them, that the run's one test plans and records anew with no reviewer asked. */
+  rerecord?: number[];
   /** `dev` or `prod` as a word, or --tier: the run is on the first environment of that tier unless --env names one of it, and takes that tier's tests (its folder, and the files outside both). */
   tier?: Tier;
   /** The word `visual`: the run takes the visual tests. */
@@ -308,6 +310,10 @@ export function parseTestArgs(args: string[]): TestFlags {
       const value = inline ?? args[++i];
       if (value === undefined || !/^\d+$/.test(value)) throw new Error("--max-calls needs a whole number of model calls");
       flags.maxCalls = Number(value);
+    } else if (flag === "--rerecord") {
+      const value = inline ?? args[++i];
+      if (value === undefined || !/^[1-9]\d*(,[1-9]\d*)*$/.test(value)) throw new Error("--rerecord needs the number of a step as a failure says it, as in --rerecord 15 (several: 15,17)");
+      flags.rerecord = value.split(",").map(Number);
     } else if (flag === "--tier") {
       const value = tierOf(inline ?? args[++i]);
       if (value === undefined) throw new Error(`--tier must be ${TIERS.join(" or ")}`);
@@ -358,12 +364,13 @@ export function dotenv(cwd: string): Record<string, string | undefined> {
 }
 
 /** The process environment for a run: .env, then the real environment, then the OMNIQA_* variables the runner reads. */
-export function runEnv(cwd: string, flags: Pick<TestFlags, "env" | "heal" | "allowExplore" | "replay">): NodeJS.ProcessEnv {
+export function runEnv(cwd: string, flags: Pick<TestFlags, "env" | "heal" | "allowExplore" | "replay" | "rerecord">): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...dotenv(cwd), ...process.env };
   if (flags.env !== undefined) env.OMNIQA_ENV = flags.env;
   if (flags.heal) env.OMNIQA_HEAL = "1";
   if (flags.allowExplore !== undefined) env.OMNIQA_ALLOW_EXPLORE = flags.allowExplore;
   if (flags.replay !== undefined) env.OMNIQA_REPLAY = flags.replay ? "1" : "0";
+  if (flags.rerecord !== undefined) env.OMNIQA_RERECORD = flags.rerecord.join(",");
   return env;
 }
 
@@ -494,6 +501,9 @@ const USAGE = `omniqa test [dev|prod] [e2e|api|visual]... [@tag]... [files or di
                           cached where they do not say
   --heal                  Plan a step again when its recording no longer holds, also where the environment's explore is off
   --allow-explore <env>   Let the models plan steps on this environment for this run, whatever its explore says
+  --rerecord <step>       Plan this step of the run's one test from its words and record what it did, with no reviewer
+                          asked and also where explore is off (several: 15,17). For a step that needs human review
+                          and did what its words say: its failure prints the command
   --max-calls <n>         Stop the run's model calls at n: the tests that would make more are skipped and listed
   --persist, --no-persist Commit what the run healed and recorded, or not (default: in CI only)
   --scheduled             Persist through a pull request
@@ -583,6 +593,7 @@ async function runKinds(cwd: string, flags: TestFlags, env: NodeJS.ProcessEnv): 
   const added = accountsOwed(cwd, await readState(cwd)).plan;
   if (added.length > 0) process.stderr.write(`omniqa test: ${addedLine(added)}: run omniqa init\n`);
   if (flags.allowExplore !== undefined) process.stderr.write(`omniqa test: exploration enabled on ${JSON.stringify(flags.allowExplore)} for this run (--allow-explore)\n`);
+  if (flags.rerecord !== undefined) process.stderr.write(`omniqa test: step ${flags.rerecord.join(" and step ")} of the run's test is planned and recorded anew, with no reviewer asked (--rerecord)\n`);
   const persistOn = flags.persist ?? inCi(env);
   if (persistOn) {
     env.OMNIQA_HEAL_LOG = join(cwd, HEAL_LOG);

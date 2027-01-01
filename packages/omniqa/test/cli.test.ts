@@ -58,7 +58,7 @@ test("every command answers --help with its own usage, exit 0, and does nothing 
   assert.equal(existsSync(join(dir, "test-results")), false, "omniqa test --help ran nothing");
   // What omniqa test's own help names: its flags, then the runner's.
   const help = (await runCli(["test", "--help"], dir)).stdout;
-  for (const flag of ["--env", "--tier", "--heal", "--allow-explore", "--replay", "--no-replay", "--max-calls", "--persist", "--no-persist", "--scheduled", "--project", "--grep", "--grep-invert", "--workers", "--retries", "--repeat-each", "--timeout", "--reporter", "--shard", "--max-failures", "-x", "--screenshot", "--headed", "--debug", "--list"]) assert.ok(help.includes(flag), `omniqa test --help names ${flag}`);
+  for (const flag of ["--env", "--tier", "--heal", "--allow-explore", "--rerecord", "--replay", "--no-replay", "--max-calls", "--persist", "--no-persist", "--scheduled", "--project", "--grep", "--grep-invert", "--workers", "--retries", "--repeat-each", "--timeout", "--reporter", "--shard", "--max-failures", "-x", "--screenshot", "--headed", "--debug", "--list"]) assert.ok(help.includes(flag), `omniqa test --help names ${flag}`);
   // omniqa index takes no argument: a mistyped flag is said, not ignored.
   const bogus = await runCli(["index", "--bogus"], dir);
   assert.deepEqual([bogus.code, bogus.stderr], [1, "omniqa index: takes no argument (--bogus); omniqa index --help\n"]);
@@ -228,6 +228,15 @@ test("omniqa test --env nope fails naming the environment", async () => {
   const r = await runCli(["test", "--env", "nope"], dir);
   assert.equal(r.code, 1);
   assert.match(r.stdout + r.stderr, /unknown environment "nope"/);
+});
+
+test("omniqa test --rerecord takes the numbers of the steps to record anew, as a failure says them, and the run's test processes are told", () => {
+  assert.deepEqual(parseTestArgs(["tests/x.e2e.ts", "--rerecord", "15"]), { heal: false, scheduled: false, visual: false, rerecord: [15], rest: ["tests/x.e2e.ts"] });
+  assert.deepEqual(parseTestArgs(["--rerecord=15,17", "tests/x.e2e.ts"]).rerecord, [15, 17]);
+  for (const bad of ["0", "x", "1.5", "-2", "15,", ""]) assert.throws(() => parseTestArgs(["--rerecord", bad]), /^Error: --rerecord needs the number of a step as a failure says it, as in --rerecord 15 \(several: 15,17\)$/, bad);
+  assert.throws(() => parseTestArgs(["--rerecord"]), /--rerecord needs the number of a step/);
+  assert.equal(runEnv(tmpdir(), { heal: false, rerecord: [15, 17] }).OMNIQA_RERECORD, "15,17");
+  assert.equal(parseTestArgs(["tests/x.e2e.ts"]).rerecord, undefined);
 });
 
 test("omniqa test --allow-explore logs the override and --heal passes", async () => {

@@ -52,6 +52,8 @@ export interface OmniqaUse {
   heal: boolean;
   /** OMNIQA_FIRST_RUN, the writer's own switch: the test's first run on a device. One other than the device its case was walked on records its own actions where that one's do not fit, and each has what an assert that waits recorded as appeared looked at once. */
   firstRun: boolean;
+  /** --rerecord (OMNIQA_RERECORD): the steps the run's one test plans and records anew, by their numbers. Absent where none is named. */
+  rerecord?: number[];
   /** Set per device project by projectOptions(). */
   device?: DeviceUse;
   stepBudget?: number;
@@ -98,9 +100,10 @@ export function selectRunEnvironment(rootDir: string, env: Record<string, string
   };
 }
 
-/** What every project of a run shares: the config's models and test id, the selected environment, --heal, the writer's first run on a further device. */
+/** What every project of a run shares: the config's models and test id, the selected environment, --heal, --rerecord's steps, the writer's first run on a further device. */
 export function runtimeOptions(config: OmniqaConfig, env: Record<string, string | undefined>, rootDir: string): OmniqaUse {
-  return { testIdAttribute: config.testIdAttribute, models: config.models, defaultProject: config.projects[0]?.name ?? "desktop", heal: env.OMNIQA_HEAL === "1", firstRun: env.OMNIQA_FIRST_RUN === "1", ...selectRunEnvironment(rootDir, env) };
+  const rerecord = (env.OMNIQA_RERECORD ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  return { testIdAttribute: config.testIdAttribute, models: config.models, defaultProject: config.projects[0]?.name ?? "desktop", heal: env.OMNIQA_HEAL === "1", firstRun: env.OMNIQA_FIRST_RUN === "1", ...(rerecord.length === 0 ? {} : { rerecord }), ...selectRunEnvironment(rootDir, env) };
 }
 
 /**

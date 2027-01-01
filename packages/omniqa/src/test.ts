@@ -9,7 +9,7 @@ import { contextOptionsFor, createWebEngine, expectLogin, fillCode, fillWho, hos
 import { createAdmin, type Admin } from "./admin.ts";
 import { authFile, heardApi, parseSignUp, quoteAnswer, readOnlyApi, signInRequests, signUpRefusal, signUpWith, tearDown, type Teardown } from "./auth.ts";
 import { browserFor, defaultRetries, grepPattern, posix, webContextOptions, type DeviceUse, type OmniqaUse } from "./devices.ts";
-import { createFilm, type Film } from "./film.ts";
+import { createFilm, STEP, type Film } from "./film.ts";
 import { createMail, MAIL_WAIT, type Mail, type MailPage } from "./mail.ts";
 
 export type { Mail };
@@ -97,7 +97,7 @@ const tell = (message: Message): void => {
 };
 
 /** The file's tests in the order they were declared: the process runs them one after another once the file has loaded. `only`: test.only, or a test of a describe.only block. */
-const declared: { title: string; only: boolean; run: (id: number) => Promise<void> }[] = [];
+const declared: { title: string; titlePath: string[]; only: boolean; /** Declared skipped: it takes no step. */ skipped: boolean; run: (id: number) => Promise<void> }[] = [];
 
 /** Per-file state (one process per file): test.use() options (the context's, e.g. viewport or locale, go to newContext), the describe titles and tags around a test(), a skip declared at file or block level, the hooks, and the browser the file's tests share. */
 const uses: { models?: Models; deviceClient?: DeviceClient; context?: ContextOptions; timeout?: number; skip?: { reason: string; depth: number } } = {};
@@ -532,6 +532,8 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       // A device's screen for a frame no action brings; a web test's is its page's, which the page fixture gave.
       if (device !== undefined && options().screenshot !== "off") made.snap = async () => ({ data: (await (device as DeviceEngine).screenshot(960)).png, type: "image/png", scale: 1 });
     }
+    /** The steps that reported themselves: one that --rerecord names does, whatever it recorded. */
+    const reached = new Set<number>();
     const agent = createAgent({
       engine,
       models: counted,
@@ -544,11 +546,14 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
       replay: replays(environment, project.project, testGroup(info.tags)),
       heal: omniqa.heal,
       firstRun: omniqa.firstRun,
+      rerecord: omniqa.rerecord,
       deny: environment.deny,
       mutations: environment.mutations,
       stepBudget: omniqa.stepBudget,
       waiting: offTheClock,
       report: (message) => {
+        const at = STEP.exec(message);
+        if (at !== null) reached.add(Number(at[2]));
         note(info, message);
         // omniqa test --persist reads the heals, the steps explored on production, the steps converted from an earlier version's recording and the ones whose recordings moved with a test changed by hand back after the run: they become the commit message or the pull request body.
         if (healLog !== undefined && /^omniqa: (healed|re-verified|explored on production|converted|moved) /.test(message)) {
@@ -570,6 +575,8 @@ const FIXTURES: Record<string, (s: Scope, info: TestInfo) => Promise<unknown>> =
     agents.set(info, agent);
     if (device !== undefined) await device.open();
     s.cleanup(async () => {
+      // A number the test has no step for recorded nothing: said, since a run that passed looks no different for it.
+      for (const n of omniqa.rerecord ?? []) if (info.status === "passed" && !reached.has(n)) note(info, `omniqa: --rerecord ${n}: the test has no step ${n}, so nothing was recorded anew`);
       if (device !== undefined) {
         if (info.status !== info.expectedStatus) {
           const path = info.outputPath("screenshot.png");
@@ -826,6 +833,13 @@ async function attempts(id: number, title: string, titlePath: string[], tags: st
     // test, whose verifier had been asked, at "Model calls 0".
     const calls = counts.get(info)?.() ?? 0;
     if (calls > 0) info.annotations.push({ type: "omniqa-calls", description: String(calls) });
+    // A reviewer that could not say whether the product changed leaves the step to a person. Where the step did what its words
+    // say, the recording is what is old: the command that records it anew, for this test alone on this device and environment.
+    const unsure = error === undefined ? null : /^(?:\w*Error: )?needs human review at step (\d+) /.exec(errorText(error));
+    if (unsure !== null) {
+      const environment = o.omniqa.environment === undefined ? "" : ` --env ${word(o.omniqa.environment.name)}`;
+      note(info, `omniqa: where step ${unsure[1]} did what its words say, this records it as it is done now, with no reviewer asked:\nomniqa test ${word(posix(relative(o.rootDir, file)))}${environment} --project ${word(o.project)} --grep ${grepOf(titlePath)} --rerecord ${unsure[1]}`);
+    }
     // A passed test leaves no empty directory behind.
     try {
       if (readdirSync(info.outputDir).length === 0) rmdirSync(info.outputDir);
@@ -863,6 +877,18 @@ function writeFilm(o: RunOptions, info: TestInfo, repeat: number): void {
   }
 }
 
+/** A text as one word of a shell command: in single quotes where it is more than letters, digits and the marks a path has. */
+const word = (text: string): string => (/^[\w./@:-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
+
+/**
+ * The --grep that takes one test, as a word of a shell command: its case id where its title starts with one (`shop-1: …`), with
+ * the space a title follows in what a grep reads, so that `auth-1` is not `admin-auth-1`; else its titles, letter for letter.
+ */
+function grepOf(titlePath: string[]): string {
+  const id = /^([\w.@-]+): /.exec(titlePath.at(-1) ?? "")?.[1];
+  return `'${(id === undefined ? titlePath.join(" ") : ` ${id}: `).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("'", "'\\''")}'`;
+}
+
 /** A test declared skipped (test.skip(title, fn), test.fixme, a skip at file or block level): one skipped record, no fixtures. */
 function skipped(id: number, title: string, titlePath: string[], reason: string): void {
   const record: AttemptRecord = { file: specFile, title, titlePath, project: options().project, retry: 0, status: "skipped", durationMs: 0, annotations: [{ type: "skip", description: reason }], attachments: [] };
@@ -876,6 +902,15 @@ function skipped(id: number, title: string, titlePath: string[], reason: string)
  */
 async function runDeclared(): Promise<void> {
   const o = options();
+  // A step recorded anew (--rerecord) is judged by nobody, so it is the step of one test, the one its person named: a file with
+  // five tests had the step of each planned and recorded. Refused before any test runs; the runner refuses more than one file.
+  const taken = declared.filter((test) => !test.skipped && (!o.only || test.only));
+  if (o.omniqa.rerecord !== undefined && taken.length > 1) {
+    const refusal = new Error(`--rerecord records a step of one test, and this run takes ${taken.length} of ${posix(relative(o.rootDir, specFile))}: name the one with --grep, as in --grep ${grepOf((taken[0] as (typeof taken)[number]).titlePath)}`);
+    // The process says an error by its stack, and this one is a refusal: its line alone.
+    refusal.stack = `Error: ${refusal.message}`;
+    throw refusal;
+  }
   try {
     for (const [id, test] of declared.entries()) {
       if (o.only && !test.only) continue;
@@ -921,7 +956,7 @@ function register(title: string, opts: TestOptions, body: Body, mark: { skip?: s
   }
   const skip = uses.skip?.reason ?? mark.skip;
   // The attempts' deadline bounds every phase (test.setTimeout moves it), so a stuck action settles when the context closes.
-  for (let i = 0; i < o.repeatEach; i++) declared.push({ title, only: mark.only === true, run: skip === undefined ? (id) => attempts(id, title, titlePath, tags, body, i) : async (id) => skipped(id, title, titlePath, skip) });
+  for (let i = 0; i < o.repeatEach; i++) declared.push({ title, titlePath, only: mark.only === true, skipped: skip !== undefined, run: skip === undefined ? (id) => attempts(id, title, titlePath, tags, body, i) : async (id) => skipped(id, title, titlePath, skip) });
 }
 
 function testFn(title: string, a?: TestOptions | Body, b?: Body): void {

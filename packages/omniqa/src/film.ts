@@ -8,7 +8,7 @@ import type { Act, Agent, Picture } from "@omniqa/core";
  */
 
 /** A step as the agent reports it: `omniqa: planned step 2 ("click \"Add\"") on desktop: 2 model calls`. The verb, the number, the step's words. */
-export const STEP = /^omniqa: (planned|verified|re-verified|healed|recorded the reactions of|recorded|converted) step (\d+) \("((?:[^"\\]|\\.)*)"\)/;
+export const STEP = /^omniqa: (planned|verified|re-verified|healed|re-recorded|recorded the reactions of|recorded|converted) step (\d+) \("((?:[^"\\]|\\.)*)"\)/;
 
 export interface Frame {
   /** The step the frame is of; none for the page as a test ended outside its steps. */
