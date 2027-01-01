@@ -125,6 +125,8 @@ const KERNEL_DEFAULTS: Record<string, unknown> = {
   "fix-test": { decision: "unsure", reasoning: "unscripted", steps: [] },
   // The plan stage's look for test accounts in the documents: unscripted, it finds none.
   "find-accounts": { accounts: [] },
+  // The name of a new steps function: unscripted, it gives none, and the function is named by its first step.
+  "name-steps": { name: "" },
   // The plan stage's read of a test repository whole: unscripted, it ends with no report, and writes nothing.
   "read-tests": { tool: "", args: "{}", done: true, output: "unscripted" },
   // The plan stage's port of the team's admin helper: unscripted, it ends without a draft, and no file is written.
@@ -183,7 +185,7 @@ function withPoint(answer: unknown, schema: { properties?: Record<string, unknow
   return { ...d, x: at?.x ?? -1, y: at?.y ?? -1 };
 }
 
-const ROLE_BY_SYSTEM: [RegExp, string][] = [[/^You write end-to-end tests/, "writer"], [/^You verify a claim/, "verifier"], [/^You review a self-healing/, "reviewer"], [/^You answer a question/, "ask"], [/^You operate a web page/, "executor"], [/^# QA agent/, "chat"], [/^# Review an answer/, "review-answer"], [/^# Test plan/, "planner"], [/^# Review a test plan/, "review-plan"], [/^# Knowledge creator/, "knowledge"], [/^# Review knowledge/, "review-knowledge"], [/^You write the overview/, "overview"], [/^# Write tests/, "write-tests"], [/^# Review tests/, "review-tests"], [/^# Fix a test/, "fix-test"], [/^You find the test accounts/, "find-accounts"], [/^# Read the team's tests/, "read-tests"], [/^# Port the admin helper/, "port-admin"], [/^You are a Senior QA Engineer/, "visual"], [/^You are a precise visual inspector/, "visual-probe"], [/^You annotate a visual comparison/, "visual-notes"]];
+const ROLE_BY_SYSTEM: [RegExp, string][] = [[/^You write end-to-end tests/, "writer"], [/^You verify a claim/, "verifier"], [/^You review a self-healing/, "reviewer"], [/^You answer a question/, "ask"], [/^You operate a web page/, "executor"], [/^# QA agent/, "chat"], [/^# Review an answer/, "review-answer"], [/^# Test plan/, "planner"], [/^# Review a test plan/, "review-plan"], [/^# Knowledge creator/, "knowledge"], [/^# Review knowledge/, "review-knowledge"], [/^You write the overview/, "overview"], [/^# Write tests/, "write-tests"], [/^# Review tests/, "review-tests"], [/^# Fix a test/, "fix-test"], [/^You find the test accounts/, "find-accounts"], [/^You name a steps function/, "name-steps"], [/^# Read the team's tests/, "read-tests"], [/^# Port the admin helper/, "port-admin"], [/^You are a Senior QA Engineer/, "visual"], [/^You are a precise visual inspector/, "visual-probe"], [/^You annotate a visual comparison/, "visual-notes"]];
 
 type Part = { type: string; text?: string; image_url?: { url: string } };
 
