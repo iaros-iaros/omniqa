@@ -86,6 +86,22 @@ async function enter(frame: FrameLike, hole: Hole): Promise<FrameLike | null> {
   return at;
 }
 
+/**
+ * All a page says, whatever of it the screen shows: its document and the frames of its own origin as the script reads them
+ * without the screen's limit, so the rows and the words that are scrolled away too. Its rows are numbered for this read alone:
+ * what a model is shown, and what is acted on, is `takeSnapshot`'s. A page on its way elsewhere is not waited for: the asker
+ * goes by the screen then.
+ * ponytail: the first 60 000 characters and 2000 rows (vendor/snapshot.js), nothing of a frame of another origin (each is a
+ * question of its own, and a busy one takes `FRAME_WAIT`), and what no scroll brings to the screen (a closed menu beside it)
+ * counts as scrolled away. Each frame asked as `read` asks it, if a result is ever looked for in one that is below the screen.
+ */
+export async function takeWhole(page: PageLike): Promise<WebSnapshot> {
+  const raw = (await page.mainFrame().evaluate(snapshot, true)) as (Read & { holes?: Hole[] }) | null;
+  if (raw === null) throw new Error("omniqa: the page has no document body; is it still navigating?");
+  const { holes: _, ...all } = raw;
+  return { ...all, canScrollDown: false, canScrollUp: false };
+}
+
 /** How long a page on its way to another document has to show that one's body, in ms. */
 const NEXT_DOCUMENT = 5_000;
 
