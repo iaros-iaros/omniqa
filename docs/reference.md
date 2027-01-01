@@ -2381,7 +2381,11 @@ recorded anew.
   go with the step and come back with its result (a line that says `Saved` again once the saving is over) are waited for
   as ever, and so is a quote of which one line is new. So a product that answers in the words of the run before costs a
   look of the model on every run: claim what the page says only once the result is there.
-  What counts as shown is what was in view: an earlier result that the step scrolls into view still passes for the new one.
+  On such a first run the page before the step is all of it, scrolled away or not: on a phone, a gallery with the clip of
+  the run before begins below the screen when the step's button is pressed, and a look that quotes that clip once the
+  screen shows it found no result. A new block where the verifier points is the result, whatever the page says elsewhere.
+  For recorded words, what counts as shown is what was in view: an earlier result that the step scrolls into view still
+  passes for the new one on a replay.
   A native app, where nothing is counted, and an assert that follows a fixture go by the words alone.
 - A result can be a new block on the desktop and be drawn in place on the phone. Where a test's first run on
   [another device](#the-devices-of-a-test) finds no new block, the quote is recorded as that device's own evidence.
