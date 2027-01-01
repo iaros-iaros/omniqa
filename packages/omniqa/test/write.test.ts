@@ -13,7 +13,7 @@ import { requestApi } from "@omniqa/browser";
 import { parseSignUp, signUpWith, tearDown, type SignUpSpec } from "../src/auth.ts";
 import { accountsOwed } from "../src/accounts.ts";
 import { loadSkill } from "../src/skills.ts";
-import { accountsLine, captureApi, caseFacts, caseGrep, createWriter, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, recordedStepLines, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, type TestStep, writingEnvironment } from "../src/writer.ts";
+import { accountsLine, captureApi, caseFacts, caseGrep, createWriter, firstRunStop, checkSteps, checkSyntax, citedKnowledge, findTest, groupTests, loginPrelude, navigatedStep, otherCase, parseAuth, readOnlyViolation, recordedStepLines, removeTest, remarkTest, renderApiTest, retagTest, renderAuth, renderE2eTest, selectCases, unselected, selfDeletion, suiteFile, unstableValue, upsertTest, withTags, writeBlock, type LoginSpec, type TestStep, writingEnvironment } from "../src/writer.ts";
 import { runEnv } from "../src/commands/test.ts";
 import { grepPattern } from "../src/devices.ts";
 import { unreachableStop, writeCases } from "../src/commands/write.ts";
@@ -778,6 +778,44 @@ test("a test's reviewer is told what the case's earlier rounds sent back, round 
     assert.equal(failed.code, 0, failed.stdout + failed.stderr);
     assert.match(failed.stdout, /\n  shop-2 round 1: [^\n]*; first run failed [^\n]*\n  shop-2 round 2: [^\n]*reviewer approve — fine\n/);
     assert.doesNotMatch(models.lastPrompt("review-tests"), /sent back/);
+  } finally {
+    await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
+  }
+});
+
+test("the writer and the reviewer of a case are shown the approved tests of its group, each with its steps, and a case without a tag is shown none", async () => {
+  // Seen on a real product: two tests of one flow, worded apart by the writer, recorded the flow's steps each its own way, and one passed where the other did not.
+  const files = [join(project, "tests", "dev", "e2e", "shop.e2e.ts"), join(project, "tests", "__recordings__", "dev", "e2e", "shop.json"), join(project, "tests", "plan.md"), join(project, ".omniqa", "state.json")];
+  const kept = await Promise.all(files.map((f) => readFile(f, "utf8")));
+  const link = [{ kind: "goto", value: "/" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "about us is shown" }];
+  const SHOWN = /\nApproved tests of this case's group \(@shop\)[^\n]*\ntests\/dev\/e2e\/shop\.e2e\.ts › shop-1: A guest adds a widget to the cart\n  await page\.goto\("\/"\);\n  await agent\.do\(/;
+  try {
+    // Untagged, as the plan is: nothing of another test is in either prompt.
+    models.script("write-tests", [...SESSION('click "About"', "about us is shown"), decide("write_test", { steps: link }), done("w1")]);
+    models.script("review-tests", [approve]);
+    assert.equal((await runCli(["write", "--case", "shop-2"], project)).code, 0);
+    assert.doesNotMatch(models.lastPrompt("write-tests") + models.lastPrompt("review-tests"), /Approved tests of this case's group/);
+    // The two cases in one group: the second is written with the first's steps before it, and judged with them.
+    const plan = await planOnDisk();
+    for (const one of plan.suites[0]!.cases.slice(0, 2)) one.tags = ["@shop"];
+    await writePlan(join(project, "tests", "plan.md"), plan);
+    // A hand has typed an account's value into the approved test since: neither model is shown it.
+    const source = await readFile(files[0] as string, "utf8");
+    await writeFile(files[0] as string, source.replace(/(test\("shop-1: [^\n]*\n  await page\.goto\("\/"\);\n)/, '$1  await agent.do("type a@b.test into the email field");\n'));
+    assert.match(await readFile(files[0] as string, "utf8"), /a@b\.test/);
+    models.script("write-tests", [...SESSION('click "About"', "about us is shown"), decide("write_test", { steps: link }), done("w1"), ...SESSION('click "About"', "about us is shown"), decide("write_test", { steps: link }), done("w2")]);
+    models.script("review-tests", [{ verdict: "revise", feedback: "assert the url too", evidence: "no url check" }, approve]);
+    const r = await runCli(["write", "--case", "shop-2"], project);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(models.lastPrompt("write-tests"), SHOWN);
+    assert.match(models.lastPrompt("review-tests"), SHOWN);
+    for (const prompt of [models.lastPrompt("write-tests"), models.lastPrompt("review-tests")]) {
+      assert.match(prompt, /\n  await agent\.do\("type \[redacted\] into the email field"\);\n/);
+      assert.doesNotMatch(prompt, /a@b\.test/);
+      assert.doesNotMatch(prompt, /› shop-2: /, "its own test is no precedent");
+    }
+    // The facts still end with what the rounds before sent back.
+    assert.match(models.lastPrompt("review-tests"), /\nApproved tests of this case's group \(@shop\)[\s\S]*\nWhat the reviewer sent back in this case's earlier rounds [^\n]*\nround 1: assert the url too$/);
   } finally {
     await Promise.all(files.map((f, i) => writeFile(f, kept[i] as string)));
   }
@@ -2699,4 +2737,46 @@ test("a case that runs on two devices is first-run on each, the writer's own fir
   const one = await runCli(["write", "--case", "shop-2", "--project", "desktop"], own);
   assert.match(one.stdout, /^write: 1 case on staging \(desktop\); budget 480 model calls\n  shop-2 round 1: [^\n]+; first run passed \(0 model calls\); reviewer approve — fine\nshop-2: written /, one.stdout + one.stderr);
   assert.deepEqual([await ran("omniqa-write-shop-2"), existsSync(join(own, "test-results", "omniqa-write-shop-2-mobile.json"))], [["desktop expected"], false]);
+});
+
+/** A test's block as the writer leaves it in a file, its steps given as lines. */
+const blockOf = (one: PlanCase, steps: string[], mark = "test") => [`${mark}(${JSON.stringify(testTitle(one))}, { tag: ${JSON.stringify(one.tags)} }, async ({ page, agent }) => {`, ...steps.map((line) => `  ${line}`), "});", ""].join("\n");
+
+/** A case of a plan's draft in a group. */
+const grouped = (title: string, tags: string[], type: "e2e" | "api" = "e2e") => ({ title, type, priority: "P1" as const, tier: "dev" as const, tags, mutating: false, preconditions: "", knowledge: ["crawl/home.md › Page"], routes: ["/"] });
+
+test("the approved tests of a case's group, as the writer and the reviewer of a new test are shown them: each written test of the group by its file and title, its steps as they stand in its file; never the case's own test, a test.fixme, a draft of a case that is not written, another group's test or an api test, and whole tests only", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omniqa-group-"));
+  const plan = buildPlan({ suites: [
+    { slug: "shop", title: "Shop", cases: [grouped("A guest adds a widget", ["@cart"]), grouped("A guest empties the cart", ["@cart", "@smoke"]), grouped("A guest pays", ["@cart"]), grouped("A guest reads about us", ["@about"]), grouped("A guest saves the cart", ["@cart"]), grouped("A guest shares the cart", ["@cart"]), grouped("A guest sees the shop", []), grouped("A guest reads the footer", [])] },
+    { slug: "api", title: "API", cases: [grouped("GET /api/cart lists the cart", ["@cart"], "api")] },
+  ] }, { product: "Shop", date: "2027-01-01" });
+  const [adds, empties, pays, about, saves, shares, sees, reads] = plan.suites[0]!.cases as [PlanCase, PlanCase, PlanCase, PlanCase, PlanCase, PlanCase, PlanCase, PlanCase];
+  const api = plan.suites[1]!.cases[0]!;
+  // Written, all but one: `shares` is a case a stopped write left a draft of, in its file. `saves` is written by the plan, and a person has marked its test a test.fixme since.
+  for (const written of [adds, empties, pays, about, saves, sees, reads]) Object.assign(written, { status: "written", file: "tests/dev/e2e/shop.e2e.ts" });
+  shares.file = "tests/dev/e2e/shop.e2e.ts";
+  Object.assign(api, { status: "written", file: "tests/dev/api/cart.api.ts" });
+  const [ADD, SEE] = ['await agent.do("click \\"Add to cart\\"");', 'await agent.assert("the cart shows one item");'];
+  await mkdir(join(dir, "tests", "dev", "e2e"), { recursive: true });
+  await mkdir(join(dir, "tests", "dev", "api"), { recursive: true });
+  await writeFile(join(dir, "tests", "dev", "e2e", "shop.e2e.ts"), ['import { test } from "omniqa/test";\n', blockOf(adds, ['await page.goto("/");', ADD, SEE]), blockOf(empties, ['await page.goto("/");', ADD, 'await agent.do("click \\"Empty the cart\\"");']), blockOf(pays, ['await page.goto("/");', ADD]), blockOf(about, ['await page.goto("/about");']), blockOf(saves, ['await page.goto("/");', ADD], "test.fixme"), blockOf(shares, ['await page.goto("/");', ADD]), blockOf(sees, ['await page.goto("/");']), blockOf(reads, ['await page.goto("/");'])].join("\n"));
+  await writeFile(join(dir, "tests", "dev", "api", "cart.api.ts"), ['import { test } from "omniqa/test";\n', blockOf(api, ['await api.get("/api/cart");'])].join("\n"));
+  const SHOWN = ["tests/dev/e2e/shop.e2e.ts › shop-1: A guest adds a widget", '  await page.goto("/");', `  ${ADD}`, `  ${SEE}`, "tests/dev/e2e/shop.e2e.ts › shop-2: A guest empties the cart", '  await page.goto("/");', `  ${ADD}`, '  await agent.do("click \\"Empty the cart\\"");'];
+  const titles = async (one: PlanCase) => (await groupTests(dir, plan, one))?.lines.filter((line) => line.startsWith("tests/")).map((line) => line.split(" › ")[1]);
+  assert.deepEqual(await groupTests(dir, plan, pays), { group: "@cart", lines: SHOWN });
+  // The two that are not approved are shown the three that are, and never their own block.
+  const APPROVED = ["shop-1: A guest adds a widget", "shop-2: A guest empties the cart", "shop-3: A guest pays"];
+  assert.deepEqual([await titles(saves), await titles(shares)], [APPROVED, APPROVED]);
+  // No group (a case without a tag, whatever other tests have none), a group of one, an api case: nothing to show.
+  assert.deepEqual([await groupTests(dir, plan, sees), await groupTests(dir, plan, about), await groupTests(dir, plan, api)], [undefined, undefined, undefined]);
+  // Whole tests within the room there is, the first always, and the rest named without their steps.
+  const MORE = "More approved tests of the group, their steps not shown:";
+  assert.deepEqual(await groupTests(dir, plan, pays, 150), { group: "@cart", lines: [...SHOWN.slice(0, 4), MORE, SHOWN[4]] });
+  assert.deepEqual((await groupTests(dir, plan, saves, 10))?.lines.slice(4), [MORE, SHOWN[4], "tests/dev/e2e/shop.e2e.ts › shop-3: A guest pays"]);
+  // One that fits after one that did not is shown: the room is used.
+  assert.deepEqual((await groupTests(dir, plan, saves, 300))?.lines.filter((line) => !line.startsWith("  ")), [SHOWN[0], "tests/dev/e2e/shop.e2e.ts › shop-3: A guest pays", MORE, SHOWN[4]]);
+  // A written case whose file is gone is left out.
+  await rm(join(dir, "tests", "dev", "e2e", "shop.e2e.ts"));
+  assert.equal(await groupTests(dir, plan, pays), undefined);
 });
