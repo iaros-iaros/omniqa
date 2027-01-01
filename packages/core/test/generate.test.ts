@@ -254,6 +254,13 @@ test("renderFile gives a test with a login step the logIn fixture", () => {
   assert.match(rendered, /test\("guest can add to cart", async \(\{ page, agent \}\) => \{/);
 });
 
+test("renderFile writes the call of a steps function a session ran as one line of its test, which asks for the agent", () => {
+  const called: GeneratedTest = { file: "x", title: "the cart takes a widget", steps: [{ kind: "goto", value: "/" }, { kind: "steps", value: "addToCart" }] };
+  assert.match(renderFile([called], "x", new Date(0)), /\ntest\("the cart takes a widget", async \(\{ page, agent \}\) => \{\n  await page\.goto\("\/"\);\n  await agent\.steps\.addToCart\(\);\n\}\);\n/);
+  // What a model plans is no call: a session alone makes one.
+  assert.equal(validate(GENERATION_SCHEMA, { tests: [{ file: "x", title: "t", steps: [{ kind: "steps", value: "addToCart" }] }] }).length > 0, true);
+});
+
 test("renderFile writes an assert's timeout as the test passes it: in milliseconds, the thousands apart", () => {
   const slow: GeneratedTest = { file: "x", title: "the image comes", steps: [{ kind: "goto", value: "/" }, { kind: "assert", value: "the image is shown", timeout: 180_000 }, { kind: "assert", value: "its caption says \"done\"", timeout: 900 }] };
   assert.match(renderFile([slow], "x", new Date(0)), /\n  await agent\.assert\("the image is shown", \{ timeout: 180_000 \}\);\n  await agent\.assert\("its caption says \\"done\\"", \{ timeout: 900 \}\);\n/);

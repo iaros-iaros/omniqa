@@ -8,9 +8,9 @@ import { productForModels } from "./product.ts";
 import type { JsonSchema } from "./schema.ts";
 import type { Search } from "./search.ts";
 
-/** goto: a path; login: a product.yaml account name; do: an intent for agent.do; assert: a claim for agent.assert; loads: status < 400 and no console errors; opens: status < 400 only. */
+/** goto: a path; login: a product.yaml account name; do: an intent for agent.do; assert: a claim for agent.assert; steps: the name of a steps function a session ran, for agent.steps; loads: status < 400 and no console errors; opens: status < 400 only. */
 export interface GeneratedStep {
-  kind: "goto" | "login" | "do" | "assert" | "loads" | "opens";
+  kind: "goto" | "login" | "do" | "assert" | "steps" | "loads" | "opens";
   value: string;
   /** assert: how long the claim may take to come true, in ms (the timeout agent.assert takes). */
   timeout?: number;
@@ -303,6 +303,8 @@ function stepLine(s: GeneratedStep): string {
       return `await agent.do(${JSON.stringify(s.value)});`;
     case "assert":
       return assertLine(s.value, s.timeout);
+    case "steps":
+      return `await agent.steps.${s.value}();`;
     default:
       return `await ${s.kind}(page, ${JSON.stringify(s.value)});`;
   }
@@ -320,7 +322,7 @@ export function renderFile(tests: GeneratedTest[], origin: string, now: Date, by
   if (helpers) parts.push(OPENS, "");
   if (kinds.has("loads")) parts.push(LOADS, "");
   for (const t of tests) {
-    const names = ["page", ...(t.steps.some((s) => s.kind === "do" || s.kind === "assert") ? ["agent"] : []), ...(t.steps.some((s) => s.kind === "login") ? ["logIn"] : [])];
+    const names = ["page", ...(t.steps.some((s) => s.kind === "do" || s.kind === "assert" || s.kind === "steps") ? ["agent"] : []), ...(t.steps.some((s) => s.kind === "login") ? ["logIn"] : [])];
     const fixtures = `{ ${names.join(", ")} }`;
     parts.push(`test(${JSON.stringify(t.title)}, async (${fixtures}) => {`, ...t.steps.map((s) => `  ${stepLine(s)}`), "});", "");
   }
