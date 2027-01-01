@@ -1525,7 +1525,11 @@ before one that reads the same takes that one's recording, and the later one is 
 is a step's only where the test has another one at the step's own place, that of the step taken out there: a new step, or
 an assert whose proof no run keeps, takes no later step's. The run on the first project moves the recordings with every
 other device's own actions, and a later device's run finds them moved; a device that is not the first moves only what it
-alone recorded, in a test marked for it alone. A test whose steps are other ones from run to run on one device (a step under
+alone recorded, in a test marked for it alone. So a changed test that is run on such a device alone (`--project mobile`)
+finds nothing at the places of the steps behind the change, and says whose run moves their recordings: once under the test
+where a model plans the step
+(`note  nothing recorded at the place of step 3 ("add the lamp to the cart") on mobile: its words are recorded as step 2 on desktop, whose run moves that recording to this place: where the test was changed by hand, run it on desktop first`),
+in the step's failure where `explore` is off, and in the line of a run that reached its `--max-calls`. A test whose steps are other ones from run to run on one device (a step under
 an `if`) has its recordings moved each time they change, with no model asked and a line each time: keep such a step in a
 test of its own.
 
