@@ -3876,6 +3876,35 @@ test("the phone's run of a changed test leaves the desktop's recordings where th
   assert.deepEqual(alone.reports, ['omniqa: moved step 1 ("add the product to the cart") on mobile: it was recorded as step 2, and the recording after it moved with it; no model was asked']);
 });
 
+/** What a step on another device than the first is told of a recording its words have at another place: whose run moves it. */
+const desktops = (step: number): string => `its words are recorded as step ${step} on desktop, whose run moves that recording to this place: where the test was changed by hand, run it on desktop first`;
+
+test("the phone's run alone of a test changed by hand says whose run moves the recordings it may not move: once under the test where a model plans the step, in the step's failure where none may, and in what the run says of the step it asks a model for", async () => {
+  // Seen on a real product: a look at a changed test on the phone alone, with no model allowed, stopped at the first step behind
+  // the change with the call limit's line and no word of why: the desktop's run moves what every device reads, and had not run.
+  const holds = { holds: true, evidence: "Lamp", reasoning: "listed" };
+  const phone = await onPhone(walked(INTENT, CHECKOUT, LISTED), { pages: [noticePage, ...shopPages()], firstRun: false, script: { executor: [d("click", "e1"), d("done"), d("click", "e1"), d("done"), d("click", "e1"), d("done"), holds] } });
+  await through(phone.agent, NOTICE, INTENT, CHECKOUT, LISTED);
+  assert.deepEqual(phone.reports.filter((line) => !/^omniqa: (recorded|verified) /.test(line)), [`omniqa: nothing recorded at the place of step 2 ("add the product to the cart") on mobile: ${desktops(1)}`], "said once for the test, at the first step behind the new one, whose own words are recorded nowhere");
+  // A step was taken out and no model may be asked: the step's failure says it, beside what it said before.
+  const barred = await onPhone(walked(NOTICE, INTENT, CHECKOUT, LISTED), { pages: shopPages(), firstRun: false, explore: false });
+  await assert.rejects(through(barred.agent, INTENT), new RegExp(`^Error: no recording for step 1 \\("add the product to the cart"\\) on mobile and exploration is off for environment "staging"; run with --allow-explore staging \\(${desktops(2)}\\)$`));
+  assert.deepEqual(barred.reports, []);
+  const check = await onPhone(walked(NOTICE, LISTED), { pages: [page([], "Checkout\nLamp")], firstRun: false, explore: false });
+  await assert.rejects(through(check.agent, LISTED), new RegExp(`^Error: no recording for step 1 \\("the checkout lists the lamp"\\) on mobile and exploration is off for environment "staging"; run with --allow-explore staging \\(${desktops(2)}\\)$`));
+  // A run at its call limit says of the step it was asking for why it asked.
+  const asked = await onPhone(walked(NOTICE, INTENT, CHECKOUT, LISTED), { pages: shopPages(), firstRun: false, script: { executor: [NEVER] } });
+  void asked.agent.do(INTENT);
+  while (asked.roles().length < 1) await sleep(1);
+  assert.equal(asked.agent.asking(), `step 1 ("add the product to the cart") on mobile: ${desktops(2)}`);
+  // The desktop's own run moves them and says nothing of the kind, and a step whose words are recorded nowhere is a new step as ever.
+  const desktop = await onDisk(walked(NOTICE, INTENT, CHECKOUT, LISTED), { pages: shopPages(), explore: false });
+  await through(desktop.agent, INTENT, CHECKOUT, LISTED);
+  assert.deepEqual(desktop.reports, ['omniqa: moved step 1 ("add the product to the cart") on desktop: it was recorded as step 2, and the 2 recordings after it moved with it; no model was asked']);
+  const fresh = await onPhone(walked(INTENT), { pages: [noticePage], firstRun: false, explore: false });
+  await assert.rejects(through(fresh.agent, NOTICE), /^Error: no recording for step 1 \("accept the notice"\) on mobile and exploration is off for environment "staging"; run with --allow-explore staging$/);
+});
+
 test("an assert that waits is proven by its recorded appearance where its step moved: the step before it still begins once the page is as far as when the proof was made", async () => {
   const walk = await chat(opening(20_000));
   const [sent, replied] = [walk.data.t![SENT]!, walk.data.t![REPLIED]!];

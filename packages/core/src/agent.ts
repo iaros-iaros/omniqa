@@ -1501,20 +1501,32 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
 
   /** The keys of the steps this run has been at: what is recorded under one is that step's, and no later step's to take. */
   const been = new Set<string>();
+  /** The run has said under the test whose run moves a recording that is not this project's to move (`inPlace`). */
+  let told = false;
   /**
    * The step's recording is under its key from here on, where the test has one for its words: a step that finds none at its place
    * takes the one its words have at another, and the recordings after that one come with it (`renumbered`). A step put into a test
    * by hand, taken out of it or moved leaves each step after it at another place than its recording was made at; the run that
    * meets it moves them, once for the test, and says so. No model is asked, and exploring need not be on.
+   * What the first project recorded is that project's run to move (`renumbered`). A further project that runs alone finds
+   * nothing at the step's place: a look at a changed test on a phone, with no model allowed, stopped at the call limit with no
+   * word of why. Such a step is told whose run moves its recording (the answer): the run says it once under the test where a
+   * model plans the step, and the step says it where it fails for having no recording and where it is asked about (`asking`).
    */
-  async function inPlace(index: number, words: string, kind: "do" | "assert"): Promise<void> {
+  async function inPlace(index: number, words: string, kind: "do" | "assert"): Promise<string | undefined> {
     const key = stepKey(index, words);
     const entry = store.get(title, key);
+    let apart: string | undefined;
     if (entry === undefined || "actions" in entry !== (kind === "do")) {
       const found = await store.renumber?.(title, key, kind, been);
-      if (found !== undefined) report(`omniqa: moved ${where(index + 1, words)}: it was recorded as step ${found.from + 1}${found.moved === 1 ? "" : `, and the ${found.moved === 2 ? "recording" : `${found.moved - 1} recordings`} after it moved with it`}; no model was asked`);
+      if (found?.by !== undefined) {
+        apart = `its words are recorded as step ${found.from + 1} on ${found.by}, whose run moves that recording to this place: where the test was changed by hand, run it on ${found.by} first`;
+        if (o.explore && !told) report(`omniqa: nothing recorded at the place of ${where(index + 1, words)}: ${apart}`);
+        told = true;
+      } else if (found !== undefined) report(`omniqa: moved ${where(index + 1, words)}: it was recorded as step ${found.from + 1}${found.moved === 1 ? "" : `, and the ${found.moved === 2 ? "recording" : `${found.moved - 1} recordings`} after it moved with it`}; no model was asked`);
     }
     been.add(key);
+    return apart;
   }
 
   /**
@@ -1812,8 +1824,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     report(named ? `omniqa: converted ${where(n, intent)}: its elements are kept by what a user sees of them` : `omniqa: recorded the reactions of ${where(n, intent)}`);
   }
 
-  /** One `do` step: replay or plan, the reviewer where the recording no longer fits. */
-  async function act(index: number, n: number, intent: string): Promise<void> {
+  /** One `do` step: replay or plan, the reviewer where the recording no longer fits. `apart`: what is known of a recording its words have at another place (`inPlace`). */
+  async function act(index: number, n: number, intent: string, apart?: string): Promise<void> {
     const key = stepKey(index, intent);
     const entry = store.get(title, key);
     const recorded = entry !== undefined && "actions" in entry ? entry.actions : undefined;
@@ -1835,7 +1847,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const outcome = await plan(intent, seen, current, borrowed, miss.before);
       return review(n, intent, key, outcome.recorded ?? current, outcome, missed);
     }
-    if (!o.explore) throw new Error(`no recording for ${where(n, intent)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
+    if (!o.explore) throw new Error(`no recording for ${where(n, intent)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}${apart === undefined ? "" : ` (${apart})`}`);
     // Replay off: the executor plans the step afresh on every run, under the same deny and read-only gates; the recording stays the
     // reference, so a plan that does not repeat it goes to the reviewer exactly as a replay miss does (the hidden-regression guard).
     const outcome = await plan(intent, [], recorded, borrowed);
@@ -1861,7 +1873,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     async do(intent) {
       const index = step++;
       const n = index + 1;
-      await inPlace(index, intent, "do");
+      const apart = await inPlace(index, intent, "do");
       older = tally;
       tally = undefined;
       starting = true;
@@ -1880,11 +1892,11 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // that is still to come counts as the result there as well.
       const proofs = engine.kinds !== undefined && replayOn && store.get(title, stepKey(index, intent)) !== undefined ? countedFrom(index) : undefined;
       calls = 0;
-      running = { at: where(n, intent) };
+      running = { at: where(n, intent), ...(apart === undefined ? {} : { missed: apart }) };
       try {
         await (proofs === undefined ? count() : rest(Date.now() + missTimeout, async (now) => proofs.every((proof) => ((madeEarlier(proof) ? now.earlier?.counts : now.counts)?.[proof.kind] ?? 0) >= (proof.before ?? 0)) && (await engine.pending?.()) !== true));
         rested = proofs !== undefined;
-        await act(index, n, intent);
+        await act(index, n, intent, apart);
       } catch (err) {
         if (!(err instanceof NoReaction)) throw err;
         // The failure the reviewer's "behaviour changed" makes, decided by code: nothing was planned again, and no plan makes a control react.
@@ -1907,9 +1919,9 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       const until = Date.now() + wait;
       const n = index + 1;
       const key = stepKey(index, claim);
-      await inPlace(index, claim, "assert");
+      const apart = await inPlace(index, claim, "assert");
       calls = 0;
-      running = { at: where(n, claim) };
+      running = { at: where(n, claim), ...(apart === undefined ? {} : { missed: apart }) };
       const entry = store.get(title, key);
       let snapshot = await engine.snapshot();
       const recorded = entry !== undefined && "evidence" in entry ? entry : undefined;
@@ -1971,7 +1983,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         if (wasThere) late = `evidence ${JSON.stringify(recorded.evidence)} was on the page before the step, which proves no result`;
         if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is no longer visible`}; ${howToExplore}`));
       } else if (!o.explore) {
-        throw new Error(`no recording for ${where(n, claim)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}`);
+        throw new Error(`no recording for ${where(n, claim)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}${apart === undefined ? "" : ` (${apart})`}`);
       }
       /** The words a look of this run quoted for the result, which the page had shown before the step (`weighed`): the looks after it are told so. */
       let wereThere: string | undefined;

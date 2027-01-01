@@ -579,9 +579,10 @@ export interface RecordingStore {
   /**
    * Moves the recording of the step at `key` there from the place its words are recorded at, with the recordings after it
    * (`renumbered`), where the step has none under its key: the place it stood at and how many moved, or undefined where there
-   * was nothing to move. A store without it leaves a step whose place changed without its recording.
+   * was nothing to move. Where the recording is not this project's to move, none moved and `by` names the project whose run
+   * moves it, the first one. A store without it leaves a step whose place changed without its recording.
    */
-  renumber?(title: string, key: string, kind: "do" | "assert", taken: ReadonlySet<string>): Promise<{ from: number; moved: number } | undefined>;
+  renumber?(title: string, key: string, kind: "do" | "assert", taken: ReadonlySet<string>): Promise<{ from: number; moved: number; by?: string } | undefined>;
 }
 
 async function readRecording(file: string): Promise<Recording> {
@@ -679,7 +680,11 @@ export async function openRecording(file: string, project?: RecordingProject): P
       const here = view(data[title]?.[key], layer);
       if (here !== undefined && "actions" in here === (kind === "do")) return undefined;
       const found = renumbered(data[title] ?? {}, key, kind, taken, layer);
-      if (found === undefined) return undefined;
+      if (found === undefined) {
+        // What the first project recorded is its own run's to move: a project that runs alone is told where the step's words stand.
+        const theirs = layer === undefined || project === undefined ? undefined : renumbered(data[title] ?? {}, key, kind, taken);
+        return theirs === undefined || project === undefined ? undefined : { from: theirs.from, moved: 0, by: project.defaultProject };
+      }
       data[title] = found.steps;
       await writeFile(file, `${JSON.stringify(data, null, 2)}\n`);
       return { from: found.from, moved: found.moved };
