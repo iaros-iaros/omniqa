@@ -119,6 +119,17 @@ test("the test reviewer judges the steps another device recorded its own way on 
   assert.match(observable, /answer revise with feedback that names the step and the device[^\n]*names the control on both\.$/);
 });
 
+test("the writer words a step as the approved tests of its case's group word it, and the reviewer sends no do back for those words and judges what the test proves by the test alone (two tests of one flow, worded apart, each recorded the flow its own way, and one passed where the other did not)", async () => {
+  const same = /\n- Same step, same words: [^\n]*/.exec(await loadSkill("write-tests"))?.[0] ?? "";
+  assert.match(same, /the approved tests of this case's group \(the tests of its tag\) may follow, each with its steps[^\n]*walk it and write it in their words, letter for letter/);
+  assert.match(same, /They show how a step is worded, never what this case needs: leave out a step of theirs that this case's title does not need[^\n]*`read_test` shows their files\.$/);
+  const review = await loadSkill("review-tests");
+  assert.match(review, /\n\nWhere the case's group \(its tag\) has approved tests, the facts carry them as well: [^\n]*\n\nFrom a case's second round on the facts end with what the reviewer sent back/);
+  const group = /\n- Group: [^\n]*/.exec(review)?.[0] ?? "";
+  assert.match(group, /A `do` that reads as a `do` of theirs is not sent back for its words, only for what the facts show of it in this test \(its recording did something other than its intent, or the first run could not repeat it\)/);
+  assert.match(group, /other words alone are no reason to revise\. The approved tests are no measure of what this test has to prove: [^\n]*an `assert` is judged as any `assert` is\.$/);
+});
+
 test("the writer and the reviewer know that an assert with a timeout stops waiting once nothing is being made, which the writer answers with another claim or another step, not with more time (seven asserts of one run waited five minutes each for something the page would never show)", async () => {
   const waits = /\n- A result the product is still making [^\n]*/.exec(await loadSkill("write-tests"))?.[0] ?? "";
   assert.match(waits, /It passes as soon as the result is there, and fails before its time once nothing on the page is still being made \(the error says so\)\. More time would not have helped then: read `snapshot`, and change the claim[^\n]*or the step before it/);

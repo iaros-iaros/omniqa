@@ -4,7 +4,7 @@ import { requestApi, type APIRequestContext } from "@omniqa/browser";
 import { contextOptionsFor, launchBrowser, pageApi, seedContext, type ContextSeed } from "@omniqa/web";
 import { ADMIN_FILE, adminLine, loadAdmin } from "./admin.ts";
 import { authFile, AUTH_MARK, loginJson, parseSignUp, SIGNUP_MARK, signUpRefusal, signUpWith, sitePath, tearDown, type SignUpResult, type SignUpSpec, type SignUpWhere, type Teardown } from "./auth.ts";
-import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, describeEvidence, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, replays, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
+import { accountOn, actionMutates, assertLine, BudgetExceeded, caseAccount, currentRef, describeAccount, onlyOn, caseTier, describeAction, describeEvidence, INDEX_FILE, KNOWLEDGE_DIR, MAILBOX_SHAPE, matchPath, ModelError, ModelUnreachable, openIndex, openRecording, parseEndpoints, paymentRequired, planPath, PRODUCT_FILE, providerStops, PRIORITIES, productSummary, pruneRecording, readCrawl, readInstructions, readPlan, readState, RECORDINGS_DIR, recordingPath, scanTestSource, deviceMark, tagOption, TEST_CALL, recordFirstRun, recordRun, recordStop, replays, recordTests, redactor, renderHits, REVIEW_SCHEMA, runAgent, secretValues, stepKey, suiteFile, testGroup, UNTAGGED, testTitle, tierEnvironment, ToolFailure, USER_ADDED, withReview, writePlan, type AgentRun, type AgentTool, type ApiMode, type Budgeted, type CaseStatus, type CaseType, type CrawlPage, type Entry, type Environment, type JsonSchema, type ModelRequest, type Models, type OmniqaConfig, type Plan, type PlanCase, type PlanSuite, type Priority, type Product, type RecordingProject, type ReviewVerdict, type Role, type RunSummary, type Tier, type Transcript, productSecrets } from "@omniqa/core";
 import { failedSpecs } from "./commands/generate.ts";
 import { hasKnowledge } from "./commands/reindex.ts";
 import { TITLE } from "./commands/status.ts";
@@ -231,6 +231,45 @@ export function findTest(source: string, id: string): { start: number; end: numb
   let end = lines.findIndex((l, i) => i >= start && /^\}\);\s*$/.test(l));
   if (end < 0) end = lines.length - 1;
   return { start, end };
+}
+
+/** The approved tests of a case's group: the group's tag, and each test's `<file> › <title>` line with its steps under it. */
+export type GroupTests = { group: string; lines: string[] };
+
+/** How much of its group's approved tests a writer and a reviewer are shown with a case, in characters. */
+const GROUP_TESTS_MAX = 6000;
+
+/**
+ * The approved tests of an e2e case's group (its tag), as the writer and the reviewer of the case's test are shown them: every
+ * other written e2e case of that tag whose test is in its file, a `test.fixme` aside, by `<file> › <title>` and under that its
+ * steps as the file has them. Two tests of one flow that a writer had worded apart each recorded the flow's steps its own way,
+ * and one of them passed where the other did not: the same step in the same words is what a later test can go by, and what steps
+ * shared by tests are made of. Undefined where the case has no tag or its group no such test.
+ * ponytail: whole tests in the plan's order while they fit in `max` characters, the first whatever its length, and the ones that do
+ * not fit named without their steps; the tests nearest to the case first (by the pages its routes share with theirs), if a group
+ * outgrows that room.
+ */
+export async function groupTests(cwd: string, plan: Plan, c: PlanCase, max = GROUP_TESTS_MAX): Promise<GroupTests | undefined> {
+  const group = testGroup(c.tags ?? []);
+  if (group === UNTAGGED || c.type !== "e2e") return undefined;
+  const [lines, more]: [string[], string[]] = [[], []];
+  let size = 0;
+  for (const other of plan.suites.flatMap((suite) => suite.cases)) {
+    if (other.id === c.id || other.type !== "e2e" || other.status !== "written" || other.file === undefined || testGroup(other.tags ?? []) !== group) continue;
+    const source = (await readFile(join(cwd, other.file), "utf8").catch(() => "")).split("\n");
+    const at = findTest(source.join("\n"), other.id);
+    // ponytail: the steps are the lines between the one that opens the block and its `});`: a head a hand broke over lines shows its rest among them.
+    if (at === undefined || !(source[at.start] as string).startsWith("test(")) continue;
+    const test = [`${other.file} › ${testTitle(other)}`, ...source.slice(at.start + 1, at.end)];
+    const length = test.join("\n").length;
+    if (lines.length > 0 && size + length > max) more.push(test[0] as string);
+    else {
+      size += length;
+      lines.push(...test);
+    }
+  }
+  if (lines.length === 0) return undefined;
+  return { group, lines: [...lines, ...(more.length === 0 ? [] : ["More approved tests of the group, their steps not shown:", ...more])] };
 }
 
 /** The file without the block titled `<id>: …` and the blank line before it; undefined when no test is left in it. */
@@ -1122,6 +1161,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
   let walks: [key: string, entry: Entry][][] = [];
   /** What the reviewer sent back in the case's rounds so far, each under its round. */
   let sentBack: string[] = [];
+  let shown: GroupTests | undefined;
   let sessionCalls = 0;
   /** The steps the current round explored on a production-tier environment (the session's), for its first run's record. */
   let explored: string[] = [];
@@ -1613,6 +1653,16 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
     },
   ];
 
+  /**
+   * The approved tests of the group of the case being written, read once when the case begins (a case written earlier in this run
+   * is among them, and the case's own rounds change none of them), with the secrets a hand may have typed into one taken out.
+   */
+  const shownGroup = async (c: PlanCase): Promise<GroupTests | undefined> => {
+    const plan = await readPlan(planFile);
+    const found = plan === undefined ? undefined : await groupTests(cwd, plan, c);
+    return found === undefined ? undefined : { group: found.group, lines: found.lines.map(hide) };
+  };
+
   function casePrompt(s: Selected, existing: string | undefined, feedback?: string, previous?: Draft): string {
     const c = s.case;
     const pages = c.routes.map((r) => {
@@ -1633,6 +1683,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
         ? `Work: list_tests to reuse what exists; read_endpoints for the endpoint's row (method, path, statuses per actor) and read_knowledge on what the case cites; when the case needs an account and ${authRel} does not exist yet (list_tests shows it), read api/auth.md and crawl/forms.md and call write_auth; then write_api_test once with the method, a concrete path, the actor and, for a mutating request, the body; finish with one line.`
         : `Work: list_tests to reuse what exists; read the knowledge above; open_session (with the path the test's one goto opens and the account the preconditions name), then do and assert step by step exactly as the test will run them, reaching every other page by clicking its link or button the way a user does; close; write_test once with the steps; finish with one line. Where the product shows every new visitor a notice to answer first: open_session with the path alone, a do that answers it, then login or sign_up, and the login or signUp step after that do. A wrong-password case: open_session with the account and wrongPassword, then a wrongPassword step and a loginError step with a substring of the error the banner reported; a new-account case: write_signup once (list_tests shows ${authRel} when it exists), open_session with signUp, then a signUp step; where that account signs in again: login_again (with refused where the product must turn it away), then a loginAgain step, or a loginRefused step and a loginError step with a substring of the error it answered.${adminFile === undefined ? "" : " A case that needs what the product's admin does: open_session with signUp, the admin tool with the action, then an admin step where the session ran it."}`,
     ];
+    if (shown !== undefined) lines.push("", `Approved tests of this case's group (${shown.group}): where a step of yours does what a step of theirs does, word it as they word it, letter for letter; that they have a step is no reason for this case to have it.`, ...shown.lines);
     if (existing !== undefined && previous === undefined) lines.push("", `${existing} already holds a block titled ${JSON.stringify(testTitle(c))} from an earlier run: it is yours to replace with write_test, not a reason to stop.`);
     if (feedback !== undefined) lines.push("", `Reviewer feedback on your previous test: ${feedback}`);
     if (previous !== undefined) lines.push("", `Your previous test (${previous.rel}):`, previous.block);
@@ -1749,6 +1800,8 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       // A reviewer is asked anew in every round and knew nothing of the rounds before: one sent back two clicks that changed nothing,
       // the next sent back the checks the writer had made of them and asked for those clicks, and the third round was the first again.
       // ponytail: the reviewer of a new test alone; the fixer's, the planner's and the knowledge's rounds hand on their last feedback only, and take these lines where one of them is seen sending a draft back and forth.
+      // The tests the writer was told to word its steps by: a reviewer that does not know them sends a step back for the very words an approved test of the flow says it in.
+      ...(shown === undefined ? [] : [`Approved tests of this case's group (${shown.group}), for how they word a step: a step of the test above that does what a step of theirs does is right to read as theirs does. What they check or leave out says nothing of what this case's title needs.`, ...shown.lines]),
       ...(sentBack.length === 0 ? [] : ["What the reviewer sent back in this case's earlier rounds (the test above is the writer's answer to the last of them):", ...sentBack]),
     ].join("\n");
     // By the run's budget and not the round's cap: a draft whose first run passed is always judged.
@@ -1763,6 +1816,7 @@ export async function createWriter(o: WriterOptions): Promise<Writer> {
       draft = undefined;
       walks = [];
       sentBack = [];
+      shown = await shownGroup(s.case);
       helpersWritten = [];
       providerStop = undefined;
       round = 0;
