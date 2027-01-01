@@ -2103,7 +2103,9 @@ a text quote, so a replayed assert matches text without a model (an assert with 
 as below). A quote the verifier left words out of (`Order 1042 … is on its way`, `[...]`) is matched by the words on both
 sides of the ellipsis, which no page writes there. One it put together from several places of the page (a dialog's heading, its buttons and its
 note: joined by a dash or by nothing at all, a part in quote marks) is recorded as its parts, one a line, each of two words at least where
-nothing marks its end; a replay looks for a recorded quote as it stands. A confirmed action records [what a user sees of its element](#how-a-recording-names-an-element), and a replay
+nothing marks its end; a replay looks for a recorded quote as it stands. White space counts for nothing in a quote, when it is recorded and on a
+replay: a price the page writes in two pieces of markup reads `$399 .99` in the page's text and `$399.99` in the screenshot, and either is a
+quote of it, also on a device whose page writes it in one piece. A confirmed action records [what a user sees of its element](#how-a-recording-names-an-element), and a replay
 takes no screenshot. Where an element's words hold an account's
 value or a secret (a link that reads `Sign out demo@…`), the recording keeps a gap there, `[redacted]`, in its words and in
 the words kept around it (its heading, its neighbours, the words beside it): a replay matches the words around the gap,
