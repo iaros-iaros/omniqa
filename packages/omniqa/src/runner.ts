@@ -378,7 +378,7 @@ function notes(annotations: AttemptRecord["annotations"]): Note[] {
     else if (verb === "recorded the reactions of") reactions.push(Number(n));
     else if (verb === "converted") converted.push(Number(n));
     else if (verb === "re-verified" && why !== undefined) rest.push({ tag: verb, text: `step ${n}: ${why}`, more: [] });
-    else if (verb === "re-verified" || verb === "healed") rest.push({ tag: verb, text: `step ${n}${first}`, more });
+    else if (verb === "re-verified" || verb === "healed" || verb === "re-recorded") rest.push({ tag: verb, text: `step ${n}${first}`, more });
   }
   return [
     ...(recorded.length === 0 ? [] : [{ tag: "recorded", text: stepsText(recorded), more: [] }]),
@@ -510,6 +510,8 @@ export async function runSuite(args: string[], cwd: string, env: NodeJS.ProcessE
     projects = config.projects.filter((p) => flags.projects.length === 0 || flags.projects.includes(p.name)).map((p) => ({ name: p.name, options: projectOptions(config, p, shared) }));
     testDir = resolve(cwd, config.testDir);
     files = discoverFiles(testDir, cwd, flags.files, { ...(shared.environment === undefined ? {} : { tier: shared.environment.tier }), kinds: flags.kinds });
+    // A step recorded anew is judged by nobody: it is one test's, which the person named. A file's process refuses more than one of its own tests (`runDeclared`).
+    if (shared.rerecord !== undefined && files.length > 1) throw new Error(`--rerecord records a step of one test, and this run takes ${files.length} files: name the test's file, and the test with --grep where its file has several`);
     // ponytail: the two tags that said where a test ran before its folder did. A file outside both tier folders that still
     // carries one would run on every environment now, a dev-only test on production among them: the run stops. Goes with 1.0.
     const before = files.filter((f) => fileTier(testDir, f) === undefined && scanTestSource(readFileSync(f, "utf8"), f).some((t) => t.tags.includes("@dev") || t.tags.includes("@production")));

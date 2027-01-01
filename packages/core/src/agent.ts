@@ -314,6 +314,14 @@ export interface AgentOptions {
    * no page on which it had come before the result.
    */
   firstRun?: boolean;
+  /**
+   * The steps of this test a person has named to be recorded anew, by their numbers as a failure says them (`omniqa test --rerecord`).
+   * Such a step is planned from its words as on the test's first run, with nothing of its recording tried or shown, and what it did
+   * is its recording; an assert so named is verified as on the first run, and its evidence takes the old one's place. No reviewer
+   * is asked whether the product changed, and `explore` is not needed: the person who named the step has judged that, which is what
+   * a reviewer's "unsure" asks for. Every other step runs as on any run.
+   */
+  rerecord?: number[];
   /** Max model-planned actions per do(). Default 25. */
   stepBudget?: number;
   /** How long a replayed assert waits for its recorded evidence to appear, and a replayed action for a page that has just opened to come up, in ms. Default 5 s. */
@@ -1080,6 +1088,8 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
   const say = o.report ?? ((m: string) => console.log(m));
   const report = (m: string) => say(redact(m));
   const healOnMiss = o.explore || o.heal === true;
+  /** The steps a person named to be recorded anew (`AgentOptions.rerecord`). */
+  const rerecord = new Set(o.rerecord ?? []);
   const replayOn = o.replay !== false;
   if (!replayOn && !o.explore) throw new Error(`replay is off and exploration is off for environment ${JSON.stringify(o.environment)}: every step would plan through the model, so nothing could run`);
   let step = 0;
@@ -1252,7 +1262,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
    * look of the verifier's is what it is held against (`weighed`), and a replay asks for none.
    */
   const allOf = async (screen: Snapshot): Promise<string | undefined> => {
-    const whole = healOnMiss ? await engine.whole?.().catch(() => undefined) : undefined;
+    const whole = healOnMiss || rerecord.size > 0 ? await engine.whole?.().catch(() => undefined) : undefined;
     return whole === undefined ? undefined : `${saidOn(screen)}\n${saidOn(whole)}`;
   };
 
@@ -1857,6 +1867,17 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
     const entry = store.get(title, key);
     const recorded = entry !== undefined && "actions" in entry ? entry.actions : undefined;
     const borrowed = borrows(key);
+    // A step a person named (`rerecord`): planned from its words alone, under the plan's own deny and read-only gates. A reviewer
+    // said "unsure" of a button recorded as the first of two on a page that has one now, and a recording file was all a person who
+    // saw that the product was right had to change. The recording is not shown: an executor follows one against the step's words.
+    if (rerecord.has(n)) {
+      const outcome = await plan(intent, []);
+      if (recorded === undefined) return record(n, intent, key, outcome);
+      if (outcome.status !== "done") throw failed(outcome, where(n, intent), redact);
+      await store.set(title, key, { intent, actions: kept(outcome.actions) });
+      report([`omniqa: re-recorded ${where(n, intent)} after ${cost()} (--rerecord: no reviewer was asked)`, ...diff(recorded, outcome.actions)].join("\n"));
+      return onProduction(n, intent);
+    }
     if (recorded !== undefined && replayOn) {
       recorded.forEach((action, i) => {
         const pattern = deniedBy(deny, actionTexts(action));
@@ -1951,7 +1972,10 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       running = { at: where(n, claim), ...(apart === undefined ? {} : { missed: apart }) };
       const entry = store.get(title, key);
       let snapshot = await engine.snapshot();
-      const recorded = entry !== undefined && "evidence" in entry ? entry : undefined;
+      /** What is recorded of the claim, and the same as this run goes by it: nothing of an assert a person named to be recorded anew (`rerecord`), which is verified as on the test's first run. */
+      const prior = entry !== undefined && "evidence" in entry ? entry : undefined;
+      const redo = rerecord.has(n);
+      const recorded = redo ? undefined : prior;
       // An assert that waits is about a result the product makes, and one that is made anew on every run has no words to come back
       // to: a chat's reply was recorded by what it said, so each replay waited the whole time for it and then asked the verifier.
       // Where the engine counts the page's elements, what is recorded and waited for is that one more block has come.
@@ -2009,7 +2033,7 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
         }
         if (wasThere) late = `evidence ${JSON.stringify(recorded.evidence)} was on the page before the step, which proves no result`;
         if (!shown && !healOnMiss) throw new Error(redact(`recording stale at ${where(n, claim)}: ${late ?? `evidence ${JSON.stringify(recorded.evidence)} is no longer visible`}; ${howToExplore}`));
-      } else if (!o.explore) {
+      } else if (!o.explore && !redo) {
         throw new Error(`no recording for ${where(n, claim)} and exploration is off for environment ${JSON.stringify(o.environment)}; run with --allow-explore ${o.environment}${apart === undefined ? "" : ` (${apart})`}`);
       }
       /** The words a look of this run quoted for the result, which the page had shown before the step (`weighed`): the looks after it are told so. */
@@ -2184,9 +2208,12 @@ export function createAgent(o: AgentOptions): Agent & { running(): string | unde
       // sent the test back for that a round of the writer later. It is not recorded, and the run says so at once.
       const unsaid = writes && !waited && proof === undefined && !quoted(evidence)(saidOn(judged));
       if (writes && !waited && !unsaid) await store.set(title, key, { claim, evidence });
-      if (unsaid) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page says ${JSON.stringify(evidence)} neither in its text nor in its table (a picture's words, a field's hint), so no replay finds it and every run asks the model: word the claim for what the page says in words`));
-      if (waited) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page showed ${JSON.stringify(evidence)} while the result was still awaited, and a replay would pass on those words without it; ${arrived === undefined ? "every run asks the model, until the claim names" : "what is recorded came before the result on this run and stays, so a later run passes on it: word the claim for"} what the page shows only once the result is there`));
-      if (recorded !== undefined && replayOn && !shown && !waited && !unsaid) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
+      // Of an assert recorded anew, what was recorded before stays where the new evidence is none to record: a later run goes by that.
+      const stays = redo && prior !== undefined;
+      if (unsaid) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page says ${JSON.stringify(evidence)} neither in its text nor in its table (a picture's words, a field's hint), so no replay finds it${stays ? ", and what was recorded before stays" : " and every run asks the model"}: word the claim for what the page says in words`));
+      if (waited) report(redact(`omniqa: nothing recorded for ${where(n, claim)}: the page showed ${JSON.stringify(evidence)} while the result was still awaited, and a replay would pass on those words without it; ${stays ? "what was recorded before stays: word the claim for" : arrived === undefined ? "every run asks the model, until the claim names" : "what is recorded came before the result on this run and stays, so a later run passes on it: word the claim for"} what the page shows only once the result is there`));
+      if (stays && !waited && !unsaid) report(`omniqa: re-recorded ${where(n, claim)}: evidence ${JSON.stringify(prior.evidence)} -> ${JSON.stringify(evidence)} (--rerecord: ${v.reasoning}; ${cost()})`);
+      else if (recorded !== undefined && replayOn && !shown && !waited && !unsaid) report(`omniqa: re-verified ${where(n, claim)}: evidence ${JSON.stringify(recorded.evidence)} -> ${JSON.stringify(evidence)} (${v.reasoning}; ${cost()})`);
       else report(`omniqa: verified ${where(n, claim)}: ${describeEvidence(evidence)} (${cost()})`);
       onProduction(n, claim);
     },

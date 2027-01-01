@@ -929,3 +929,80 @@ test("a test whose time is up in a step says which step it was in, on which devi
     await rm(join(dir, "tests", "__recordings__", "hanging.json"), { force: true });
   }
 });
+
+/** The suite's model with a reviewer that cannot say whether the product changed. */
+const UNSURE_MODELS = `import { appendFileSync } from "node:fs";
+import { models as base } from "./fake-models.ts";
+export const models = {
+  complete(role, request) {
+    if (role !== "reviewer") return base.complete(role, request);
+    appendFileSync(new URL("../model-calls.log", import.meta.url), "reviewer\\n");
+    return { verdict: "unsure", reasoning: "could be either" };
+  },
+};
+`;
+const RERECORD_SPEC = `import { test } from "omniqa/test";
+import { models } from "./unsure-models.ts";
+
+test.use({ models });
+
+test("shop-1: a buyer adds a product", async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "Add to cart"');
+});
+
+test("shop-2: a buyer opens the checkout", async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do('click "Checkout"');
+});
+`;
+
+test("omniqa test --rerecord: a step whose reviewer was unsure fails with the command that records it anew; that command plans the step and records it with no reviewer asked, in the one test it names; the flag is refused for a run of several tests, and says so of a step the test does not have", async () => {
+  const spec = "tests/rerecord.e2e.ts";
+  const recorded = () => readFile(join(dir, "tests", "__recordings__", "rerecord.json"), "utf8");
+  await writeFile(join(dir, "tests", "unsure-models.ts"), UNSURE_MODELS);
+  await writeFile(join(dir, spec), RERECORD_SPEC);
+  try {
+    html = SHOP;
+    const first = await run(spec);
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    // The button reads otherwise now, and the reviewer cannot say whether the product changed: a person decides.
+    html = SHOP.replace("Add to cart", "Add to basket");
+    const unsure = await run(spec);
+    assert.equal(unsure.code, 1, unsure.stdout + unsure.stderr);
+    assert.match(flat(unsure.stdout), /needs human review at step 1 \("click \\"Add to cart\\""\) on desktop: could be either/);
+    assert.match(flat(unsure.stdout), / note where step 1 did what its words say, this records it as it is done now, with no reviewer asked: omniqa test /);
+    // The command on a line of its own, as it is copied: the test's file, its environment, its device and its title.
+    const command = /\n +(omniqa test tests\/rerecord\.e2e\.ts --env \w+ --project desktop --grep ' shop-1: ' --rerecord 1)\n/.exec(unsure.stdout)?.[1];
+    assert.ok(command !== undefined, unsure.stdout);
+    const [asked, kept] = [(await calls()).length, await recorded()];
+    // Refused for more than one test, before anything runs: the step of every test the run takes would be recorded unjudged.
+    const two = await run(spec, "--rerecord", "1");
+    assert.equal(two.code, 1, two.stdout + two.stderr);
+    assert.match(flat(two.stdout), /Error: --rerecord records a step of one test, and this run takes 2 of tests\/rerecord\.e2e\.ts: name the one with --grep, as in --grep ' shop-1: ' /);
+    assert.doesNotMatch(two.stderr, /\n\s+at /, "a refusal, with no stack of OmniQA's own");
+    const many = await run("--rerecord", "1");
+    assert.equal(many.code, 1, many.stdout + many.stderr);
+    assert.match(many.stderr, /^omniqa test: --rerecord records a step of one test, and this run takes \d+ files: name the test's file, and the test with --grep where its file has several\n/m);
+    assert.deepEqual([(await calls()).length, await recorded()], [asked, kept], "neither asked a model or wrote a recording");
+    // The command as it was printed.
+    const again = await run(...[...command.matchAll(/'([^']*)'|(\S+)/g)].map((m) => m[1] ?? (m[2] as string)).slice(2));
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.deepEqual((await calls()).slice(asked), ["executor", "executor"], "the step is planned as on a first run, and no reviewer is asked");
+    assert.match(flat(again.stdout), / re-recorded step 1 on desktop after 2 model calls \(--rerecord: no reviewer was asked\) - click button "Add to cart" \+ click button "Add to basket" /);
+    assert.match(again.stdout, /Tests +1 passed\n/, "the other test of the file did not run");
+    assert.match(await recorded(), /Add to basket/);
+    // Every run after it replays, the other test's recording as it was.
+    const replayed = await run(spec);
+    assert.equal(replayed.code, 0, replayed.stdout + replayed.stderr);
+    assert.equal((await calls()).length, asked + 2);
+    // A number the test has no step for records nothing, and the run says so.
+    const none = await run(spec, "--grep", " shop-2: ", "--rerecord", "9");
+    assert.equal(none.code, 0, none.stdout + none.stderr);
+    assert.match(flat(none.stdout), / note --rerecord 9: the test has no step 9, so nothing was recorded anew /);
+    assert.equal((await calls()).length, asked + 2);
+  } finally {
+    html = SHOP;
+    for (const name of ["rerecord.e2e.ts", "unsure-models.ts", "__recordings__/rerecord.json"]) await rm(join(dir, "tests", name), { force: true });
+  }
+});
