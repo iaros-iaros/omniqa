@@ -397,3 +397,41 @@ test("what the rule leaves alone: a test with a line the writer never writes, on
   const walked = await shared(p, "shop-5", { environment: environment(", noReplay: ['@chat']") });
   assert.deepEqual([walked.wrote, walked.out, walked.ran], [[], [], []]);
 });
+
+test("a new test that has the whole of a steps function only the other tier's tests call: it calls the function, whose recording of its own tier is what the tests of that tier recorded, and the other tier's recording and the function's file stay as they are", async () => {
+  const source = 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n';
+  const p = await project(
+    [
+      { title: "A guest opens the cart", steps: ["goto /", "steps addToCart", "do open the cart"] },
+      { title: "A visitor adds a widget", steps: ["goto /", ...CART], tier: "prod", devices: ["desktop", "mobile"], mobile: [1] },
+      { title: "A visitor sees the cart", steps: ["goto /", ...CART, "expectTitle Shop"], tier: "prod" },
+    ],
+    { "cart.ts": { source, recorded: { addToCart: CART } } },
+  );
+  const dev = await p.read("tests/__recordings__/dev/steps/cart.json");
+  const r = await shared(p, "shop-3", { environment: environment(", tier: prod") });
+  assert.deepEqual(r.wrote, ["tests/__recordings__/prod/e2e/shop.json", "tests/__recordings__/prod/steps/cart.json", "tests/prod/e2e/shop.e2e.ts"]);
+  // The new test's recording first, and of the older test what it has not: its phone's way.
+  assert.deepEqual(await p.recording("tests/__recordings__/prod/steps/cart.json"), {
+    addToCart: {
+      [stepKey(0, 'click "Add to cart"')]: recorded(step(CART[0]!), "shop-3")!,
+      [stepKey(1, "the cart shows one item")]: { ...recorded(step(CART[1]!), "shop-3")!, projects: { mobile: "shop-2 on mobile saw it" } } as StoredEntry,
+    },
+  });
+  assert.deepEqual([await p.read("tests/steps/cart.ts"), await p.read("tests/__recordings__/dev/steps/cart.json")], [source, dev]);
+  assert.deepEqual(r.ran, [["desktop", ["shop-2", "shop-3"]], ["mobile", ["shop-2"]]]);
+  assert.deepEqual(r.out, ["shop-3: steps function addToCart (tests/steps/cart.ts): shop-2 and shop-3 call it in place of 2 steps of their own", "shop-3: shop-2 and shop-3 replayed with no model call (desktop, mobile)"]);
+  // A test of this tier that is not the rule's to read calls it too: the recording is that test's as well, and stays as it is.
+  const hand = await project(
+    [
+      { title: "A visitor opens the cart", steps: ["goto /", "steps addToCart"], tier: "prod" },
+      { title: "A visitor adds a widget", steps: ["goto /", ...CART], tier: "prod" },
+      { title: "A visitor sees the cart", steps: ["goto /", ...CART, "expectTitle Shop"], tier: "prod" },
+    ],
+    { "cart.ts": { source, recorded: { addToCart: CART } } },
+  );
+  const file = "tests/prod/e2e/shop.e2e.ts";
+  await writeFile(join(hand.cwd, file), (await hand.read(file)).replace(/(test\("shop-1: [^\n]*\n)/, "$1  await page.waitForTimeout(100);\n"));
+  const kept = await shared(hand, "shop-3", { environment: environment(", tier: prod") });
+  assert.deepEqual(kept.wrote, ["tests/__recordings__/prod/e2e/shop.json", file]);
+});

@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { caseTier, planPath, readPlan, recordingPath, RECORDINGS_DIR, replays, scanTestSource, stepKey, testGroup, type Environment, type JsonSchema, type Models, type OmniqaConfig, type Recording, type StoredEntry } from "@omniqa/core";
+import { caseTier, fileTier, planPath, readPlan, recordingPath, RECORDINGS_DIR, replays, scanTestSource, stepKey, testGroup, type Environment, type JsonSchema, type Models, type OmniqaConfig, type Recording, type StoredEntry } from "@omniqa/core";
 import type { Suite } from "./commands/generate.ts";
 import { CALLS_FILE } from "./commands/test.ts";
 import { parseSteps } from "./fixer.ts";
@@ -24,11 +24,16 @@ export interface SharingTest {
   changed?: true;
 }
 
-/** A steps function by the lines of its body, every one a do or an assert. `open`: every test that calls it is among the tests, so it can be cut to a part of itself. */
+/**
+ * A steps function by the lines of its body, every one a do or an assert. `open`: every test that calls it is among the tests, so
+ * it can be cut to a part of itself. `ours`: every test that reads its recording is among the tests, so the recording gains what
+ * the tests recorded; said where that is more tests than `open` has (a recording is a tier's, a function every tier's).
+ */
 export interface SharingFunction {
   name: string;
   lines: Line[];
   open: boolean;
+  ours?: boolean;
   changed?: true;
   made?: true;
 }
@@ -108,8 +113,8 @@ function both(first: StoredEntry | undefined, later: StoredEntry | undefined): S
  * call and after it, as lines of their own with what the function had recorded for them.
  * The function's steps keep what is recorded for them: its own recording where it had one, then the new test's, which is
  * minutes old and whose run has just passed, then the older tests' in their order, each adding what the ones before have not
- * (a device only an older test runs on replays that test's way there). A function that is not `open` keeps its recording as it
- * is: a test that is not among these reads it too.
+ * (a device only an older test runs on replays that test's way there). A function whose recording a test reads that is not
+ * among these (`ours`) keeps it as it is.
  */
 export function share(found: Shared, name: string, mine: SharingTest, others: SharingTest[], functions: SharingFunction[]): SharingFunction {
   const taken = mine.lines.slice(found.at, found.at + found.length);
@@ -136,7 +141,7 @@ export function share(found: Shared, name: string, mine: SharingTest, others: Sh
   for (const t of all) {
     const places = placesOf(t.lines, run);
     if (places.length === 0) continue;
-    if (fn.open) {
+    if (fn.ours ?? fn.open) {
       for (const at of places) {
         for (const [k, line] of fn.lines.entries()) {
           const held = both(line.entry, (t.lines[at + k] as Line).entry);
@@ -387,17 +392,21 @@ export async function shareSteps(o: ShareOptions): Promise<string[]> {
   const others = tests.filter((t) => t !== mine);
 
   // A function is the rule's to cut where a test calls it and every call of it, in any file of the tests, is a line of one of these tests:
-  // the steps cut off go back into the tests that called it, and one that no test calls would lose them.
-  const sources: string[] = [];
+  // the steps cut off go back into the tests that called it, and one that no test calls would lose them. Its recording is this tier's,
+  // and the rule's to add to where every call in this tier's files is such a line: the other tier's tests read their own.
+  const sources: { text: string; here: boolean }[] = [];
   for (const e of await readdir(testDir, { recursive: true, withFileTypes: true }).catch(() => [])) {
     const inside = relative(testDir, e.parentPath).split(sep);
     if (!e.isFile() || !/\.[cm]?[jt]sx?$/.test(e.name) || inside.includes(RECORDINGS_DIR) || inside.includes("node_modules") || inside[0] === STEPS_DIR) continue;
-    sources.push((await read(join(e.parentPath, e.name))) ?? "");
+    const file = join(e.parentPath, e.name);
+    sources.push({ text: (await read(file)) ?? "", here: (fileTier(testDir, file) ?? tier) === tier });
   }
   for (const fn of functions) {
     const said = new RegExp(`\\bsteps\\s*\\.\\s*${fn.name}\\b`);
-    const called = sources.reduce((n, source) => n + source.split("\n").filter((line) => said.test(line)).length, 0);
-    fn.open = called > 0 && called === tests.reduce((n, t) => n + t.lines.filter((l) => l.step.kind === "steps" && l.step.value === fn.name).length, 0);
+    const called = (of: typeof sources): number => of.reduce((n, source) => n + source.text.split("\n").filter((line) => said.test(line)).length, 0);
+    const ours = tests.reduce((n, t) => n + t.lines.filter((l) => l.step.kind === "steps" && l.step.value === fn.name).length, 0);
+    fn.open = ours > 0 && called(sources) === ours;
+    fn.ours = called(sources.filter((source) => source.here)) === ours;
   }
 
   const hide = o.hide ?? ((text: string) => text);
