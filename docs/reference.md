@@ -1173,7 +1173,9 @@ A rewritten test is proved before it is kept. Every test the rule changed, and e
 recording it changed, is run once from its recording on each device it replays on, with a limit of no model call; the
 run acts on the product as any run does, on production too, and takes about as long as the tests do. Where one of them
 does not pass, every file is put back as it was, the new test stays written with its own steps, and the run names the
-test and the reason, a step whose recording did not fit by its words:
+test and the reason, a step whose recording did not fit by its words. A run that is stopped while these tests replay,
+with Ctrl-C or with its job, puts their files back before it ends (`stopped while cart-1 and cart-2 replayed: each of
+them stays as it was`):
 
 ```text
 cart-2: no steps function for the 2 steps cart-1 and cart-2 share: cart-1 did not replay with no model call on desktop (its step "the cart is empty again" would have asked a model); each test stays as it was

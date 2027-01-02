@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -443,7 +444,7 @@ const LEAVE = ["do leave the shop", "assert the shop says goodbye"];
 const LEAVES = 'export async function leave({ agent }) {\n  await agent.do("leave the shop");\n  await agent.assert("the shop says goodbye");\n}\n';
 
 /** The rule on every approved test of a project, as `omniqa steps` runs it: what it printed, what it ran, what it asked and what it answered. */
-async function sharedAll(p: { cwd: string }, o: { names?: unknown[]; fails?: Record<string, string>; dry?: boolean; environment?: ReturnType<typeof environment> } = {}) {
+async function sharedAll(p: { cwd: string }, o: { names?: unknown[]; fails?: Record<string, string>; dry?: boolean; environment?: ReturnType<typeof environment>; stops?: [string, NodeJS.Signals] } = {}) {
   const [out, ran, asked]: [string[], [string, string[]][], string[]] = [[], [], []];
   const names = [...(o.names ?? [])];
   const models: Models = {
@@ -454,12 +455,16 @@ async function sharedAll(p: { cwd: string }, o: { names?: unknown[]; fails?: Rec
   };
   const replay: Replay = async (tests, device) => {
     ran.push([device, tests.map((one) => one.id)]);
+    // The run is stopped while this test replays: the signal a terminal's Ctrl-C and a cancelled job send.
+    if (o.stops !== undefined && tests.some((one) => one.id === o.stops?.[0])) process.emit(o.stops[1]);
     return new Map(Object.entries(o.fails ?? {}).filter(([failed]) => tests.some((one) => one.id === failed)));
   };
   const did = await shareAll({ cwd: p.cwd, env: {}, config, envName: "stage", environment: o.environment ?? environment(), models, ...(o.dry === true ? { dry: true } : {}), out: (line) => out.push(line), log: (line) => out.push(`log: ${line}`), progress: () => {}, replay });
   return { out, ran, asked, did };
 }
 
+/** The listeners the signals have before any run here. */
+const listeners = { SIGINT: process.listenerCount("SIGINT"), SIGTERM: process.listenerCount("SIGTERM") };
 const WROTE = ["tests/__recordings__/dev/e2e/shop.json", "tests/__recordings__/dev/steps/cart.json", "tests/dev/e2e/shop.e2e.ts", "tests/steps/cart.ts"];
 /** A test of a file, from its first line to its last. */
 const block = (source: string, id: string): string => source.slice(source.indexOf(`test("${id}: `), source.indexOf("\n});\n", source.indexOf(`test("${id}: `)));
@@ -533,7 +538,15 @@ test("tests that share nothing with each other are proved apart: a test that doe
     { title: "A guest pays twice", steps: ["goto /cart", ...PAY, "do pay again"] },
   ]);
   const before = { tests: await p.read(p.file), recording: await p.recording("tests/__recordings__/dev/e2e/shop.json") };
-  const r = await sharedAll(p, { names: [{ name: "addToCart" }, { name: "pay" }], fails: { "shop-4": 'its step "the total is $9" would have asked a model' } });
+  // What a test of the second group reads each time the rule stops listening for a stop.
+  const off = process.off.bind(process);
+  const unheard: string[] = [];
+  process.off = ((event: string, listener: () => void) => {
+    if (event === "SIGINT") unheard.push(block(readFileSync(join(p.cwd, p.file), "utf8"), "shop-3"));
+    return off(event, listener);
+  }) as typeof process.off;
+  const r = await sharedAll(p, { names: [{ name: "addToCart" }, { name: "pay" }], fails: { "shop-4": 'its step "the total is $9" would have asked a model' } }).finally(() => void (process.off = off));
+  assert.deepEqual(unheard, [block(before.tests, "shop-3"), block(before.tests, "shop-3")], "a group that is put back is put back while the rule still listens for a stop: no signal finds its tests as the rule wrote them");
   assert.deepEqual(r.did, { files: WROTE, functions: 1, tests: 2, failed: 1 });
   assert.deepEqual(r.out, [
     "shop-1 and shop-2: steps function addToCart (tests/steps/cart.ts): the 2 steps they share, a call in each now",
@@ -688,4 +701,33 @@ test("a new function's file is the group's of the first test that shares it, and
   const r = await sharedAll(await project(cases, { "cart.ts": { source, recorded: { addToCart: CART } } }));
   assert.deepEqual(r.did, { files: ["tests/__recordings__/dev/e2e/shop.json", "tests/__recordings__/dev/steps/cart.json", "tests/dev/e2e/shop.e2e.ts"], functions: 1, tests: 1, failed: 0 });
   assert.deepEqual(r.ran, [["desktop", ["shop-1", "shop-2"]], ["mobile", ["shop-1", "shop-2"]]]);
+});
+
+test("a run that is stopped while rewritten tests replay puts their files back before it ends: what was proved before stays, and the tests that were not proved are as they were", async () => {
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    const p = await project([
+      { title: "A guest adds a widget", steps: ["goto /", ...CART] },
+      { title: "A guest adds two", steps: ["goto /", ...CART, "do add another"] },
+      { title: "A guest pays", steps: ["goto /cart", ...PAY] },
+      { title: "A guest pays twice", steps: ["goto /cart", ...PAY, "do pay again"] },
+    ]);
+    const before = await p.read(p.file);
+    const exit = process.exit;
+    const ended: { code?: number | string | null | undefined; tests: string; steps: string }[] = [];
+    // The process would end here: what its files hold at that moment is what a stopped run leaves. (Here the run goes on, and what it does after that is nothing a stopped run does.)
+    process.exit = ((at?: number | string | null) => void ended.push({ code: at, tests: readFileSync(join(p.cwd, p.file), "utf8"), steps: readFileSync(join(p.cwd, "tests/steps/cart.ts"), "utf8") })) as typeof process.exit;
+    try {
+      const r = await sharedAll(p, { names: [{ name: "addToCart" }, { name: "pay" }], stops: ["shop-3", signal] });
+      assert.equal(ended.length, 1, signal);
+      assert.equal(ended[0]?.code, code);
+      for (const id of ["shop-1", "shop-2"]) assert.match(block(ended[0]?.tests ?? "", id), /\n {2}await agent\.steps\.addToCart\(\);/, id);
+      for (const id of ["shop-3", "shop-4"]) assert.equal(block(ended[0]?.tests ?? "", id), block(before, id), id);
+      assert.doesNotMatch(ended[0]?.steps ?? "", /function pay\(/);
+      assert.equal(r.out[2], "stopped while shop-3 and shop-4 replayed: each of them stays as it was");
+      // No run after this one is stopped by that signal's listener: it is gone with the run.
+      assert.equal(process.listenerCount(signal), listeners[signal]);
+    } finally {
+      process.exit = exit;
+    }
+  }
 });

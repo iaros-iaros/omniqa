@@ -1,4 +1,5 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { caseTier, fileTier, planPath, readPlan, recordingPath, RECORDINGS_DIR, replays, scanTestSource, stepKey, testGroup, type Environment, type JsonSchema, type Models, type OmniqaConfig, type Recording, type StoredEntry } from "@omniqa/core";
 import type { Suite } from "./commands/generate.ts";
@@ -561,15 +562,34 @@ async function rule(o: Omit<ShareOptions, "id"> & { id?: string; dry?: boolean }
       const sidecar = stepsRecording(testDir, tier, fn.file);
       await put(sidecar, json({ ...(JSON.parse((await now(sidecar)) ?? "{}") as Recording), [fn.name]: recordingOf(fn.lines) }));
     }
-    // The folders made for a new file: a project that had no steps file has no folder of them either.
+    // What the files held before, and the folders made for a new file: a project that had no steps file has no folder of them either.
+    const held = new Map<string, string | undefined>();
+    for (const file of writes.keys()) held.set(file, await onDisk(file));
     const made: string[] = [];
+    const back = (): void => {
+      for (const [file, text] of held) {
+        if (text === undefined) rmSync(file, { force: true });
+        else writeFileSync(file, text);
+      }
+      for (const folder of made) rmSync(folder, { recursive: true, force: true });
+    };
+    // A run that is stopped while these tests replay, by Ctrl-C or with its job, leaves no file of them as the rule wrote it: they
+    // are not proved. The files are written and put back in one go each, so that no write is under way when the signal is heard.
+    const stopped = (code: number) => (): void => {
+      back();
+      o.out(`${lead}stopped while ${list(group.map((t) => t.id))} replayed: each of them stays as it was`);
+      process.exit(code);
+    };
+    const [interrupted, ended] = [stopped(130), stopped(143)];
+    process.once("SIGINT", interrupted);
+    process.once("SIGTERM", ended);
     const ran: string[] = [];
     let why: string | undefined;
     try {
       for (const [file, text] of writes) {
-        const folder = await mkdir(dirname(file), { recursive: true });
+        const folder = mkdirSync(dirname(file), { recursive: true });
         if (folder !== undefined) made.push(folder);
-        await writeFile(file, text);
+        writeFileSync(file, text);
       }
       // The run is the proof of all of it: a file that does not load and a function a test cannot call fail their tests there.
       for (const device of o.config.projects.map((p) => p.name)) {
@@ -584,14 +604,13 @@ async function rule(o: Omit<ShareOptions, "id"> & { id?: string; dry?: boolean }
       }
     } catch (err) {
       why = (err as Error).message.split("\n")[0];
+    } finally {
+      // Put back while the signals are still heard: one that came between the two would end the run with these files as the rule wrote them.
+      if (why !== undefined) back();
+      process.off("SIGINT", interrupted);
+      process.off("SIGTERM", ended);
     }
     if (why !== undefined) {
-      for (const file of writes.keys()) {
-        const was = await onDisk(file);
-        if (was === undefined) await rm(file, { force: true });
-        else await writeFile(file, was);
-      }
-      for (const folder of made) await rm(folder, { recursive: true, force: true });
       o.out(`${lead}no steps function for the ${said.length === 1 ? plural(said[0]?.length ?? 0, "step") : "steps"} ${list(inOrder(said.flatMap((d) => d.ids)))} share: ${why}; each test stays as it was`);
       did.failed++;
       continue;
