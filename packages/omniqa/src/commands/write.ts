@@ -1,13 +1,15 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { stderr, stdout } from "node:process";
 import { parseArgs } from "node:util";
-import { addUsage, budgeted, BudgetExceeded, CASE_TYPES, caseTier, COVERAGE_FILE, createModels, currentBranch, writeCoverageFile, inCi, loadConfig, loadProduct, openTranscript, PRODUCT_FILE, parseProposals, paymentRequired, planPath, providerStops, PRIORITIES, readPlan, README_FILE, readmeHasBlock, recordingPath, redactor, renderOutcome, RUNS_DIR, SCHEME_IMAGE, SCHEME_PAGE, secretValues, selectEnvironment, TIERS, tierOf, transcriptName, writePlan, ZERO_USAGE, type CaseType, type ModelError, type Priority, type ProposalOutcome, type PlanCase, type Tier, productSecrets, ACCEPTED_FILE, readAccepted, readState, recordOnboarding, writeState } from "@omniqa/core";
+import { addUsage, budgeted, BudgetExceeded, CASE_TYPES, caseTier, COVERAGE_FILE, createModels, currentBranch, writeCoverageFile, inCi, loadConfig, loadProduct, openTranscript, PRODUCT_FILE, parseProposals, paymentRequired, planPath, providerStops, PRIORITIES, readPlan, README_FILE, readmeHasBlock, recordingPath, redactor, renderOutcome, RUNS_DIR, SCHEME_IMAGE, SCHEME_PAGE, secretValues, selectEnvironment, TIERS, tierOf, transcriptName, writePlan, ZERO_USAGE, type CaseType, type ModelError, type Priority, type ProposalOutcome, type PlanCase, type Tier, productSecrets, ACCEPTED_FILE, readAccepted, readState, recordOnboarding, recordTests, writeState } from "@omniqa/core";
 import { authFile, createWriter, removeTest, ROUND_BUDGET, selectCases, setCaseStatus, suiteFile, unselected, WRITER_ROUNDS, writingEnvironment, type CaseFilter, type Selected, type Writer, type WriteResult } from "../writer.ts";
 import { persistChanges, selectGitHost } from "./persist.ts";
 import { hasKnowledge, indexProject } from "./reindex.ts";
 import { runEnv } from "./test.ts";
 import { caseProject } from "../devices.ts";
+import { shareSteps } from "../shared-steps.ts";
+import { stepsRecording } from "../steps.ts";
 import { terminalSinks } from "../progress.ts";
 
 /**
@@ -72,6 +74,8 @@ export interface WriteSummary {
   stoppedAt?: string;
   /** The test files written or left as fixme, relative to the project. */
   files: string[];
+  /** The other files the run wrote, relative to the project: what the steps that tests share changed (`shareSteps`), an older test and its recording, a steps file and its own. */
+  also: string[];
   ms: number;
   /** A case was written on a production-tier environment: the run persists through a pull request. */
   production?: boolean;
@@ -181,7 +185,7 @@ export async function writeCases(cwd: string, env: NodeJS.ProcessEnv, o: WriteCa
   if (o.dryRun === true) {
     for (const s of cases) out(`  ${s.case.id} ${s.case.priority} ${s.case.tiers.join(", ")} ${s.case.type} → ${relative(cwd, suiteFile(testDir, s.suite.slug, s.case.type, caseTier(s.case)))}: ${s.case.title}${names.length > 1 || projects.length > 1 ? ` (on ${[...(names.length > 1 ? [s.at.name] : []), ...(projects.length > 1 ? [[s.project, ...(s.also ?? [])].join(" then ")] : [])].join(", ")})` : ""}`);
     out("dry run: nothing written");
-    return { lines, results: [], modelCalls: 0, by, files: [], ms: Date.now() - started };
+    return { lines, results: [], modelCalls: 0, by, files: [], also: [], ms: Date.now() - started };
   }
   const budget = budgeted(createModels(config.models, { env }), limit);
   if (hasKnowledge(cwd)) await indexProject(cwd);
@@ -190,6 +194,7 @@ export async function writeCases(cwd: string, env: NodeJS.ProcessEnv, o: WriteCa
   const writers = new Map<string, Writer>();
   let production = false;
   const results: WriteResult[] = [];
+  const also: string[] = [];
   let stopped: string | undefined;
   let stoppedAt: string | undefined;
   try {
@@ -207,7 +212,27 @@ export async function writeCases(cwd: string, env: NodeJS.ProcessEnv, o: WriteCa
         const key = `${s.at.name}\n${s.project}`;
         writer = writers.get(key);
         if (writer === undefined) writers.set(key, (writer = await createWriter({ cwd, env, config, product, envName: s.at.name, environment: s.at.environment, project: s.project, budget, transcript, out, log, progress })));
-        results.push(await writer.writeCase(s));
+        const r = await writer.writeCase(s);
+        results.push(r);
+        if (r.status !== "written" || s.case.type !== "e2e") continue;
+        // The steps its test shares with an approved one are a steps function from here on, which both call. A failure there is none
+        // of the case: its test is approved and stays as it was written.
+        const used = budget.used;
+        const wrote = await shareSteps({ cwd, env, config, id: s.case.id, envName: s.at.name, environment: s.at.environment, models: budget.models, hide: redact, out, log, progress }).catch((err: Error) => {
+          log(`${s.case.id}: the steps it shares with other tests were not looked for: ${err.message.split("\n")[0]}`);
+          return [] as string[];
+        });
+        // The name of a new function is the case's call too.
+        if (budget.used > used) {
+          r.calls += budget.used - used;
+          r.by.writer += budget.used - used;
+          await recordTests(cwd, { modelCalls: budget.used - used });
+        }
+        if (wrote.length === 0) continue;
+        also.push(...wrote);
+        // A writer knows the project's steps functions as they were when it was made: the next case gets one that knows these.
+        for (const made of writers.values()) await made.close();
+        writers.clear();
       } catch (err) {
         if (err instanceof BudgetExceeded) stopped = err.message;
         else if (paymentRequired(err)) stopped = paymentStop(err);
@@ -249,14 +274,18 @@ export async function writeCases(cwd: string, env: NodeJS.ProcessEnv, o: WriteCa
     out("setup: finished (omniqa init stood at its tests stage, and no case is left planned)");
   }
   const files = [...new Set(results.map((r) => r.file).filter((f): f is string => f !== undefined))];
-  return { lines, results, modelCalls: budget.used, by, ...(stopped === undefined ? {} : { stopped }), ...(stoppedAt === undefined ? {} : { stoppedAt }), files, ms, ...(production ? { production } : {}) };
+  return { lines, results, modelCalls: budget.used, by, ...(stopped === undefined ? {} : { stopped }), ...(stoppedAt === undefined ? {} : { stoppedAt }), files, also: [...new Set(also)], ms, ...(production ? { production } : {}) };
 }
 
 /** The subject of what a writer's run persists: the cases it wrote, and the ones their owner accepted and it left out. */
 export const persistTitle = (done: string[], left: string[]): string => `test: ${[...(done.length === 0 ? [] : [`write ${plural(done.length, "case")} (${done.join(", ")})`]), ...(left.length === 0 ? [] : [`leave out ${plural(left.length, "accepted case")} (${left.join(", ")})`])].join("; ")}`;
 
-/** What a run of the writer commits: the tests, their recordings, the plan, the coverage, the saved sign-ins and, where the README has the block, the scheme. */
-const writtenPaths = async (cwd: string, testDir: string, files: string[]): Promise<string[]> => [...files, ...files.map((f) => recordingPath(testDir, join(cwd, f))), planPath(testDir), join(testDir, COVERAGE_FILE), ...TIERS.map((tier) => authFile(testDir, tier)), ...((await readmeHasBlock(cwd)) ? [join(cwd, README_FILE), join(cwd, SCHEME_IMAGE), join(cwd, SCHEME_PAGE)] : [])];
+/**
+ * What a run of the writer commits: the tests, their recordings, the recordings of the steps files (a session that ran a steps
+ * function first is what recorded it, and the test that calls it replays from there), what the steps that tests share changed
+ * (`also`), the plan, the coverage, the saved sign-ins and, where the README has the block, the scheme.
+ */
+const writtenPaths = async (cwd: string, testDir: string, files: string[], also: string[]): Promise<string[]> => [...files, ...files.map((f) => recordingPath(testDir, join(cwd, f))), ...TIERS.map((tier) => dirname(stepsRecording(testDir, tier, "steps.ts"))), ...also, planPath(testDir), join(testDir, COVERAGE_FILE), ...TIERS.map((tier) => authFile(testDir, tier)), ...((await readmeHasBlock(cwd)) ? [join(cwd, README_FILE), join(cwd, SCHEME_IMAGE), join(cwd, SCHEME_PAGE)] : [])];
 
 /**
  * `omniqa write --selected`: the choice made on the pull request of the branch under test. The unticked proposals become skipped
@@ -326,7 +355,7 @@ export async function writeSelected(cwd: string, env: NodeJS.ProcessEnv, o: Omit
   const written = (summary?.results ?? []).filter((r) => r.file !== undefined).map((r) => r.id);
   const code = await persistChanges({
     cwd,
-    paths: await writtenPaths(cwd, testDir, summary?.files ?? []),
+    paths: await writtenPaths(cwd, testDir, summary?.files ?? [], summary?.also ?? []),
     // a run that wrote and declined nothing may still have refreshed the coverage or the README
     title: () => (written.length > 0 ? `test: write ${plural(written.length, "proposed case")} (${written.join(", ")})` : declined.length > 0 ? `plan: decline ${plural(declined.length, "proposed case")} (${declined.join(", ")})` : `test: ${plural(chosen.length, "proposed case")} not written (${chosen.join(", ")})`),
     body: [...(summary?.lines ?? []), ...(declined.length === 0 ? [] : [`declined on ${request.url}: ${declined.join(", ")}`])].join("\n"),
@@ -438,7 +467,7 @@ export async function write(args: string[], cwd: string): Promise<number> {
     // A case written on a production-tier environment reaches git through a pull request; the dev tier's are a commit on the branch under test (a pull request on a protected branch).
     const persisted = await persistChanges({
       cwd,
-      paths: await writtenPaths(cwd, testDir, touched),
+      paths: await writtenPaths(cwd, testDir, touched, summary.also),
       title: () => persistTitle(done, left.map((r) => r.id)),
       body: summary.lines.join("\n"),
       scheduled: summary.production === true,

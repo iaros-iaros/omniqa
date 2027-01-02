@@ -26,6 +26,7 @@ import { sync } from "./commands/sync.ts";
 import { runTests } from "./commands/test.ts";
 import { update } from "./commands/update.ts";
 import { visual } from "./commands/visual.ts";
+import { steps } from "./commands/steps.ts";
 import { write } from "./commands/write.ts";
 import { linkOmniqa, PACKAGE_DIR } from "./link.ts";
 
@@ -50,6 +51,8 @@ Commands
   plan    Groundwork, the test plan with its reviewer, your approval and the keys gate on an existing project (see omniqa plan --help);
             omniqa plan review opens the plan as a page in your browser to uncheck what should not be covered
   write   The test writer: one test per planned case, walked in a browser session, run once, judged by the reviewer (see omniqa write --help)
+  steps   The steps two or more approved tests share, two or more in a row, made a steps function in tests/steps/ that each of
+            them calls, every changed test replayed once with no model call (see omniqa steps --help)
   knowledge  Build the knowledge base (maps with their dissection, docs, a crawl with network capture, xref, the scheme and its
              reviewer) behind a model call budget, or re-run the reviewer (see omniqa knowledge --help)
   test    Run the suite on OmniQA's runner (one process per file); files or directories narrow it
@@ -134,6 +137,8 @@ async function main(argv: string[]): Promise<number> {
       return knowledge(rest, process.cwd());
     case "write":
       return write(rest, process.cwd());
+    case "steps":
+      return steps(rest, process.cwd());
     case "test":
       return runTests(rest, process.cwd());
     case "ingest":

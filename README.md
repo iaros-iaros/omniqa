@@ -179,6 +179,7 @@ omniqa chat                                 # ask the QA agent anything about it
 | `omniqa plan` | Build or revise the test plan, with its reviewer and your approval. `plan review` opens it as a page; `plan add` adds a case. |
 | `omniqa knowledge build` | Build the knowledge base. `knowledge review` re-runs its reviewer. |
 | `omniqa write` | Write tests for planned cases (`--suite`, `--case`, `--priority`, `--budget`); `--selected` writes the ones ticked on a pull request a deploy opened. |
+| `omniqa steps` | Make steps functions of the steps your approved tests share: two or more tests with the same two or more steps in a row call one function in `tests/steps/`; each changed test is replayed once with no model call (`--dry-run` lists what it would make, `--persist` commits). |
 | `omniqa test` | Run the tests: `omniqa test prod api @auth` takes a tier, kinds and tags as words (`--env`, `--replay`, `--max-calls`); `omniqa test visual` the visual tests. |
 | `omniqa visual report` | The latest visual run's report of each project, served on this machine, where Accept takes a page's new look as its baseline. |
 | `omniqa coverage` | What is covered and what is not, as a page in your browser (`--tree` for the terminal, `--md`, `--json`). |

@@ -905,6 +905,146 @@ test("a case whose flow goes through a steps function of the project: the writer
   }
 });
 
+test("omniqa write --persist commits what its session recorded of a steps function the new test calls, with the test", async () => {
+  const own = await shopProject();
+  try {
+    await mkdir(join(own, "tests", "steps"), { recursive: true });
+    await writeFile(join(own, "tests", "steps", "cart.ts"), 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n');
+    const remote = await gitProject(own);
+    models.script("write-tests", [decide("open_session", {}), decide("steps", { name: "addToCart" }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "steps", value: "addToCart" }, { kind: "expectTitle", value: "Shop" }] }), done("written")]);
+    models.script("review-tests", [approve]);
+    const r = await runCli(["write", "--case", "shop-3", "--persist"], own);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    // The function's steps are recorded in a file of their own, which the test's replay reads: a commit without it leaves the next run to ask a model for them.
+    assert.equal(await gitIn(remote, "show", "--name-only", "--format=", "feature", "--", "tests/__recordings__"), "tests/__recordings__/dev/e2e/shop.json\ntests/__recordings__/dev/steps/cart.json");
+    assert.equal(await gitIn(own, "status", "--porcelain", "--", "tests"), "");
+  } finally {
+    await rm(own, { recursive: true, force: true });
+  }
+});
+
+test("the steps a new test shares with an approved one become a steps function: both tests call it, what they recorded moves with the steps and no model plans one again, each test replays with no model call, the steps file is committed with its recording, and the next case of the run is shown the function and calls it", async () => {
+  // A project of its own: what the test finds is what it made.
+  const own = await shopProject();
+  const at = (...path: string[]): string => join(own, ...path);
+  const recordings = async (...path: string[]) => JSON.parse(await readFile(at("tests", "__recordings__", "dev", ...path), "utf8")) as Record<string, Record<string, { steps?: string; intent?: string; claim?: string; evidence?: string }>>;
+  try {
+    const plan = parsePlan(await readFile(at("tests", "plan.md"), "utf8"));
+    for (const one of [plan.suites[0]!.cases[0]!, plan.suites[0]!.cases[2]!]) one.tags = ["@cart"];
+    await writePlan(at("tests", "plan.md"), plan);
+    const flow = [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("written")];
+    models.script("write-tests", flow);
+    models.script("review-tests", [approve]);
+    const first = await runCli(["write", "--case", "shop-1"], own);
+    assert.equal(first.code, 0, first.stdout + first.stderr);
+    assert.doesNotMatch(first.stdout, /steps function/, "a project's first test shares its steps with none");
+    const remote = await gitProject(own);
+    // The second case of the run goes through the same two steps, and its writer has the function to call by then.
+    const called = [{ kind: "goto", value: "/" }, { kind: "steps", value: "addToCart" }, { kind: "expectTitle", value: "Shop" }];
+    models.script("write-tests", [...flow, decide("open_session", {}), decide("steps", { name: "addToCart" }), decide("close", {}), decide("write_test", { steps: called }), done("written")]);
+    models.script("review-tests", [approve, approve]);
+    models.script("name-steps", [{ name: "addToCart" }]);
+    const from = models.calls.length;
+    const r = await runCli(["write", "--case", "shop-3,shop-5", "--persist"], own);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /\nshop-3: written tests\/dev\/e2e\/shop\.e2e\.ts \(10 model calls, [\d.]+ s\)\nshop-3: steps function addToCart \(tests\/steps\/cart\.ts\): the 2 steps shop-1 and shop-3 share, a call in each now\nshop-3: shop-1 and shop-3 replayed with no model call \(desktop\)\n {2}shop-5 round 1: writer 5 calls, session 0 calls → tests\/dev\/e2e\/shop\.e2e\.ts \(3 steps, 1 recorded\); first run passed \(0 model calls\); reviewer approve — fine\nshop-5: written tests\/dev\/e2e\/shop\.e2e\.ts \(6 model calls, [\d.]+ s\)\nwritten 2, needs a human 0, failed 0; 17 model calls \(writer 12, sessions 3, first runs 0, reviewer 2\) in /);
+    // The first walk's three calls and the name: neither test's steps were planned or verified again, and the second case's session replayed the function.
+    assert.deepEqual([count("name-steps", from), count("executor", from), count("verifier", from)], [1, 2, 1]);
+    assert.ok(models.lastPrompt("write-tests").includes('\ntests/steps/cart.ts › addToCart\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n'), "a writer made after the function is shown it");
+    assert.match(models.lastPrompt("name-steps"), /^Steps:\n {2}await agent\.do\("click \\"Add to cart\\""\);\n {2}await agent\.assert\("the cart shows one item"\);\nThe tests that share them:\nshop-1: A guest adds a widget to the cart\nshop-3: A guest sees the cart after adding\nNames that are taken: none$/);
+    assert.equal(await readFile(at("tests", "steps", "cart.ts"), "utf8"), '// Written by omniqa write and omniqa steps: steps that several tests share, each test calling them as agent.steps.<name>(); edit freely, the recordings live in __recordings__/.\n\nexport async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n');
+    const source = await readFile(at("tests", "dev", "e2e", "shop.e2e.ts"), "utf8");
+    for (const title of ["shop-1: A guest adds a widget to the cart", "shop-3: A guest sees the cart after adding"]) assert.ok(source.includes(`\ntest(${JSON.stringify(title)}, { tag: ["@cart"] }, async ({ page, agent }) => {\n  await page.goto("/");\n  await agent.steps.addToCart();\n  await expect(page).toHaveTitle(/Shop/);\n});\n`), source);
+    assert.ok(source.includes('\ntest("shop-5: A guest sees the shop title", async ({ page, agent }) => {\n  await page.goto("/");\n  await agent.steps.addToCart();\n  await expect(page).toHaveTitle(/Shop/);\n});\n'), source);
+    const tests = await recordings("e2e", "shop.json");
+    assert.deepEqual([tests["shop-1: A guest adds a widget to the cart"], tests["shop-3: A guest sees the cart after adding"]], [{ [stepKey(0, "agent.steps.addToCart")]: { steps: "addToCart" } }, { [stepKey(0, "agent.steps.addToCart")]: { steps: "addToCart" } }]);
+    const shared = (await recordings("steps", "cart.json")).addToCart ?? {};
+    assert.deepEqual(Object.entries(shared).map(([key, entry]) => [key, entry.intent ?? entry.claim, entry.evidence]), [[stepKey(0, 'click "Add to cart"'), 'click "Add to cart"', undefined], [stepKey(1, "the cart shows one item"), "the cart shows one item", "Cart: 1 item"]]);
+    assert.equal((await readState(own)).tests?.modelCalls, 27, "the name's call is counted with the case's");
+    // One commit has all of it, and nothing of the tests is left outside it.
+    assert.match(await gitIn(remote, "log", "-1", "--format=%B", "feature"), /^test: write 2 cases \(shop-3, shop-5\)\n\nwrite: 2 cases on staging[\s\S]*\nshop-3: steps function addToCart \(tests\/steps\/cart\.ts\): the 2 steps shop-1 and shop-3 share, a call in each now\n/);
+    assert.equal(await gitIn(remote, "show", "--name-only", "--format=", "feature", "--", "tests"), "tests/__recordings__/dev/e2e/shop.json\ntests/__recordings__/dev/steps/cart.json\ntests/coverage.md\ntests/dev/e2e/shop.e2e.ts\ntests/plan.md\ntests/steps/cart.ts");
+    assert.equal(await gitIn(own, "status", "--porcelain", "--", "tests"), "");
+    // The three tests replay keyless, as any later run does.
+    const calls = models.calls.length;
+    const replay = await runCli(["test", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.match(replay.stdout, /3 passed/);
+    assert.equal(models.calls.length, calls);
+  } finally {
+    await rm(own, { recursive: true, force: true });
+  }
+});
+
+test("a test the rule rewrote that does not replay with no model call: the new test is written with its own steps, and the older test, its recording and the steps folder are as they were", async () => {
+  const own = await shopProject();
+  const at = (...path: string[]): string => join(own, ...path);
+  try {
+    // The older test has a step of its own after the two it will share.
+    const twice = [{ kind: "goto", value: "/" }, { kind: "do", value: 'click "Add to cart"' }, { kind: "assert", value: "the cart shows one item" }, { kind: "assert", value: "the cart has 1 item" }];
+    models.script("write-tests", [decide("open_session", {}), decide("do", { intent: 'click "Add to cart"' }), decide("assert", { claim: "the cart shows one item" }), decide("assert", { claim: "the cart has 1 item" }), decide("close", {}), decide("write_test", { steps: twice }), done("written")]);
+    models.script("review-tests", [approve]);
+    assert.equal((await runCli(["write", "--case", "shop-1"], own)).code, 0);
+    // Its recording of that step no longer fits the product: a run of it asks a model there.
+    const sidecar = at("tests", "__recordings__", "dev", "e2e", "shop.json");
+    const stale = (await readFile(sidecar, "utf8")).replace(/("claim": "the cart has 1 item",\n\s*"evidence": )"Cart: 1 item"/, '$1"Cart: 9 items"');
+    assert.match(stale, /"Cart: 9 items"/);
+    await writeFile(sidecar, stale);
+    const older = await readFile(at("tests", "dev", "e2e", "shop.e2e.ts"), "utf8");
+    models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("written")]);
+    models.script("review-tests", [approve]);
+    const from = models.calls.length;
+    const r = await runCli(["write", "--case", "shop-3"], own);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /\nshop-3: written tests\/dev\/e2e\/shop\.e2e\.ts \(10 model calls, [\d.]+ s\)\nshop-3: no steps function for the 2 steps shop-1 and shop-3 share: shop-1 did not replay with no model call on desktop \(its step "the cart has 1 item" would have asked a model\); each test stays as it was\nwritten 1, needs a human 0, failed 0; 11 model calls /);
+    assert.equal(count("verifier", from), 1, "the run that was to prove the rewrite asked no model: it ended at the step that would have");
+    const source = await readFile(at("tests", "dev", "e2e", "shop.e2e.ts"), "utf8");
+    assert.ok(source.startsWith(older), "the older test is as it was");
+    assert.match(source, /\ntest\("shop-3: A guest sees the cart after adding", async \(\{ page, agent \}\) => \{\n {2}await page\.goto\("\/"\);\n {2}await agent\.do\("click \\"Add to cart\\""\);\n {2}await agent\.assert\("the cart shows one item"\);\n {2}await expect\(page\)\.toHaveTitle\(\/Shop\/\);\n\}\);\n$/);
+    assert.deepEqual([existsSync(at("tests", "steps", "cart.ts")), existsSync(at("tests", "steps", "untagged.ts")), existsSync(at("tests", "__recordings__", "dev", "steps"))], [false, false, false]);
+    const recording = JSON.parse(await readFile(sidecar, "utf8")) as Record<string, Record<string, { claim?: string; evidence?: string }>>;
+    assert.deepEqual(Object.values(recording["shop-1: A guest adds a widget to the cart"] ?? {}).map((entry) => entry.evidence), [undefined, "Cart: 1 item", "Cart: 9 items"]);
+    assert.deepEqual(Object.keys(recording["shop-3: A guest sees the cart after adding"] ?? {}), [stepKey(0, 'click "Add to cart"'), stepKey(1, "the cart shows one item")]);
+    assert.equal(parsePlan(await readFile(at("tests", "plan.md"), "utf8")).suites[0]!.cases[2]!.status, "written");
+  } finally {
+    await rm(own, { recursive: true, force: true });
+  }
+});
+
+test("a new test that shares the first steps of a steps function: the function is cut to them, the test that called it has the step cut off as a line of its own with what the function had recorded, and both replay with no model call", async () => {
+  const own = await shopProject();
+  const at = (...path: string[]): string => join(own, ...path);
+  try {
+    await mkdir(at("tests", "steps"), { recursive: true });
+    await writeFile(at("tests", "steps", "cart.ts"), 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n  await agent.assert("the cart has 1 item");\n}\n');
+    models.script("write-tests", [decide("open_session", {}), decide("steps", { name: "addToCart" }), decide("close", {}), decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "steps", value: "addToCart" }, { kind: "expectTitle", value: "Shop" }] }), done("written")]);
+    models.script("review-tests", [approve]);
+    assert.equal((await runCli(["write", "--case", "shop-1"], own)).code, 0);
+    models.script("write-tests", [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("written")]);
+    models.script("review-tests", [approve]);
+    const from = models.calls.length;
+    const r = await runCli(["write", "--case", "shop-3"], own);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /\nshop-3: steps function addToCart \(tests\/steps\/cart\.ts\): cut to the 2 steps shop-3 shares with it, a call there now; shop-1 has its other step as a line of its own\nshop-3: shop-1 and shop-3 replayed with no model call \(desktop\)\n/);
+    assert.equal(count("name-steps", from), 0, "a function that is there keeps its name");
+    assert.equal(await readFile(at("tests", "steps", "cart.ts"), "utf8"), 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n');
+    const source = await readFile(at("tests", "dev", "e2e", "shop.e2e.ts"), "utf8");
+    assert.match(source, /\ntest\("shop-1: [^\n]*\n {2}await page\.goto\("\/"\);\n {2}await agent\.steps\.addToCart\(\);\n {2}await agent\.assert\("the cart has 1 item"\);\n {2}await expect\(page\)\.toHaveTitle\(\/Shop\/\);\n\}\);\n/);
+    assert.match(source, /\ntest\("shop-3: [^\n]*\n {2}await page\.goto\("\/"\);\n {2}await agent\.steps\.addToCart\(\);\n {2}await expect\(page\)\.toHaveTitle\(\/Shop\/\);\n\}\);\n/);
+    const recording = JSON.parse(await readFile(at("tests", "__recordings__", "dev", "e2e", "shop.json"), "utf8")) as Record<string, Record<string, { steps?: string; claim?: string; evidence?: string }>>;
+    assert.deepEqual(Object.entries(recording["shop-1: A guest adds a widget to the cart"] ?? {}).map(([key, entry]) => [key, entry.steps ?? entry.evidence]), [[stepKey(0, "agent.steps.addToCart"), "addToCart"], [stepKey(1, "the cart has 1 item"), "Cart: 1 item"]]);
+    const shared = JSON.parse(await readFile(at("tests", "__recordings__", "dev", "steps", "cart.json"), "utf8")) as Record<string, Record<string, unknown>>;
+    assert.deepEqual(Object.keys(shared.addToCart ?? {}), [stepKey(0, 'click "Add to cart"'), stepKey(1, "the cart shows one item")]);
+    const calls = models.calls.length;
+    const replay = await runCli(["test", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.match(replay.stdout, /2 passed/);
+    assert.equal(models.calls.length, calls);
+  } finally {
+    await rm(own, { recursive: true, force: true });
+  }
+});
+
 test("a prod case on a read-only production is walked there, where the executor touches no button, and write_test refuses the step the session could not walk; a title that already exists in another test file is refused too", async () => {
   // shop-3 as a prod case for this test, on a production environment that explores and takes no change.
   const yaml = join(project, ".omniqa", "product.yaml");
@@ -2335,10 +2475,11 @@ test("write_test refuses a do the session walked as a navigation to an address, 
   const { plan: next, added } = addCases(await planOnDisk(), [{ suite: "shop", title: "A guest follows the About link from the shop", tiers: ["dev"], priority: "P2" }]);
   await writePlan(join(project, "tests", "plan.md"), next);
   const id = added[0]!.id;
-  const opened = [{ kind: "goto", value: "/" }, { kind: "do", value: "open the about page" }, { kind: "assert", value: "about us is shown" }];
-  const clicked = [{ kind: "goto", value: "/" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "about us is shown" }];
+  // The claim is this test's own: two steps in a row that an approved test of the project has word for word would be made a steps function, which is another test's matter.
+  const opened = [{ kind: "goto", value: "/" }, { kind: "do", value: "open the about page" }, { kind: "assert", value: "about us is shown to a guest" }];
+  const clicked = [{ kind: "goto", value: "/" }, { kind: "do", value: 'click "About"' }, { kind: "assert", value: "about us is shown to a guest" }];
   models.script("executor", [{ verb: "navigate", ref: "", value: "/about", reason: "open its address" }]);
-  models.script("write-tests", [decide("open_session", {}), decide("do", { intent: "open the about page" }), decide("assert", { claim: "about us is shown" }), decide("close", {}), decide("write_test", { steps: opened }), ...SESSION('click "About"', "about us is shown"), decide("write_test", { steps: clicked }), done("w")]);
+  models.script("write-tests", [decide("open_session", {}), decide("do", { intent: "open the about page" }), decide("assert", { claim: "about us is shown to a guest" }), decide("close", {}), decide("write_test", { steps: opened }), ...SESSION('click "About"', "about us is shown to a guest"), decide("write_test", { steps: clicked }), done("w")]);
   models.script("review-tests", [approve]);
   const r = await runCli(["write", "--case", id], project);
   assert.equal(r.code, 0, r.stdout + r.stderr);
@@ -2347,7 +2488,7 @@ test("write_test refuses a do the session walked as a navigation to an address, 
   const walked = (await transcriptLines()).filter((l) => l.tool === "do").map((l) => String(l.result));
   assert.match(walked[0]!, /\nPage: http:\/\/127\.0\.0\.1:\d+\/about — About\nThis step was walked as navigate to \/about, not a click, and write_test refuses a test with such a step: reach that page the way a user does \(click the link or button that leads there, opening the menu that hides it first\), or start the test there with its one goto$/);
   assert.doesNotMatch(walked[1]!, /was walked as navigate/);
-  assert.match(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), new RegExp(`test\\("${id}: [^\\n]*\\n  await page\\.goto\\("/"\\);\\n  await agent\\.do\\("click \\\\"About\\\\""\\);\\n  await agent\\.assert\\("about us is shown"\\);\\n\\}\\);`));
+  assert.match(await readFile(join(project, "tests", "dev", "e2e", "shop.e2e.ts"), "utf8"), new RegExp(`test\\("${id}: [^\\n]*\\n  await page\\.goto\\("/"\\);\\n  await agent\\.do\\("click \\\\"About\\\\""\\);\\n  await agent\\.assert\\("about us is shown to a guest"\\);\\n\\}\\);`));
   assert.match(r.stdout, new RegExp(`\\n${id}: written tests/dev/e2e/shop\\.e2e\\.ts \\(`));
 });
 
@@ -2475,7 +2616,8 @@ test("a round that reaches the cap of 160 model calls ends its case and the run 
   const look = [...Array.from({ length: 7 }, () => ({ verb: "click", ref: "e99", value: "", reason: "again" })), { verb: "done", ref: "", value: "", reason: "looked" }];
   models.script("executor", [{ verb: "click", ref: "e2", value: "", reason: "the button" }, { verb: "done", ref: "", value: "", reason: "added" }, ...Array.from({ length: 20 }, () => look).flat()]);
   models.script("write-tests", [
-    ...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("written"),
+    // The first case's claim is its own: two steps in a row that an approved test of the project has word for word would be made a steps function, with a call of its own.
+    ...SESSION('click "Add to cart"', "the cart shows one item before the cap"), decide("write_test", { steps: STEPS.map((s) => (s.kind === "assert" ? { ...s, value: "the cart shows one item before the cap" } : s)) }), done("written"),
     decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "expectTitle", value: "Shop" }] }), done("w1"),
     decide("write_test", { steps: [{ kind: "goto", value: "/" }, { kind: "expectUrl", value: "/" }] }), decide("open_session", {}), ...Array.from({ length: 20 }, () => decide("do", { intent: "look around" })),
   ]);
@@ -2863,4 +3005,114 @@ test("the approved tests of a case's group, as the writer and the reviewer of a 
   // A written case whose file is gone is left out.
   await rm(join(dir, "tests", "dev", "e2e", "shop.e2e.ts"));
   assert.equal(await groupTests(dir, plan, pays), undefined);
+});
+
+test("omniqa steps: the steps two approved tests of a project share become a steps function, each test replayed with no model call; a dry run before it says what would be made and changes nothing, --persist commits the tests, the steps file and the recordings, and a second run finds nothing left", async () => {
+  const own = await shopProject();
+  const at = (...path: string[]): string => join(own, ...path);
+  const file = at("tests", "dev", "e2e", "shop.e2e.ts");
+  try {
+    const plan = parsePlan(await readFile(at("tests", "plan.md"), "utf8"));
+    for (const one of [plan.suites[0]!.cases[0]!, plan.suites[0]!.cases[2]!]) one.tags = ["@cart"];
+    await writePlan(at("tests", "plan.md"), plan);
+    // Two approved tests with the same two steps, each with its own recording, as a project has them that was written before the
+    // writer made steps functions: while the second is written the first has a person's line, so the writer's rule does not read it.
+    const flow = [...SESSION('click "Add to cart"', "the cart shows one item"), decide("write_test", { steps: STEPS }), done("written")];
+    models.script("write-tests", flow);
+    models.script("review-tests", [approve]);
+    assert.equal((await runCli(["write", "--case", "shop-1"], own)).code, 0);
+    await writeFile(file, (await readFile(file, "utf8")).replace('  await page.goto("/");\n', '  await page.goto("/");\n  await page.waitForTimeout(1);\n'));
+    models.script("write-tests", flow);
+    models.script("review-tests", [approve]);
+    const second = await runCli(["write", "--case", "shop-3"], own);
+    assert.equal(second.code, 0, second.stdout + second.stderr);
+    assert.doesNotMatch(second.stdout, /steps function/);
+    await writeFile(file, (await readFile(file, "utf8")).replace("  await page.waitForTimeout(1);\n", ""));
+    const remote = await gitProject(own);
+    const from = models.calls.length;
+
+    const dry = await runCli(["steps", "--dry-run"], own);
+    assert.equal(dry.code, 0, dry.stdout + dry.stderr);
+    assert.equal(dry.stdout, 'a new steps function in tests/steps/cart.ts, which shop-1 and shop-3 would call:\n  click "Add to cart"\n  the cart shows one item\ndry run: nothing written\n');
+    assert.equal(models.calls.length, from, "a dry run asks no model");
+    assert.equal(await gitIn(own, "status", "--porcelain"), "");
+    // A line quotes a step's words: a secret's value among them is not printed.
+    assert.match((await runCli(["steps", "--dry-run"], own, { GITHUB_TOKEN: "the cart shows one item" })).stdout, /^a new steps function [^\n]*\n {2}click "Add to cart"\n {2}\[redacted\]\n/);
+
+    // Outside CI nothing is committed unless the run is asked to: the files are changed, and the state counts the name's call.
+    const state = async (): Promise<number> => (JSON.parse(await readFile(at(".omniqa", "state.json"), "utf8")) as { tests?: { modelCalls?: number } }).tests?.modelCalls ?? 0;
+    const [head, counted] = [await gitIn(own, "rev-parse", "HEAD"), await state()];
+    models.script("name-steps", [{ name: "addOne" }]);
+    const kept = await runCli(["steps"], own);
+    assert.equal(kept.code, 0, kept.stdout + kept.stderr);
+    assert.match(kept.stdout, /^shop-1 and shop-3: steps function addOne \(tests\/steps\/cart\.ts\)/);
+    assert.equal(await gitIn(own, "rev-parse", "HEAD"), head);
+    assert.deepEqual((await gitIn(own, "status", "--porcelain", "--", "tests")).split("\n").map((line) => line.trim()), ["M tests/__recordings__/dev/e2e/shop.json", "M tests/dev/e2e/shop.e2e.ts", "?? tests/__recordings__/dev/steps/", "?? tests/steps/"]);
+    assert.equal(await state(), counted + 1);
+    await gitIn(own, "checkout", "--", "tests");
+    await gitIn(own, "clean", "-fdq", "tests");
+    const from2 = models.calls.length;
+
+    models.script("name-steps", [{ name: "addToCart" }]);
+    const r = await runCli(["steps", "--persist"], own);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^shop-1 and shop-3: steps function addToCart \(tests\/steps\/cart\.ts\): the 2 steps they share, a call in each now\nshop-1 and shop-3 replayed with no model call \(desktop\)\nsteps functions 1, tests rewritten 2; 1 model call in [\d.]+ s\n/);
+    // The name is the one thing a model was asked: no step was planned or verified again.
+    assert.deepEqual(models.calls.slice(from2), ["name-steps"]);
+    assert.equal(await readFile(at("tests", "steps", "cart.ts"), "utf8"), '// Written by omniqa write and omniqa steps: steps that several tests share, each test calling them as agent.steps.<name>(); edit freely, the recordings live in __recordings__/.\n\nexport async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n');
+    const source = await readFile(file, "utf8");
+    for (const title of ["shop-1: A guest adds a widget to the cart", "shop-3: A guest sees the cart after adding"]) assert.ok(source.includes(`\ntest(${JSON.stringify(title)}, { tag: ["@cart"] }, async ({ page, agent }) => {\n  await page.goto("/");\n  await agent.steps.addToCart();\n  await expect(page).toHaveTitle(/Shop/);\n});\n`), source);
+    const recorded = JSON.parse(await readFile(at("tests", "__recordings__", "dev", "steps", "cart.json"), "utf8")) as Record<string, Record<string, { intent?: string; claim?: string; evidence?: string }>>;
+    assert.deepEqual(Object.entries(recorded.addToCart ?? {}).map(([key, entry]) => [key, entry.intent ?? entry.claim, entry.evidence]), [[stepKey(0, 'click "Add to cart"'), 'click "Add to cart"', undefined], [stepKey(1, "the cart shows one item"), "the cart shows one item", "Cart: 1 item"]]);
+    // One commit has all of it, and its message says what was made.
+    assert.match(await gitIn(remote, "log", "-1", "--format=%B", "feature"), /^test: 1 steps function for 2 tests\n\nshop-1 and shop-3: steps function addToCart \(tests\/steps\/cart\.ts\): the 2 steps they share, a call in each now\nshop-1 and shop-3 replayed with no model call \(desktop\)\n/);
+    assert.equal(await gitIn(remote, "show", "--name-only", "--format=", "feature", "--", "tests"), "tests/__recordings__/dev/e2e/shop.json\ntests/__recordings__/dev/steps/cart.json\ntests/dev/e2e/shop.e2e.ts\ntests/steps/cart.ts");
+    assert.equal(await gitIn(own, "status", "--porcelain", "--", "tests"), "");
+    // Both tests replay keyless, as any later run does, and the command finds nothing more to do.
+    const calls = models.calls.length;
+    const replay = await runCli(["test", "tests/dev/e2e/shop.e2e.ts"], own, { OPENAI_API_KEY: "invalid" });
+    assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+    assert.match(replay.stdout, /2 passed/);
+    const again = await runCli(["steps"], own);
+    assert.deepEqual([again.code, again.stdout], [0, "no two approved tests share two or more steps in a row (the tests that are read: omniqa steps --help)\n"]);
+    assert.equal(models.calls.length, calls);
+    // A test that has the steps of the function in lines of its own again, as a person may write them: it is given the call,
+    // the function stays as it is, and the run says what it did, not that there was nothing to do.
+    const title = "shop-3: A guest sees the cart after adding";
+    const old = { source: await gitIn(own, "show", "HEAD~1:tests/dev/e2e/shop.e2e.ts"), recording: JSON.parse(await gitIn(own, "show", "HEAD~1:tests/__recordings__/dev/e2e/shop.json")) as Record<string, unknown> };
+    const block = (text: string): string => text.slice(text.indexOf(`test(${JSON.stringify(title)}`), text.indexOf("\n});", text.indexOf(`test(${JSON.stringify(title)}`)));
+    await writeFile(file, source.replace(block(source), block(old.source)));
+    const sidecar = at("tests", "__recordings__", "dev", "e2e", "shop.json");
+    await writeFile(sidecar, `${JSON.stringify({ ...(JSON.parse(await readFile(sidecar, "utf8")) as Record<string, unknown>), [title]: old.recording[title] }, null, 2)}\n`);
+    const called = await runCli(["steps"], own);
+    assert.equal(called.code, 0, called.stdout + called.stderr);
+    assert.match(called.stdout, /^shop-3: steps function addToCart \(tests\/steps\/cart\.ts\): shop-3 calls it in place of 2 steps of its own\nshop-3 replayed with no model call \(desktop\)\nsteps functions 0, tests rewritten 1; 0 model calls in [\d.]+ s\n$/);
+    assert.equal(await readFile(file, "utf8"), source);
+    assert.equal(models.calls.length, calls, "a function that is there has its name");
+    // The same test once more, and a function whose recording no longer fits the page: the run that proves the call would ask a
+    // model, so the test is put back as it was, the run says so, and it ends with 0: the project is left with what replays.
+    const inline = source.replace(block(source), block(old.source));
+    await writeFile(file, inline);
+    await writeFile(sidecar, `${JSON.stringify({ ...(JSON.parse(await readFile(sidecar, "utf8")) as Record<string, unknown>), [title]: old.recording[title] }, null, 2)}\n`);
+    const steps = at("tests", "__recordings__", "dev", "steps", "cart.json");
+    await writeFile(steps, (await readFile(steps, "utf8")).replace("Cart: 1 item", "Cart: 7 items"));
+    const unproved = await runCli(["steps"], own);
+    assert.equal(unproved.code, 0, unproved.stdout + unproved.stderr);
+    assert.match(unproved.stdout, /^no steps function for the 2 steps shop-1 and shop-3 share: shop-3 did not replay with no model call on desktop \(its step "the cart shows one item" would have asked a model[^\n]*\); each test stays as it was\nsteps functions 0, tests rewritten 0, 1 group of tests left as it was; 0 model calls in [\d.]+ s\n$/);
+    assert.equal(await readFile(file, "utf8"), inline);
+    assert.equal(models.calls.length, calls);
+    // A switch it does not have, and an environment the product does not have.
+    const wrong = await runCli(["steps", "--budget", "3"], own);
+    assert.equal(wrong.code, 1);
+    assert.match(wrong.stderr, /Unknown option '--budget'[\s\S]*\nomniqa steps \[/);
+    const nowhere = await runCli(["steps", "--env", "nowhere"], own);
+    assert.equal(nowhere.code, 1);
+    assert.match(nowhere.stderr, /^omniqa steps: .*nowhere/);
+    // The approved tests are the plan's written cases: without a plan there are none to read.
+    await rm(at("tests", "plan.md"));
+    const planless = await runCli(["steps"], own);
+    assert.deepEqual([planless.code, planless.stderr], [1, "omniqa steps: no plan at tests/plan.md; run omniqa plan first\n"]);
+  } finally {
+    await rm(own, { recursive: true, force: true });
+  }
 });
