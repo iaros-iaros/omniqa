@@ -281,12 +281,12 @@ function askedAt(report: Suite | undefined, key: string): string | undefined {
 }
 
 /** The run of `omniqa test` that proves a rewrite: these tests on one device of the environment, with a limit of no model call, so that a step whose recording does not fit ends its test there. */
-const replayed = (o: ShareOptions): Replay => async (tests, device) => {
+const replayed = (o: Omit<ShareOptions, "id"> & { id?: string }): Replay => async (tests, device) => {
   const testDir = join(o.cwd, o.config.testDir);
   const counted = join(o.cwd, CALLS_FILE);
   await rm(counted, { force: true });
   const files = [...new Set(tests.map((t) => t.file))];
-  const run = await runCase(o.cwd, { ...o.env, OMNIQA_MAX_CALLS: "0", OMNIQA_CALLS_FILE: counted }, { ids: tests.map((t) => t.id), files, envName: o.envName, project: device, reportName: `omniqa-steps-${o.id}-${device}`, log: o.progress });
+  const run = await runCase(o.cwd, { ...o.env, OMNIQA_MAX_CALLS: "0", OMNIQA_CALLS_FILE: counted }, { ids: tests.map((t) => t.id), files, envName: o.envName, project: device, reportName: `omniqa-steps-${o.id ?? "all"}-${device}`, log: o.progress });
   const failed = new Map<string, string>();
   for (const t of tests) {
     const key = `${posix(relative(testDir, join(o.cwd, t.file)))} › ${t.title}`;
@@ -323,15 +323,54 @@ const replayed = (o: ShareOptions): Replay => async (tests, device) => {
  * or none: each proved by a run of its own if one test's failure is seen to cost another function.
  * Answers the files it wrote, by their paths in the project: tests, steps files and the recordings of both.
  */
-export async function shareSteps(o: ShareOptions): Promise<string[]> {
-  const none: string[] = [];
+export const shareSteps = async (o: ShareOptions): Promise<string[]> => (await rule(o)).files;
+
+export interface ShareAllOptions extends Omit<ShareOptions, "id"> {
+  /** Say what would be made and change nothing: no model is asked and no test is run. */
+  dry?: boolean;
+}
+
+/** What the rule did to a project's tests: the files it wrote, by their paths in the project, the steps functions it made or changed, the tests it rewrote, and the groups of tests it put back because one of them did not replay. Of a dry run, what it would make and rewrite. */
+export interface SharedAll {
+  files: string[];
+  functions: number;
+  tests: number;
+  failed: number;
+}
+
+/**
+ * The rule, for every approved test a project has (`omniqa steps`): each test in the plan's order is looked at as `shareSteps`
+ * looks at a new one, so the steps the most tests share are a function first, and every test is looked at again until none
+ * shares two steps in a row with another: a function cut to a part of itself puts steps back into the tests that called it,
+ * which those tests then share. A new function is named by one call of the writer role.
+ * Each changed test is then run once on every device it is proved on, whatever the number of its functions. Tests that share
+ * nothing with each other are proved apart: a group is the tests that call one function the rule made or changed, and a group
+ * with a test that does not pass is put back whole, the others kept.
+ */
+export const shareAll = (o: ShareAllOptions): Promise<SharedAll> => rule(o);
+
+/** What the rule did once: the function, the test it was found in, the line that says it, how many steps, the tests that call the function in place of lines of their own since, and all the tests it is said of. */
+interface Done {
+  fn: string;
+  mine: string;
+  line: string;
+  length: number;
+  inline: string[];
+  ids: string[];
+}
+
+// ponytail: ten looks at every test. What tests still share after them, cuts having put steps back ten times over, the next run takes.
+const LOOKS = 10;
+
+async function rule(o: Omit<ShareOptions, "id"> & { id?: string; dry?: boolean }): Promise<SharedAll> {
+  const none: SharedAll = { files: [], functions: 0, tests: 0, failed: 0 };
   const testDir = join(o.cwd, o.config.testDir);
   const plan = await readPlan(planPath(testDir));
   const cases = plan?.suites.flatMap((suite) => suite.cases) ?? [];
-  const c = cases.find((one) => one.id === o.id);
   const tier = o.environment.tier;
   // A function's recording is a tier's, the one of the environment a run is on: the rule is for a case written on its own tier's.
-  if (c === undefined || c.type !== "e2e" || caseTier(c) !== tier) return none;
+  const c = cases.find((one) => one.id === o.id);
+  if (o.id !== undefined && (c === undefined || c.type !== "e2e" || caseTier(c) !== tier)) return none;
   const first = o.config.projects[0]?.name ?? "";
   const web = new Set(o.config.projects.filter((p) => p.platform === undefined).map((p) => p.name));
   const known = await loadSteps(testDir);
@@ -355,6 +394,8 @@ export async function shareSteps(o: ShareOptions): Promise<string[]> {
     const held = (await recording(stepsRecording(testDir, tier, fn.file)))[fn.name] ?? {};
     functions.push({ name: fn.name, file: fn.file, open: false, lines: steps.map((step, i) => ({ text: body[i] as string, step, ...(held[stepKey(i, step.value)] === undefined ? {} : { entry: held[stepKey(i, step.value)] as StoredEntry }) })) });
   }
+  /** How many steps a function had before the rule: one cut to a part of itself has fewer now. */
+  const had = new Map(functions.map((fn) => [fn.name, fn.lines.length]));
 
   const tests: Loaded[] = [];
   for (const one of cases) {
@@ -387,9 +428,9 @@ export async function shareSteps(o: ShareOptions): Promise<string[]> {
     const devices = runsOn.every((name) => web.has(name)) ? runsOn.filter(proved) : [];
     if (devices.length > 0) tests.push({ id: one.id, title: scanned.title, file, rel: posix(one.file), group, devices, lines });
   }
-  const mine = tests.find((t) => t.id === o.id);
-  if (mine === undefined) return none;
-  const others = tests.filter((t) => t !== mine);
+  // The tests the rule is looked for in: the one just approved, or each of them.
+  const mines = o.id === undefined ? tests : tests.filter((t) => t.id === o.id);
+  if (mines.length === 0) return none;
 
   // A function is the rule's to cut where a test calls it and every call of it, in any file of the tests, is a line of one of these tests:
   // the steps cut off go back into the tests that called it, and one that no test calls would lose them. Its recording is this tier's,
@@ -412,104 +453,154 @@ export async function shareSteps(o: ShareOptions): Promise<string[]> {
   const hide = o.hide ?? ((text: string) => text);
   const title = (id: string): string => `${id}: ${cases.find((one) => one.id === id)?.title ?? ""}`;
   const inOrder = (ids: Iterable<string>): string[] => tests.map((t) => t.id).filter((id) => [...ids].includes(id));
-  const said: string[] = [];
-  const sharing = new Set<string>();
-  let shared = 0;
-  const homes = new Map<string, string>();
-  for (let found = sharedRun(mine, others, functions); found !== undefined; found = sharedRun(mine, others, functions)) {
-    const run = mine.lines.slice(found.at, found.at + found.length);
-    const has = functions.find((fn) => fn.name === found?.fn?.name);
-    let name = has?.name ?? "";
-    if (has === undefined) {
-      const taken = new Set([...known.keys(), ...functions.map((fn) => fn.name)]);
-      const prompt = ["Steps:", ...run.map((l) => l.text), "The tests that share them:", ...inOrder([...found.tests, mine.id]).map(title), `Names that are taken: ${[...taken].join(", ") || "none"}`].map(hide).join("\n");
-      // A name no model gave is made of the steps' own words: the budget's end and a provider out of reach stop the next case, not this function.
-      const answer = await o.models.complete<unknown>("writer", { system: NAME_SYSTEM, prompt, schema: NAME_SCHEMA }).catch((err: Error) => void o.log(`${o.id}: no name from the model for a steps function (${err.message.split("\n")[0]}); it is named by its first step`));
-      name = stepsName(answer, run.map((l) => l.step), taken);
+  // A line of `omniqa write` is under the case it wrote.
+  const lead = o.id === undefined ? "" : `${o.id}: `;
+  const done: Done[] = [];
+  for (let look = 0, more = true; more && look < LOOKS; look++) {
+    more = false;
+    for (const mine of mines) {
+      const others = tests.filter((t) => t !== mine);
+      for (let found = sharedRun(mine, others, functions); found !== undefined; found = sharedRun(mine, others, functions)) {
+        const run = mine.lines.slice(found.at, found.at + found.length);
+        const has = functions.find((fn) => fn.name === found?.fn?.name);
+        let name = has?.name ?? "";
+        if (has === undefined) {
+          const taken = new Set([...known.keys(), ...functions.map((fn) => fn.name)]);
+          const prompt = ["Steps:", ...run.map((l) => l.text), "The tests that share them:", ...inOrder([...found.tests, mine.id]).map(title), `Names that are taken: ${[...taken].join(", ") || "none"}`].map(hide).join("\n");
+          // A name no model gave is made of the steps' own words: the budget's end and a provider out of reach stop the next case, not this function.
+          // A dry run asks none: it says a new function by its steps.
+          const answer = o.dry === true ? undefined : await o.models.complete<unknown>("writer", { system: NAME_SYSTEM, prompt, schema: NAME_SCHEMA }).catch((err: Error) => void o.log(`${lead}no name from the model for a steps function (${err.message.split("\n")[0]}); it is named by its first step`));
+          name = stepsName(answer, run.map((l) => l.step), taken);
+        }
+        const inline = inOrder([...others.filter((t) => placesOf(t.lines, run.map((l) => l.step)).length > 0).map((t) => t.id), mine.id]);
+        const callers = has === undefined ? [] : inOrder(tests.filter((t) => calls(t, has.name)).map((t) => t.id));
+        const rest = (has?.lines.length ?? found.length) - found.length;
+        const fn = share(found, name, mine, others, functions) as LoadedFunction;
+        if (fn.made === true && fn.file === undefined) {
+          // Its group's file: the group of the oldest test that shares it, which the new test of `omniqa write` is not.
+          const oldest = tests.find((t) => found?.tests.includes(t.id) || (o.id === undefined && t === mine)) ?? mine;
+          fn.file = join(testDir, STEPS_DIR, `${groupSlug(oldest.group)}.ts`);
+        }
+        const where = `steps function ${fn.name} (${posix(relative(o.cwd, fn.file))})`;
+        const line =
+          has !== undefined
+            ? `${o.id ?? mine.id}: ${where}: ${rest > 0 ? `cut to the ${plural(found.length, "step")} ${mine.id} shares with it, a call there now; ${list(callers)} ${callers.length === 1 ? "has" : "have"} its other ${rest === 1 ? "step as a line" : `${rest} steps as lines`} of ${callers.length === 1 ? "its" : "their"} own` : `${list(inline)} ${inline.length === 1 ? "calls" : "call"} it in place of ${plural(found.length, "step")} of ${inline.length === 1 ? "its" : "their"} own`}`
+            : o.id === undefined
+              ? `${list(inline)}: ${where}: the ${plural(found.length, "step")} they share, a call in each now`
+              : `${lead}${where}: the ${plural(found.length, "step")} ${list(inline)} share, a call in each now`;
+        done.push({ fn: fn.name, mine: mine.id, line, length: found.length, inline, ids: [...inline, ...callers, ...found.tests] });
+        // Every test is looked at once more after a change: what a cut put back into two of them is theirs to share.
+        more = o.id === undefined;
+      }
     }
-    const inline = inOrder([...others.filter((t) => placesOf(t.lines, run.map((l) => l.step)).length > 0).map((t) => t.id), mine.id]);
-    const callers = has === undefined ? [] : inOrder(tests.filter((t) => calls(t, has.name)).map((t) => t.id));
-    const rest = (has?.lines.length ?? found.length) - found.length;
-    const fn = share(found, name, mine, others, functions) as LoadedFunction;
-    if (fn.made === true && fn.file === undefined) {
-      // Its group's file: the group of the oldest test that shares it.
-      const oldest = tests.find((t) => found?.tests.includes(t.id)) ?? mine;
-      fn.file = join(testDir, STEPS_DIR, `${groupSlug(oldest.group)}.ts`);
-    }
-    homes.set(fn.name, posix(relative(o.cwd, fn.file)));
-    const where = `steps function ${fn.name} (${homes.get(fn.name)})`;
-    if (has === undefined) said.push(`${where}: the ${plural(found.length, "step")} ${list(inline)} share, a call in each now`);
-    else if (rest > 0) said.push(`${where}: cut to the ${plural(found.length, "step")} ${mine.id} shares with it, a call there now; ${list(callers)} ${callers.length === 1 ? "has" : "have"} its other ${rest === 1 ? "step as a line" : `${rest} steps as lines`} of ${callers.length === 1 ? "its" : "their"} own`);
-    else said.push(`${where}: ${list(inline)} ${inline.length === 1 ? "calls" : "call"} it in place of ${plural(found.length, "step")} of ${inline.length === 1 ? "its" : "their"} own`);
-    for (const id of [...inline, ...callers, ...found.tests]) sharing.add(id);
-    shared += found.length;
   }
   const touched = functions.filter((fn) => fn.made === true || fn.changed === true);
   const changed = tests.filter((t) => t.changed === true || touched.some((fn) => calls(t, fn.name)));
   if (changed.length === 0) return none;
+  const rewritten = (of: Loaded[]): number => of.filter((t) => t.changed === true).length;
 
-  // Every file the rule writes, as it will read: a test file's block, its title in the recording, a function in its steps file and in that file's recording.
-  const writes = new Map<string, string>();
-  const now = async (file: string): Promise<string | undefined> => writes.get(file) ?? (await read(file));
-  const put = async (file: string, text: string): Promise<void> => void ((await read(file)) === text ? writes.delete(file) : writes.set(file, text));
-  for (const t of tests.filter((one) => one.changed === true)) {
-    const source = ((await now(t.file)) as string).split("\n");
-    const at = findTest(source.join("\n"), t.id) as { start: number; end: number };
-    source.splice(at.start + 1, at.end - at.start - 1, ...t.lines.map((l) => l.text));
-    await put(t.file, source.join("\n"));
-    const sidecar = recordingPath(testDir, t.file);
-    await put(sidecar, json({ ...(JSON.parse((await now(sidecar)) ?? "{}") as Recording), [t.title]: recordingOf(t.lines) }));
+  if (o.dry === true) {
+    for (const fn of functions.filter((one) => done.some((d) => d.fn === one.name))) {
+      const home = posix(relative(o.cwd, fn.file));
+      const whole = had.get(fn.name) ?? fn.lines.length;
+      // A new function and one cut to a part of itself are every caller's news, another one the news of the tests that call it from now on.
+      const ids = fn.made === true || whole > fn.lines.length ? tests.filter((t) => calls(t, fn.name)).map((t) => t.id) : inOrder(done.filter((d) => d.fn === fn.name).flatMap((d) => d.inline));
+      o.out(`${fn.made === true ? `a new steps function in ${home}` : `steps function ${fn.name} (${home})${whole > fn.lines.length ? `, cut to ${fn.lines.length} of its ${plural(whole, "step")}` : ""}`}, which ${list(ids)} would call:`);
+      for (const l of fn.lines) o.out(`  ${placedWords(l.step)}`);
+    }
+    return { files: [], functions: touched.length, tests: rewritten(changed), failed: 0 };
   }
-  for (const fn of touched) {
-    const was = await now(fn.file);
-    const body = fn.lines.map((l) => l.text);
-    if (fn.made === true) await put(fn.file, `${was === undefined ? HEAD : was.replace(/\n*$/, "\n")}\nexport async function ${fn.name}({ agent }) {\n${body.join("\n")}\n}\n`);
-    else {
-      const source = (was ?? "").split("\n");
-      const at = functionAt(source, fn.name) as { start: number; end: number };
-      source.splice(at.start + 1, at.end - at.start - 1, ...body);
-      await put(fn.file, source.join("\n"));
-    }
-    const sidecar = stepsRecording(testDir, tier, fn.file);
-    await put(sidecar, json({ ...(JSON.parse((await now(sidecar)) ?? "{}") as Recording), [fn.name]: recordingOf(fn.lines) }));
-  }
-  // The folders made for a new file: a project that had no steps file has no folder of them either.
-  const made: string[] = [];
-  const back = async (): Promise<void> => {
-    for (const file of writes.keys()) {
-      const was = texts.get(file);
-      if (was === undefined) await rm(file, { force: true });
-      else await writeFile(file, was);
-    }
-    for (const folder of made) await rm(folder, { recursive: true, force: true });
-  };
-  const all = `the ${plural(shared, "step")} ${list(inOrder(sharing))} share`;
-  try {
-    for (const [file, text] of writes) {
-      const folder = await mkdir(dirname(file), { recursive: true });
-      if (folder !== undefined) made.push(folder);
-      await writeFile(file, text);
-    }
-    // The run is the proof of all of it: a file that does not load and a function a test cannot call fail their tests there.
-    const ran: string[] = [];
-    for (const device of o.config.projects.map((p) => p.name)) {
-      const on = changed.filter((t) => t.devices.includes(device));
-      if (on.length === 0) continue;
-      const failed = await (o.replay ?? replayed(o))(on.map((t) => ({ id: t.id, title: t.title, file: t.rel })), device);
-      const [id, why] = [...failed][0] ?? [];
-      if (id !== undefined) {
-        await back();
-        o.out(`${o.id}: no steps function for ${all}: ${id} did not replay with no model call on ${device} (${why}); each test stays as it was`);
-        return none;
+
+  // Tests that share nothing with each other are proved apart: a group is the tests that call one function the rule made, changed
+  // or gave a caller. Those of `omniqa write` are the one case's: kept together or not at all.
+  const linking = functions.filter((fn) => touched.includes(fn) || done.some((d) => d.fn === fn.name));
+  const groups: Loaded[][] = o.id === undefined ? [] : [changed];
+  const left = new Set(o.id === undefined ? changed : []);
+  for (const start of changed) {
+    if (!left.delete(start)) continue;
+    const group = [start];
+    for (const member of group) {
+      for (const t of changed) {
+        if (left.has(t) && linking.some((fn) => calls(member, fn.name) && calls(t, fn.name)) && left.delete(t)) group.push(t);
       }
-      ran.push(device);
     }
-    for (const line of said) o.out(`${o.id}: ${line}`);
-    o.out(`${o.id}: ${list(changed.map((t) => t.id))} replayed with no model call (${ran.join(", ")})`);
-  } catch (err) {
-    await back();
-    o.out(`${o.id}: no steps function for ${all}: ${(err as Error).message.split("\n")[0]}; each test stays as it was`);
-    return none;
+    groups.push(changed.filter((t) => group.includes(t)));
   }
-  return [...writes.keys()].map((file) => posix(relative(o.cwd, file))).toSorted();
+
+  // What the groups before this one wrote and kept: the next one's files are made of that.
+  // ponytail: a run a group and a device. One run a device for all of them, and the groups whose tests failed put back after it,
+  // once a project has so many groups that the runs' starts are what the command takes its time for.
+  const kept = new Map<string, string>();
+  const onDisk = async (file: string): Promise<string | undefined> => kept.get(file) ?? (await read(file));
+  const did = { functions: 0, tests: 0, failed: 0 };
+  for (const group of groups) {
+    const fns = touched.filter((fn) => group.some((t) => calls(t, fn.name)));
+    const said = done.filter((d) => group.some((t) => t.id === d.mine));
+    // Every file the rule writes, as it will read: a test file's block, its title in the recording, a function in its steps file and in that file's recording.
+    const writes = new Map<string, string>();
+    const now = async (file: string): Promise<string | undefined> => writes.get(file) ?? (await onDisk(file));
+    const put = async (file: string, text: string): Promise<void> => void ((await onDisk(file)) === text ? writes.delete(file) : writes.set(file, text));
+    for (const t of group.filter((one) => one.changed === true)) {
+      const source = ((await now(t.file)) as string).split("\n");
+      const at = findTest(source.join("\n"), t.id) as { start: number; end: number };
+      source.splice(at.start + 1, at.end - at.start - 1, ...t.lines.map((l) => l.text));
+      await put(t.file, source.join("\n"));
+      const sidecar = recordingPath(testDir, t.file);
+      await put(sidecar, json({ ...(JSON.parse((await now(sidecar)) ?? "{}") as Recording), [t.title]: recordingOf(t.lines) }));
+    }
+    for (const fn of fns) {
+      const was = await now(fn.file);
+      const body = fn.lines.map((l) => l.text);
+      if (fn.made === true) await put(fn.file, `${was === undefined ? HEAD : was.replace(/\n*$/, "\n")}\nexport async function ${fn.name}({ agent }) {\n${body.join("\n")}\n}\n`);
+      else {
+        const source = (was ?? "").split("\n");
+        const at = functionAt(source, fn.name) as { start: number; end: number };
+        source.splice(at.start + 1, at.end - at.start - 1, ...body);
+        await put(fn.file, source.join("\n"));
+      }
+      const sidecar = stepsRecording(testDir, tier, fn.file);
+      await put(sidecar, json({ ...(JSON.parse((await now(sidecar)) ?? "{}") as Recording), [fn.name]: recordingOf(fn.lines) }));
+    }
+    // The folders made for a new file: a project that had no steps file has no folder of them either.
+    const made: string[] = [];
+    const ran: string[] = [];
+    let why: string | undefined;
+    try {
+      for (const [file, text] of writes) {
+        const folder = await mkdir(dirname(file), { recursive: true });
+        if (folder !== undefined) made.push(folder);
+        await writeFile(file, text);
+      }
+      // The run is the proof of all of it: a file that does not load and a function a test cannot call fail their tests there.
+      for (const device of o.config.projects.map((p) => p.name)) {
+        const on = group.filter((t) => t.devices.includes(device));
+        if (on.length === 0) continue;
+        const [id, reason] = [...(await (o.replay ?? replayed(o))(on.map((t) => ({ id: t.id, title: t.title, file: t.rel })), device))][0] ?? [];
+        if (id !== undefined) {
+          why = `${id} did not replay with no model call on ${device} (${reason})`;
+          break;
+        }
+        ran.push(device);
+      }
+    } catch (err) {
+      why = (err as Error).message.split("\n")[0];
+    }
+    if (why !== undefined) {
+      for (const file of writes.keys()) {
+        const was = await onDisk(file);
+        if (was === undefined) await rm(file, { force: true });
+        else await writeFile(file, was);
+      }
+      for (const folder of made) await rm(folder, { recursive: true, force: true });
+      o.out(`${lead}no steps function for the ${said.length === 1 ? plural(said[0]?.length ?? 0, "step") : "steps"} ${list(inOrder(said.flatMap((d) => d.ids)))} share: ${why}; each test stays as it was`);
+      did.failed++;
+      continue;
+    }
+    for (const d of said) o.out(d.line);
+    o.out(`${lead}${list(group.map((t) => t.id))} replayed with no model call (${ran.join(", ")})`);
+    for (const [file, text] of writes) kept.set(file, text);
+    did.functions += fns.length;
+    did.tests += rewritten(group);
+  }
+  return { files: [...kept.keys()].map((file) => posix(relative(o.cwd, file))).toSorted(), ...did };
 }

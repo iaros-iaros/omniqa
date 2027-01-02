@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildPlan, normalizeConfig, parseProduct, planPath, recordingPath, stepKey, testTitle, writePlan, type Models, type Recording, type StoredEntry } from "@omniqa/core";
-import { recordingOf, share, sharedRun, shareSteps, stepsName, type Line, type Replay, type SharingFunction, type SharingTest } from "../src/shared-steps.ts";
+import { recordingOf, share, shareAll, sharedRun, shareSteps, stepsName, type Line, type Replay, type SharingFunction, type SharingTest } from "../src/shared-steps.ts";
 import { stepsRecording } from "../src/steps.ts";
 import { placed, placedWords, renderE2eTest, suiteFile, upsertTest, type StepKind, type TestStep } from "../src/writer.ts";
 
@@ -434,4 +434,258 @@ test("a new test that has the whole of a steps function only the other tier's te
   await writeFile(join(hand.cwd, file), (await hand.read(file)).replace(/(test\("shop-1: [^\n]*\n)/, "$1  await page.waitForTimeout(100);\n"));
   const kept = await shared(hand, "shop-3", { environment: environment(", tier: prod") });
   assert.deepEqual(kept.wrote, ["tests/__recordings__/prod/e2e/shop.json", file]);
+});
+
+// ---- every approved test of a project at once: omniqa steps ----
+
+const PAY = ["do open the cart", "assert the total is $9"];
+const LEAVE = ["do leave the shop", "assert the shop says goodbye"];
+const LEAVES = 'export async function leave({ agent }) {\n  await agent.do("leave the shop");\n  await agent.assert("the shop says goodbye");\n}\n';
+
+/** The rule on every approved test of a project, as `omniqa steps` runs it: what it printed, what it ran, what it asked and what it answered. */
+async function sharedAll(p: { cwd: string }, o: { names?: unknown[]; fails?: Record<string, string>; dry?: boolean; environment?: ReturnType<typeof environment> } = {}) {
+  const [out, ran, asked]: [string[], [string, string[]][], string[]] = [[], [], []];
+  const names = [...(o.names ?? [])];
+  const models: Models = {
+    async complete<T>(role: string, req: { prompt: string }): Promise<T> {
+      asked.push(`${role}\n${req.prompt}`);
+      return (names.shift() ?? {}) as T;
+    },
+  };
+  const replay: Replay = async (tests, device) => {
+    ran.push([device, tests.map((one) => one.id)]);
+    return new Map(Object.entries(o.fails ?? {}).filter(([failed]) => tests.some((one) => one.id === failed)));
+  };
+  const did = await shareAll({ cwd: p.cwd, env: {}, config, envName: "stage", environment: o.environment ?? environment(), models, ...(o.dry === true ? { dry: true } : {}), out: (line) => out.push(line), log: (line) => out.push(`log: ${line}`), progress: () => {}, replay });
+  return { out, ran, asked, did };
+}
+
+const WROTE = ["tests/__recordings__/dev/e2e/shop.json", "tests/__recordings__/dev/steps/cart.json", "tests/dev/e2e/shop.e2e.ts", "tests/steps/cart.ts"];
+/** A test of a file, from its first line to its last. */
+const block = (source: string, id: string): string => source.slice(source.indexOf(`test("${id}: `), source.indexOf("\n});\n", source.indexOf(`test("${id}: `)));
+
+test("every approved test at once: the steps the most tests share are a function first, what two of them share besides is a second one, each test calls what it has, a test of the other tier is not read, and each changed test is replayed once on the devices it runs on", async () => {
+  const p = await project([
+    { title: "A guest adds a widget", steps: ["goto /", ...CART, ...PAY], devices: ["desktop", "mobile"] },
+    { title: "A guest pays", steps: ["goto /", ...CART, ...PAY, "expectTitle Shop"] },
+    { title: "A guest adds two", steps: ["goto /", ...CART, "do add another"] },
+    { title: "A guest reads about us", steps: ["goto /", "do click About"] },
+    { title: "A visitor adds a widget", steps: ["goto /", ...CART], tier: "prod" },
+    { title: "A visitor adds two", steps: ["goto /", ...CART], tier: "prod" },
+  ]);
+  const production = await p.read("tests/prod/e2e/shop.e2e.ts");
+  const r = await sharedAll(p, { names: [{ name: "addToCart" }, { name: "pay" }] });
+  assert.deepEqual(r.did, { files: WROTE, functions: 2, tests: 3, failed: 0 });
+  assert.deepEqual(r.out, [
+    "shop-1, shop-2, and shop-3: steps function addToCart (tests/steps/cart.ts): the 2 steps they share, a call in each now",
+    "shop-1 and shop-2: steps function pay (tests/steps/cart.ts): the 2 steps they share, a call in each now",
+    "shop-1, shop-2, and shop-3 replayed with no model call (desktop, mobile)",
+  ]);
+  assert.equal(await p.read("tests/steps/cart.ts"), `${STEPS_HEAD}\nexport async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n\nexport async function pay({ agent }) {\n  await agent.do("open the cart");\n  await agent.assert("the total is $9");\n}\n`);
+  assert.equal(await p.read(p.file), `${HEAD}
+test("shop-1: A guest adds a widget", { tag: ["@cart", "*desktop", "*mobile"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.steps.addToCart();
+  await agent.steps.pay();
+});
+
+test("shop-2: A guest pays", { tag: ["@cart", "*desktop"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.steps.addToCart();
+  await agent.steps.pay();
+  await expect(page).toHaveTitle(/Shop/);
+});
+
+test("shop-3: A guest adds two", { tag: ["@cart", "*desktop"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.steps.addToCart();
+  await agent.do("add another");
+});
+
+test("shop-4: A guest reads about us", { tag: ["@cart", "*desktop"] }, async ({ page, agent }) => {
+  await page.goto("/");
+  await agent.do("click About");
+});
+`);
+  assert.equal(await p.read("tests/prod/e2e/shop.e2e.ts"), production, "the other tier's tests are another run's");
+  // Each function has what the first of its tests recorded, and each test the calls as single steps.
+  assert.deepEqual(await p.recording("tests/__recordings__/dev/steps/cart.json"), {
+    addToCart: { [stepKey(0, 'click "Add to cart"')]: recorded(step(CART[0]!), "shop-1")!, [stepKey(1, "the cart shows one item")]: recorded(step(CART[1]!), "shop-1")! },
+    pay: { [stepKey(0, "open the cart")]: recorded(step(PAY[0]!), "shop-1")!, [stepKey(1, "the total is $9")]: recorded(step(PAY[1]!), "shop-1")! },
+  });
+  const tests = await p.recording("tests/__recordings__/dev/e2e/shop.json");
+  assert.deepEqual(tests["shop-2: A guest pays"], { [stepKey(0, "agent.steps.addToCart")]: { steps: "addToCart" }, [stepKey(1, "agent.steps.pay")]: { steps: "pay" } });
+  assert.deepEqual(tests["shop-3: A guest adds two"], { [stepKey(0, "agent.steps.addToCart")]: { steps: "addToCart" }, [stepKey(1, "add another")]: recorded(step("do add another"), "shop-3")! });
+  assert.deepEqual(r.ran, [["desktop", ["shop-1", "shop-2", "shop-3"]], ["mobile", ["shop-1"]]], "once a device, whatever the number of functions");
+  // One call a new function, for its name: the second is told the first's.
+  assert.equal(r.asked.length, 2);
+  assert.match(r.asked[1]!, /^writer\nSteps:\n {2}await agent\.do\("open the cart"\);\n {2}await agent\.assert\("the total is \$9"\);\nThe tests that share them:\nshop-1: A guest adds a widget\nshop-2: A guest pays\nNames that are taken: addToCart$/);
+  // A second run finds nothing more, asks nothing and runs nothing.
+  const again = await sharedAll(p);
+  assert.deepEqual([again.did, again.out, again.ran, again.asked], [{ files: [], functions: 0, tests: 0, failed: 0 }, [], [], []]);
+});
+
+test("tests that share nothing with each other are proved apart: a test that does not replay puts back the function it is part of and the tests that call it, and what the others share is kept", async () => {
+  const p = await project([
+    { title: "A guest adds a widget", steps: ["goto /", ...CART] },
+    { title: "A guest adds two", steps: ["goto /", ...CART, "do add another"] },
+    { title: "A guest pays", steps: ["goto /cart", ...PAY] },
+    { title: "A guest pays twice", steps: ["goto /cart", ...PAY, "do pay again"] },
+  ]);
+  const before = { tests: await p.read(p.file), recording: await p.recording("tests/__recordings__/dev/e2e/shop.json") };
+  const r = await sharedAll(p, { names: [{ name: "addToCart" }, { name: "pay" }], fails: { "shop-4": 'its step "the total is $9" would have asked a model' } });
+  assert.deepEqual(r.did, { files: WROTE, functions: 1, tests: 2, failed: 1 });
+  assert.deepEqual(r.out, [
+    "shop-1 and shop-2: steps function addToCart (tests/steps/cart.ts): the 2 steps they share, a call in each now",
+    "shop-1 and shop-2 replayed with no model call (desktop)",
+    'no steps function for the 2 steps shop-3 and shop-4 share: shop-4 did not replay with no model call on desktop (its step "the total is $9" would have asked a model); each test stays as it was',
+  ]);
+  assert.deepEqual(r.ran, [["desktop", ["shop-1", "shop-2"]], ["desktop", ["shop-3", "shop-4"]]]);
+  // The file both groups' tests are in has the first group's calls, and the second group's tests as they were.
+  const tests = await p.read(p.file);
+  for (const id of ["shop-1", "shop-2"]) assert.match(block(tests, id), /\n {2}await page\.goto\("\/"\);\n {2}await agent\.steps\.addToCart\(\);/, id);
+  for (const id of ["shop-3", "shop-4"]) assert.equal(block(tests, id), block(before.tests, id), id);
+  assert.equal(await p.read("tests/steps/cart.ts"), `${STEPS_HEAD}\nexport async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n`, "no function of the group that was put back");
+  assert.deepEqual(Object.keys(await p.recording("tests/__recordings__/dev/steps/cart.json")), ["addToCart"]);
+  const recording = await p.recording("tests/__recordings__/dev/e2e/shop.json");
+  for (const title of ["shop-3: A guest pays", "shop-4: A guest pays twice"]) assert.deepEqual(recording[title], before.recording[title], title);
+  assert.deepEqual(recording["shop-1: A guest adds a widget"], { [stepKey(0, "agent.steps.addToCart")]: { steps: "addToCart" } });
+});
+
+test("steps a cut puts back into two tests are shared again: a second look at every test makes them a function, and the tests are still replayed once", async () => {
+  const source = 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n  await agent.do("open the cart");\n}\n';
+  const p = await project(
+    [
+      { title: "A guest pays", steps: ["goto /", "steps addToCart", "assert the total is $9"] },
+      { title: "A guest pays again", steps: ["goto /", "steps addToCart", "assert the total is $9", "do pay again"] },
+      { title: "A guest adds a widget", steps: ["goto /", ...CART, "expectTitle Shop"] },
+    ],
+    { "cart.ts": { source, recorded: { addToCart: [...CART, "do open the cart"] } } },
+  );
+  const r = await sharedAll(p, { names: [{ name: "pay" }] });
+  assert.deepEqual(r.did, { files: WROTE, functions: 2, tests: 3, failed: 0 });
+  assert.deepEqual(r.out, [
+    "shop-3: steps function addToCart (tests/steps/cart.ts): cut to the 2 steps shop-3 shares with it, a call there now; shop-1 and shop-2 have its other step as a line of their own",
+    "shop-1 and shop-2: steps function pay (tests/steps/cart.ts): the 2 steps they share, a call in each now",
+    "shop-1, shop-2, and shop-3 replayed with no model call (desktop)",
+  ]);
+  assert.equal(await p.read("tests/steps/cart.ts"), `${source.replace('  await agent.do("open the cart");\n', "")}\nexport async function pay({ agent }) {\n  await agent.do("open the cart");\n  await agent.assert("the total is $9");\n}\n`);
+  const tests = await p.read(p.file);
+  assert.match(tests, /test\("shop-1: [^\n]*\n {2}await page\.goto\("\/"\);\n {2}await agent\.steps\.addToCart\(\);\n {2}await agent\.steps\.pay\(\);\n\}\);\n/);
+  assert.match(tests, /test\("shop-2: [^\n]*\n {2}await page\.goto\("\/"\);\n {2}await agent\.steps\.addToCart\(\);\n {2}await agent\.steps\.pay\(\);\n {2}await agent\.do\("pay again"\);\n\}\);\n/);
+  // The step that came out of the first function keeps what that function had recorded for it.
+  assert.deepEqual((await p.recording("tests/__recordings__/dev/steps/cart.json")).pay, { [stepKey(0, "open the cart")]: recorded(step("do open the cart"), "addToCart")!, [stepKey(1, "the total is $9")]: recorded(step("assert the total is $9"), "shop-1")! });
+  assert.deepEqual(r.ran, [["desktop", ["shop-1", "shop-2", "shop-3"]]]);
+});
+
+test("a dry run says what would be made, each function with its steps and the tests that would call it, and writes, asks and runs nothing", async () => {
+  const source = 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n  await agent.do("open the cart");\n}\n';
+  const p = await project(
+    [
+      { title: "A guest opens the cart", steps: ["goto /", "steps addToCart", "do look"] },
+      { title: "A guest adds a widget", steps: ["goto /", ...CART, "expectTitle Shop"] },
+      { title: "A guest pays", steps: ["goto /cart", ...PAY] },
+      { title: "A guest pays twice", steps: ["goto /cart", ...PAY, "do pay again"] },
+      { title: "A guest leaves", steps: ["goto /", "steps leave"] },
+      { title: "A guest leaves again", steps: ["goto /", ...LEAVE, "do come back"] },
+    ],
+    { "cart.ts": { source, recorded: { addToCart: [...CART, "do open the cart"] } }, "leave.ts": { source: LEAVES, recorded: { leave: LEAVE } } },
+  );
+  const before = await p.tree();
+  const r = await sharedAll(p, { dry: true });
+  assert.deepEqual(r.out, [
+    "steps function addToCart (tests/steps/cart.ts), cut to 2 of its 3 steps, which shop-1 and shop-2 would call:",
+    '  click "Add to cart"',
+    "  the cart shows one item",
+    // A function that stays as it is: the test that would call it from now on, not the one that calls it already.
+    "steps function leave (tests/steps/leave.ts), which shop-6 would call:",
+    "  leave the shop",
+    "  the shop says goodbye",
+    "a new steps function in tests/steps/cart.ts, which shop-3 and shop-4 would call:",
+    "  open the cart",
+    "  the total is $9",
+  ]);
+  assert.deepEqual([r.did, r.ran, r.asked], [{ files: [], functions: 2, tests: 5, failed: 0 }, [], []]);
+  assert.deepEqual(await p.tree(), before);
+});
+
+test("the other tier's tests after the first tier's: they call the function the first tier's tests were given, whose file stays as it is, and the function has a recording of their tier, made of what they recorded", async () => {
+  const p = await project([
+    { title: "A guest adds a widget", steps: ["goto /", ...CART] },
+    { title: "A guest adds two", steps: ["goto /", ...CART, "do add another"] },
+    { title: "A visitor adds a widget", steps: ["goto /", ...CART], tier: "prod" },
+    { title: "A visitor adds two", steps: ["goto /", ...CART, "do add another"], tier: "prod" },
+  ]);
+  await sharedAll(p, { names: [{ name: "addToCart" }] });
+  const [source, dev] = [await p.read("tests/steps/cart.ts"), await p.read("tests/__recordings__/dev/steps/cart.json")];
+  const r = await sharedAll(p, { environment: environment(", tier: prod") });
+  assert.deepEqual(r.out, ["shop-3: steps function addToCart (tests/steps/cart.ts): shop-3 and shop-4 call it in place of 2 steps of their own", "shop-3 and shop-4 replayed with no model call (desktop)"]);
+  assert.deepEqual(r.did, { files: ["tests/__recordings__/prod/e2e/shop.json", "tests/__recordings__/prod/steps/cart.json", "tests/prod/e2e/shop.e2e.ts"], functions: 1, tests: 2, failed: 0 });
+  assert.deepEqual([r.asked, r.ran], [[], [["desktop", ["shop-3", "shop-4"]]]]);
+  assert.match(await p.read("tests/prod/e2e/shop.e2e.ts"), /test\("shop-4: [^\n]*\n {2}await page\.goto\("\/"\);\n {2}await agent\.steps\.addToCart\(\);\n {2}await agent\.do\("add another"\);\n\}\);\n/);
+  // A function's recording is a tier's: production's is what the production tests recorded there, and the other tier's is not touched.
+  assert.deepEqual(await p.recording("tests/__recordings__/prod/steps/cart.json"), { addToCart: { [stepKey(0, 'click "Add to cart"')]: recorded(step(CART[0]!), "shop-3")!, [stepKey(1, "the cart shows one item")]: recorded(step(CART[1]!), "shop-3")! } });
+  assert.deepEqual([await p.read("tests/steps/cart.ts"), await p.read("tests/__recordings__/dev/steps/cart.json")], [source, dev]);
+  // The function is not this tier's to cut while the other tier's tests call it: a part of it that these tests share is a function of its own.
+  const part = await project(
+    [
+      { title: "A guest opens the cart", steps: ["goto /", "steps addToCart"] },
+      { title: "A visitor adds a widget", steps: ["goto /", ...CART], tier: "prod" },
+      { title: "A visitor adds two", steps: ["goto /", ...CART, "do add another"], tier: "prod" },
+      { title: "A visitor opens the cart", steps: ["goto /", "steps addToCart"], tier: "prod" },
+    ],
+    { "cart.ts": { source: 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n  await agent.do("open the cart");\n}\n', recorded: { addToCart: [...CART, "do open the cart"] } } },
+  );
+  // Production's own recording of the function, so that the production test that calls it is one the rule reads.
+  await mkdir(join(part.cwd, "tests/__recordings__/prod/steps"), { recursive: true });
+  await writeFile(join(part.cwd, "tests/__recordings__/prod/steps/cart.json"), await part.read("tests/__recordings__/dev/steps/cart.json"));
+  const own = await sharedAll(part, { names: [{ name: "addOne" }], environment: environment(", tier: prod") });
+  assert.deepEqual(own.out, ["shop-2 and shop-3: steps function addOne (tests/steps/cart.ts): the 2 steps they share, a call in each now", "shop-2 and shop-3 replayed with no model call (desktop)"]);
+  assert.match(await part.read("tests/steps/cart.ts"), /\n {2}await agent\.do\("open the cart"\);\n\}\n\nexport async function addOne\(\{ agent \}\) \{\n/);
+});
+
+test("tests that one function links are proved together: two that call a function from now on, which itself stays as it is, are one run, the test that called it already is not run, and of a group with two functions that does not replay the run says the steps of both", async () => {
+  const p = await project(
+    [
+      { title: "A guest leaves", steps: ["goto /", "steps leave"] },
+      { title: "A guest leaves again", steps: ["goto /", ...LEAVE, "do come back"] },
+      { title: "A guest leaves for good", steps: ["goto /", ...LEAVE] },
+    ],
+    { "leave.ts": { source: LEAVES, recorded: { leave: LEAVE } } },
+  );
+  const r = await sharedAll(p);
+  assert.deepEqual(r.out, ["shop-2: steps function leave (tests/steps/leave.ts): shop-2 and shop-3 call it in place of 2 steps of their own", "shop-2 and shop-3 replayed with no model call (desktop)"]);
+  assert.deepEqual(r.ran, [["desktop", ["shop-2", "shop-3"]]]);
+  assert.deepEqual(r.did, { files: ["tests/__recordings__/dev/e2e/shop.json", "tests/dev/e2e/shop.e2e.ts"], functions: 0, tests: 2, failed: 0 });
+  assert.equal(await p.read("tests/steps/leave.ts"), LEAVES);
+  // Two functions, three tests, one of which does not replay: all of it is put back, and nothing is counted as made.
+  const two = await project([
+    { title: "A guest adds a widget", steps: ["goto /", ...CART, ...PAY] },
+    { title: "A guest pays", steps: ["goto /", ...CART, ...PAY, "expectTitle Shop"] },
+    { title: "A guest adds two", steps: ["goto /", ...CART, "do add another"] },
+  ]);
+  const before = await two.tree();
+  const failed = await sharedAll(two, { names: [{ name: "addToCart" }, { name: "pay" }], fails: { "shop-2": "it did not run" } });
+  assert.deepEqual(failed.out, ["no steps function for the steps shop-1, shop-2, and shop-3 share: shop-2 did not replay with no model call on desktop (it did not run); each test stays as it was"]);
+  assert.deepEqual(failed.did, { files: [], functions: 0, tests: 0, failed: 1 });
+  assert.deepEqual(await two.tree(), before);
+});
+
+test("a new function's file is the group's of the first test that shares it, and a test that calls a function whose recording gained a device's is run with the others and not counted as rewritten", async () => {
+  const groups = await project([
+    { title: "A guest checks out", steps: ["goto /", ...CART], tags: ["@checkout"] },
+    { title: "A guest adds two", steps: ["goto /", ...CART, "do add another"] },
+  ]);
+  const made = await sharedAll(groups, { names: [{ name: "addToCart" }] });
+  assert.deepEqual(made.did.files, ["tests/__recordings__/dev/e2e/shop.json", "tests/__recordings__/dev/steps/checkout.json", "tests/dev/e2e/shop.e2e.ts", "tests/steps/checkout.ts"]);
+  const source = 'export async function addToCart({ agent }) {\n  await agent.do("click \\"Add to cart\\"");\n  await agent.assert("the cart shows one item");\n}\n';
+  const cases: Made[] = [
+    { title: "A guest opens the cart", steps: ["goto /", "steps addToCart", "do open the cart"], devices: ["desktop", "mobile"] },
+    { title: "A guest adds a widget", steps: ["goto /", ...CART, "expectTitle Shop"], devices: ["desktop", "mobile"], mobile: [0] },
+  ];
+  const dry = await sharedAll(await project(cases, { "cart.ts": { source, recorded: { addToCart: CART } } }), { dry: true });
+  assert.deepEqual([dry.out[0], dry.did], ["steps function addToCart (tests/steps/cart.ts), which shop-2 would call:", { files: [], functions: 1, tests: 1, failed: 0 }]);
+  const r = await sharedAll(await project(cases, { "cart.ts": { source, recorded: { addToCart: CART } } }));
+  assert.deepEqual(r.did, { files: ["tests/__recordings__/dev/e2e/shop.json", "tests/__recordings__/dev/steps/cart.json", "tests/dev/e2e/shop.e2e.ts"], functions: 1, tests: 1, failed: 0 });
+  assert.deepEqual(r.ran, [["desktop", ["shop-1", "shop-2"]], ["mobile", ["shop-1", "shop-2"]]]);
 });
