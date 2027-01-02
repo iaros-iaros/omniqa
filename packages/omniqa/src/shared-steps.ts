@@ -331,7 +331,12 @@ export interface ShareAllOptions extends Omit<ShareOptions, "id"> {
   dry?: boolean;
 }
 
-/** What the rule did to a project's tests: the files it wrote, by their paths in the project, the steps functions it made or changed, the tests it rewrote, and the groups of tests it put back because one of them did not replay. Of a dry run, what it would make and rewrite. */
+/**
+ * What the rule did to a project's tests: the files it wrote, by their paths in the project, the steps functions it made or cut
+ * to a part of themselves, the tests it rewrote, and the groups of tests it put back because one of them did not replay. Of a
+ * dry run, what it would make and rewrite. A function whose recording alone gained something is not counted: its steps are as
+ * they were, and one the other tier's tests are given the call of is the function the first tier's run made.
+ */
 export interface SharedAll {
   files: string[];
   functions: number;
@@ -499,6 +504,8 @@ async function rule(o: Omit<ShareOptions, "id"> & { id?: string; dry?: boolean }
   const changed = tests.filter((t) => t.changed === true || touched.some((fn) => calls(t, fn.name)));
   if (changed.length === 0) return none;
   const rewritten = (of: Loaded[]): number => of.filter((t) => t.changed === true).length;
+  /** The functions whose steps the rule wrote: the new ones, and those cut to a part of themselves. */
+  const written = (of: LoadedFunction[]): number => of.filter((fn) => fn.made === true || (had.get(fn.name) ?? fn.lines.length) > fn.lines.length).length;
 
   if (o.dry === true) {
     for (const fn of functions.filter((one) => done.some((d) => d.fn === one.name))) {
@@ -509,7 +516,7 @@ async function rule(o: Omit<ShareOptions, "id"> & { id?: string; dry?: boolean }
       o.out(`${fn.made === true ? `a new steps function in ${home}` : `steps function ${fn.name} (${home})${whole > fn.lines.length ? `, cut to ${fn.lines.length} of its ${plural(whole, "step")}` : ""}`}, which ${list(ids)} would call:`);
       for (const l of fn.lines) o.out(`  ${placedWords(l.step)}`);
     }
-    return { files: [], functions: touched.length, tests: rewritten(changed), failed: 0 };
+    return { files: [], functions: written(touched), tests: rewritten(changed), failed: 0 };
   }
 
   // Tests that share nothing with each other are proved apart: a group is the tests that call one function the rule made, changed
@@ -618,7 +625,7 @@ async function rule(o: Omit<ShareOptions, "id"> & { id?: string; dry?: boolean }
     for (const d of said) o.out(d.line);
     o.out(`${lead}${list(group.map((t) => t.id))} replayed with no model call (${ran.join(", ")})`);
     for (const [file, text] of writes) kept.set(file, text);
-    did.functions += fns.length;
+    did.functions += written(fns);
     did.tests += rewritten(group);
   }
   return { files: [...kept.keys()].map((file) => posix(relative(o.cwd, file))).toSorted(), ...did };

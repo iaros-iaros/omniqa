@@ -1215,7 +1215,8 @@ share become a function first, and looks at every test again until none shares t
 function cut to a part of itself puts steps back into the tests that called it, which those tests may share. Each
 tier's tests are taken apart from the other's, the dev tests first, on the tier's first environment that explores
 (`--env <name>` names the one of its tier). The one thing a model is asked is a new function's name, a call each, which
-the run counts and the state keeps with the writer's.
+the run counts and the state keeps with the writer's. The last line counts the functions the run made or cut to a part
+of themselves: one that the tests of both tiers call from now on is counted once.
 
 Each changed test is run once on every device it replays on, as above, whatever the number of its functions. Tests
 that share nothing with each other are proved apart: the tests that call one function the rule made, changed or gave a
@@ -1237,6 +1238,9 @@ a new steps function in tests/steps/cart.ts, which cart-1, cart-2, and cart-4 wo
   the cart shows one item
 dry run: nothing written
 ```
+
+A dry run reads each tier's tests against the files as they are: steps the tests of both tiers share are said as a new
+function once for each tier, where the run makes one function and gives the second tier's tests its call.
 
 A call is not a step the rule shares, and a function calls no other function. So a long flow that two tests share whole
 and a third test in part becomes several functions, which the two tests call one after another: the part all three

@@ -633,7 +633,8 @@ test("the other tier's tests after the first tier's: they call the function the 
   const [source, dev] = [await p.read("tests/steps/cart.ts"), await p.read("tests/__recordings__/dev/steps/cart.json")];
   const r = await sharedAll(p, { environment: environment(", tier: prod") });
   assert.deepEqual(r.out, ["shop-3: steps function addToCart (tests/steps/cart.ts): shop-3 and shop-4 call it in place of 2 steps of their own", "shop-3 and shop-4 replayed with no model call (desktop)"]);
-  assert.deepEqual(r.did, { files: ["tests/__recordings__/prod/e2e/shop.json", "tests/__recordings__/prod/steps/cart.json", "tests/prod/e2e/shop.e2e.ts"], functions: 1, tests: 2, failed: 0 });
+  // The function is counted by the tier that made it: here its steps are as they were, and only its recording of this tier is new.
+  assert.deepEqual(r.did, { files: ["tests/__recordings__/prod/e2e/shop.json", "tests/__recordings__/prod/steps/cart.json", "tests/prod/e2e/shop.e2e.ts"], functions: 0, tests: 2, failed: 0 });
   assert.deepEqual([r.asked, r.ran], [[], [["desktop", ["shop-3", "shop-4"]]]]);
   assert.match(await p.read("tests/prod/e2e/shop.e2e.ts"), /test\("shop-4: [^\n]*\n {2}await page\.goto\("\/"\);\n {2}await agent\.steps\.addToCart\(\);\n {2}await agent\.do\("add another"\);\n\}\);\n/);
   // A function's recording is a tier's: production's is what the production tests recorded there, and the other tier's is not touched.
@@ -697,9 +698,9 @@ test("a new function's file is the group's of the first test that shares it, and
     { title: "A guest adds a widget", steps: ["goto /", ...CART, "expectTitle Shop"], devices: ["desktop", "mobile"], mobile: [0] },
   ];
   const dry = await sharedAll(await project(cases, { "cart.ts": { source, recorded: { addToCart: CART } } }), { dry: true });
-  assert.deepEqual([dry.out[0], dry.did], ["steps function addToCart (tests/steps/cart.ts), which shop-2 would call:", { files: [], functions: 1, tests: 1, failed: 0 }]);
+  assert.deepEqual([dry.out[0], dry.did], ["steps function addToCart (tests/steps/cart.ts), which shop-2 would call:", { files: [], functions: 0, tests: 1, failed: 0 }]);
   const r = await sharedAll(await project(cases, { "cart.ts": { source, recorded: { addToCart: CART } } }));
-  assert.deepEqual(r.did, { files: ["tests/__recordings__/dev/e2e/shop.json", "tests/__recordings__/dev/steps/cart.json", "tests/dev/e2e/shop.e2e.ts"], functions: 1, tests: 1, failed: 0 });
+  assert.deepEqual(r.did, { files: ["tests/__recordings__/dev/e2e/shop.json", "tests/__recordings__/dev/steps/cart.json", "tests/dev/e2e/shop.e2e.ts"], functions: 0, tests: 1, failed: 0 });
   assert.deepEqual(r.ran, [["desktop", ["shop-1", "shop-2"]], ["mobile", ["shop-1", "shop-2"]]]);
 });
 
