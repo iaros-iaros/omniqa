@@ -20,6 +20,7 @@ Every command, file and switch in detail. Start with the [README](../README.md) 
 | `omniqa plan review` | `tests/plan.md` as a page in your browser: uncheck what should not be covered, rename a tag, switch the devices an e2e case runs on, add feedback, Apply; `--static` writes `tests/plan.html`; `--port`, `--timeout <minutes>` |
 | `omniqa plan add "<suite-slug>: <title>"` | append a planned case (ids continue the suite's numbering, a new slug creates the suite), anchored in one planner round; `--type`, `--tier` (one), `--tag` (repeatable), `--device <project>` (repeatable: the devices an e2e case runs on, the plan's own where it is left out), `--priority`, `--note`; prints the `omniqa write --case` command |
 | `omniqa write` | the test writer: one `test()` per planned case, walked in a browser session on its own tier (a prod case on a production-tier environment that explores) and on the first of its devices, run once there and then on each other web device of its row (a test is kept once it passed on all of them), judged by the reviewer; `--suite`, `--case`, `--priority`, `--tier`, `--type`, `--env`, `--project` (the one device to write a case on, which its row must name), `--budget N`, `--persist` / `--no-persist`, `--dry-run`; `--selected` writes the tests ticked under "Proposed tests" on the open pull request of the branch under test, marks the unticked ones skipped and replaces that section with what became of each ([Proposed tests](#proposed-tests)) |
+| `omniqa steps` | the [steps files](#steps-files) of the tests a project has already: where two or more approved e2e tests of a tier have the same two or more steps in a row, word for word, the steps become a steps function in `tests/steps/<group>.ts` that each of them calls, as `omniqa write` does for a test it has just written; what the tests recorded moves with the steps, a new function's name is the one model call, and each changed test is run once on every device it replays on with a limit of no model call (on production too), a group of tests with one that does not pass put back as it was; `--dry-run` says what would be made and changes nothing, `--env <name>`, `--persist` \| `--no-persist` (default: on in CI) |
 | `omniqa knowledge build` | the knowledge base: repo maps with their dissection and an analyst summary, docs in full, a crawl of the dev tier (else of the production tier) as a guest and as each account with network capture, `xref.md`, `scheme.md` behind the reviewer, the index; one line per pass; `--skip-crawl`, `--skip-static` (each keeps what an earlier build made of that pass), `--budget N` (default 80 model calls), `--env <name>` (the environment to crawl) |
 | `omniqa knowledge review` | re-run the reviewer on the current `scheme.md`; `review.md` and the state follow |
 | `omniqa test` | the suite on OmniQA's runner (one process per spec file, fresh fixtures per attempt): each test under its file with its time and its model calls, then a summary with each failure's reason, the flaky tests, what a call limit left unrun, the counts and the model calls in all ([what a run prints](#what-a-run-prints)), and where a test failed [a report](#the-report-of-a-failed-run) in `report/` with a page per kind of test and a failed e2e test's steps, frames and their animation; the words `dev` or `prod` (the tier: its tests, on the first environment of that tier unless `--env` says otherwise; `--tier dev\|prod` says the same), `e2e`, `api` (only the tests of these kinds, by their file's suffix), `visual` (the [visual tests](#visual-tests), alone where it is the only kind named; with no kind, file or tag named they run after the others where `scope.visual` is on) and `@name` (only the tests that carry the tag, a `test.describe` block's tags included; several tags, like several kinds, mean any of them), in any order, each narrowing the run further, as a `--grep` beside them does; a folder called like a word is written as a path (`./dev`); `--env`, `--replay` / `--no-replay` (cached or agentic for this run), `--max-calls N`, `--heal`, `--allow-explore <env>`, `--rerecord <step>` ([a step recorded anew](#a-step-recorded-anew)), `--project`, `--persist` / `--no-persist`, `--scheduled`; the runner's own `--grep`, `--grep-invert`, `--workers`, `--retries`, `--repeat-each`, `--timeout`, `--reporter list\|line\|dot\|json`, `--headed`, `--debug`, `--list`, `--group <name>` and `--groups` ([groups](#where-tests-live-and-what-a-run-takes)), `--shard i/n`, `--max-failures`, `-x`, `--screenshot`, `--pass-with-no-tests`; files or directories narrow the run; a run in which no test ran says why, and exits 1 where a file, a word or a pattern that was named (a kind, a tag, the tier, `--grep`, `--grep-invert`) matched nothing, unless `--pass-with-no-tests` says that no test is fine (the jobs `omniqa init` writes say so: a tier may have no test yet); after the run `tests/coverage.md` and the README block are refreshed with the tests on disk and the last results, and persisted with the heals and the new recordings (a run that healed and recorded nothing persists nothing: its results are no change of the tests; a run of one group, `--group`, persists its recordings alone); after the counts each failed test is listed with its reason, and in GitHub Actions each failure is also an error annotation on its test file (the Checks tab and the pull request show it) and the run writes a job summary (the counts, the failures with their reasons, the flaky tests, the heals, what was persisted); the commit or pull request a run persists leads with the counts and the failures, its title counting the failed tests. A run in which no test ran ends `0 passed` and exit 0 (a project without tests is no failure) and says why on stderr: no test file, no test that matches the `--grep`, or `test.only(` in a file, which the run names since it leaves every other test out |
@@ -1190,7 +1191,60 @@ lines the writer writes: a test that a person gave any other line is left as it 
 is also left as it is where no run without a model can prove a rewrite of it: one the model walks on every run on each
 of its devices (its group in `noReplay`, `replay` switched off), one with a step that has nothing recorded, and one
 that runs in a native app. The rule reads the tests at the moment a test is approved: `omniqa write` does not go
-through the tests a project has already.
+through the tests a project has already, which is what `omniqa steps` does.
+
+A function's file is every tier's, and its recording is a tier's own. A test that has the whole of a function only the
+other tier's tests call is given the call, and the function a recording of this tier, made of what the tests of this
+tier recorded. Such a function is not cut to a part of itself: the other tier's tests call it as it is, and the tests
+of this tier that share a part of it get a function of their own.
+
+`omniqa steps` applies the same rule to the tests a project has already, all of them at once:
+
+```text
+$ omniqa steps
+cart-1, cart-2, and cart-4: steps function addToCart (tests/steps/cart.ts): the 2 steps they share, a call in each now
+cart-1 and cart-2: steps function openTheCart (tests/steps/cart.ts): the 2 steps they share, a call in each now
+cart-1, cart-2, and cart-4 replayed with no model call (desktop, mobile)
+steps functions 2, tests rewritten 3; 2 model calls in 41.6 s
+```
+
+It looks at each approved test in the plan's order as `omniqa write` looks at a new one, so the steps the most tests
+share become a function first, and looks at every test again until none shares two steps in a row with another: a
+function cut to a part of itself puts steps back into the tests that called it, which those tests may share. Each
+tier's tests are taken apart from the other's, the dev tests first, on the tier's first environment that explores
+(`--env <name>` names the one of its tier). The one thing a model is asked is a new function's name, a call each, which
+the run counts and the state keeps with the writer's.
+
+Each changed test is run once on every device it replays on, as above, whatever the number of its functions. Tests
+that share nothing with each other are proved apart: the tests that call one function the rule made, changed or gave a
+caller are one run on each device. Where a test of theirs does not pass, what the rule did to these tests and their
+functions is put back, the run says so (`no steps function for …`, as above) and counts it in its last line
+(`1 group of tests left as it was`), and the other tests keep their functions. The command ends with 0 either way: the
+project is left with what replays.
+
+`omniqa steps --dry-run` says what would be made and stops: each function with its steps and the tests that would call
+it. Nothing is written, no model is asked (a new function has no name yet) and no test is run:
+
+```text
+$ omniqa steps --dry-run
+steps function checkOut (tests/steps/checkout.ts), cut to 2 of its 3 steps, which checkout-1 and checkout-3 would call:
+  open the cart
+  the total is $9
+a new steps function in tests/steps/cart.ts, which cart-1, cart-2, and cart-4 would call:
+  click "Add to cart"
+  the cart shows one item
+dry run: nothing written
+```
+
+A call is not a step the rule shares, and a function calls no other function. So a long flow that two tests share whole
+and a third test in part becomes several functions, which the two tests call one after another: the part all three
+share, and the pieces around it. The dry run shows them before anything changes.
+
+`omniqa steps --persist` commits the changed tests, the steps files and the recordings of both on the branch under
+test, with the run's lines as the commit's message (a pull request where the branch takes no push, and for what a run
+on a production-tier environment changed); in CI that is the default, and `--no-persist` leaves the files changed.
+Where no two tests share anything the command says so and changes nothing, and a second run after a first finds
+nothing left.
 
 The fixer reads a test that has such a call and is shown the lines of the function. Its instructions have a rewrite
 keep the call, and one that calls a function the project does not have is refused. A step of a function that a change
