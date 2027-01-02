@@ -3089,6 +3089,18 @@ test("omniqa steps: the steps two approved tests of a project share become a ste
     assert.match(called.stdout, /^shop-3: steps function addToCart \(tests\/steps\/cart\.ts\): shop-3 calls it in place of 2 steps of its own\nshop-3 replayed with no model call \(desktop\)\nsteps functions 0, tests rewritten 1; 0 model calls in [\d.]+ s\n$/);
     assert.equal(await readFile(file, "utf8"), source);
     assert.equal(models.calls.length, calls, "a function that is there has its name");
+    // The same test once more, and a function whose recording no longer fits the page: the run that proves the call would ask a
+    // model, so the test is put back as it was, the run says so, and it ends with 0: the project is left with what replays.
+    const inline = source.replace(block(source), block(old.source));
+    await writeFile(file, inline);
+    await writeFile(sidecar, `${JSON.stringify({ ...(JSON.parse(await readFile(sidecar, "utf8")) as Record<string, unknown>), [title]: old.recording[title] }, null, 2)}\n`);
+    const steps = at("tests", "__recordings__", "dev", "steps", "cart.json");
+    await writeFile(steps, (await readFile(steps, "utf8")).replace("Cart: 1 item", "Cart: 7 items"));
+    const unproved = await runCli(["steps"], own);
+    assert.equal(unproved.code, 0, unproved.stdout + unproved.stderr);
+    assert.match(unproved.stdout, /^no steps function for the 2 steps shop-1 and shop-3 share: shop-3 did not replay with no model call on desktop \(its step "the cart shows one item" would have asked a model[^\n]*\); each test stays as it was\nsteps functions 0, tests rewritten 0, 1 group of tests left as it was; 0 model calls in [\d.]+ s\n$/);
+    assert.equal(await readFile(file, "utf8"), inline);
+    assert.equal(models.calls.length, calls);
     // A switch it does not have, and an environment the product does not have.
     const wrong = await runCli(["steps", "--budget", "3"], own);
     assert.equal(wrong.code, 1);
