@@ -233,7 +233,7 @@ async function shared(p: { cwd: string }, id: string, o: { name?: unknown; fails
 
 const CART = ['do click "Add to cart"', "assert the cart shows one item"];
 const HEAD = '// Written by omniqa write from tests/plan.md; edit freely, the recordings live in __recordings__/.\nimport { test, expect } from "omniqa/test";\n';
-const STEPS_HEAD = "// Written by omniqa write: steps that several tests share, each test calling them as agent.steps.<name>(); edit freely, the recordings live in __recordings__/.\n";
+const STEPS_HEAD = "// Written by omniqa write and omniqa steps: steps that several tests share, each test calling them as agent.steps.<name>(); edit freely, the recordings live in __recordings__/.\n";
 
 test("a test that was just written shares two steps with an approved one: the steps are a function in the steps file of the older test's group, both tests call it, its recording is the tests' own with no model asked, and each test is replayed once on the devices it runs on", async () => {
   const p = await project([

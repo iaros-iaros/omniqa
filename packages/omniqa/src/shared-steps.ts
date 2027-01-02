@@ -244,7 +244,7 @@ interface LoadedFunction extends SharingFunction {
   file: string;
 }
 
-const HEAD = "// Written by omniqa write: steps that several tests share, each test calling them as agent.steps.<name>(); edit freely, the recordings live in __recordings__/.\n";
+const HEAD = "// Written by omniqa write and omniqa steps: steps that several tests share, each test calling them as agent.steps.<name>(); edit freely, the recordings live in __recordings__/.\n";
 const NAME_SYSTEM =
   "You name a steps function of an end-to-end test suite: steps that several tests share, written once and called in each of those tests as agent.steps.<name>(). Answer one name in camelCase that says what the steps do together, in the words a user of the product would use (addToCart, finishWizard, openSettings): letters and digits, a lower-case letter first, at most 40 characters, and none of the names that are taken.";
 const NAME_SCHEMA: JsonSchema = { type: "object", properties: { name: { type: "string", description: "The function's name, in camelCase" } }, required: ["name"], additionalProperties: false };
