@@ -224,8 +224,9 @@ test("pending: a request the page made since the last action has no answer yet. 
     xhr: "const x = new XMLHttpRequest(); x.open('GET', '/answer'); x.send();",
     frame: "const f = document.createElement('iframe'); f.src = '/answer'; document.body.append(f);",
     leave: "setTimeout(() => { location.href = '/answer'; }, 300);",
-    // Chrome never says how a request ended whose document was replaced.
-    gone: "fetch('/answer?never'); setTimeout(() => { location.href = '/quiet'; }, 300);",
+    // Chrome never says how a request ended whose document was replaced. The page leaves a second after the click and no sooner:
+    // until it does, its request is what is open, and the first look below comes after the replay's own 100 ms and a slow machine's.
+    gone: "fetch('/answer?never'); setTimeout(() => { location.href = '/quiet'; }, 1000);",
     events: "window.kept = new EventSource('/events');",
     socket: "window.kept = new WebSocket('ws://' + location.host + '/socket');",
     beacon: "navigator.sendBeacon('/answer', 'x');",
